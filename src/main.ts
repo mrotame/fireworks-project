@@ -5,12 +5,16 @@ import { SceneRenderer } from './engine/SceneRenderer';
 import { Sidebar } from './ui/Sidebar';
 import { ColorPaletteId, FireworkTypeId } from './types';
 
+const params = new URLSearchParams(window.location.search);
+const forceCpu = params.get('cpu') === '1';
+const showDebug = params.get('debug') === '1';
+
 const canvas = document.getElementById('fireworks-canvas') as HTMLCanvasElement;
 const launchHint = document.getElementById('launch-hint');
 
 const audio = new FireworkAudio();
-const sceneRenderer = new SceneRenderer(canvas);
-const engine = new FireworkEngine(sceneRenderer, audio);
+const sceneRenderer = new SceneRenderer(canvas, { forceCpu });
+const engine = new FireworkEngine(sceneRenderer, audio, { forceCpu });
 
 let activeType: FireworkTypeId = 'chrysanthemum';
 let activeColor: ColorPaletteId = 'authentic';
@@ -24,11 +28,26 @@ const sidebar = new Sidebar({
     activeColor = id;
   },
   onToggleMute: () => audio.toggleMute(),
+  onToggleWater: (enabled) => sceneRenderer.setWaterEnabled(enabled),
 });
 
 // Sync initial state
 activeType = sidebar.getSelectedType();
 activeColor = sidebar.getSelectedColor();
+
+// Discreet ?debug=1 telemetry overlay (no DOM created otherwise)
+let debugEl: HTMLDivElement | null = null;
+let debugAccum = 0;
+if (showDebug) {
+  debugEl = document.createElement('div');
+  debugEl.id = 'debug-overlay';
+  debugEl.style.cssText =
+    'position:fixed;top:12px;left:12px;z-index:20;pointer-events:none;' +
+    'font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;' +
+    'color:rgba(255,255,255,0.78);background:rgba(0,0,0,0.55);' +
+    'border:1px solid rgba(255,255,255,0.12);border-radius:6px;padding:6px 8px;';
+  document.body.appendChild(debugEl);
+}
 
 function spawnClickRipple(x: number, y: number): void {
   const ripple = document.createElement('div');
@@ -75,7 +94,6 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   holdTimer = window.setInterval(() => {
     if (!pointerDown) return;
-    // Slight organic spread when holding for a barrage
     const jx = lastX + (Math.random() * 2 - 1) * 28;
     const jy = lastY + (Math.random() * 2 - 1) * 22;
     triggerLaunch(jx, jy);
@@ -92,12 +110,15 @@ window.addEventListener('pointerup', stopHoldBarrage);
 window.addEventListener('pointercancel', stopHoldBarrage);
 window.addEventListener('blur', stopHoldBarrage);
 
-// Responsive viewport resize
 window.addEventListener('resize', () => {
   sceneRenderer.resize(window.innerWidth, window.innerHeight);
 });
 
-// Main high-precision simulation loop
+window.addEventListener('beforeunload', () => {
+  sceneRenderer.dispose();
+  audio.dispose();
+});
+
 let lastFrameTime = performance.now();
 
 function animate(now: number): void {
@@ -107,6 +128,19 @@ function animate(now: number): void {
 
   engine.update(dt);
   sceneRenderer.render();
+
+  if (debugEl) {
+    debugAccum += dt;
+    if (debugAccum >= 0.25) {
+      debugAccum = 0;
+      const st = engine.getStats();
+      const fps = st.emaDtMs > 0 ? Math.round(1000 / st.emaDtMs) : 0;
+      debugEl.textContent =
+        `${st.mode} | ${fps} fps (${st.emaDtMs.toFixed(1)} ms) | LOD ${st.lodScale.toFixed(2)}\n` +
+        `cpu:${st.sparks} gpu:${st.gpuSparks} rib:${st.ribbons} stl:${st.stateless} smk:${st.smoke}`;
+      debugEl.style.whiteSpace = 'pre';
+    }
+  }
 }
 
 requestAnimationFrame(animate);

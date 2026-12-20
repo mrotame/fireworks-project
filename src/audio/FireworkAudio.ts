@@ -1,5 +1,32 @@
-import { FireworkAudioEvents } from '../engine/FireworkEngine';
-import { FireworkTypeId } from '../types';
+import { AscentStyle, FireworkAudioEvents, FireworkTypeId } from '../types';
+
+export const SPEED_OF_SOUND = 343.0;
+export const ACOUSTIC_REF_DIST = 45.0;
+export const ACOUSTIC_SCALE = 0.65;
+export const N_PAN_SLOTS = 16;
+const LONG_POOL_END = 8;
+
+interface PanSlot {
+  input: GainNode;
+  lp: BiquadFilterNode;
+  panner: StereoPannerNode;
+  reverbSend: GainNode;
+  freeAt: number;
+}
+
+export function computeDelay(dist3D: number): number {
+  return Math.max(
+    0.02,
+    ((dist3D - ACOUSTIC_REF_DIST) / SPEED_OF_SOUND) * ACOUSTIC_SCALE
+  );
+}
+
+export function computeAirAbsorptionHz(dist3D: number): number {
+  return Math.max(
+    1400,
+    Math.min(14000, 14000 * Math.exp(-0.018 * (dist3D - 50)))
+  );
+}
 
 export class FireworkAudio implements FireworkAudioEvents {
   private ctx: AudioContext | null = null;
@@ -8,6 +35,7 @@ export class FireworkAudio implements FireworkAudioEvents {
   private reverbBus: ConvolverNode | null = null;
   private whiteNoise: AudioBuffer | null = null;
   private pinkNoise: AudioBuffer | null = null;
+  private readonly panSlots: PanSlot[] = [];
 
   private muted = false;
   private lastCrossetteTime = 0;
@@ -78,6 +106,28 @@ export class FireworkAudio implements FireworkAudioEvents {
     this.reverbBus = reverb;
     this.masterGain = masterGain;
 
+    // Partitioned pool of 16 stereo slots: 0..7 for long sounds, 8..15 for micro-snaps
+    this.panSlots.length = 0;
+    for (let i = 0; i < N_PAN_SLOTS; i++) {
+      const input = ctx.createGain();
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 14000;
+      lp.Q.value = 0.7;
+
+      const panner = ctx.createStereoPanner();
+      const reverbSend = ctx.createGain();
+      reverbSend.gain.value = 0.5;
+
+      input.connect(lp);
+      lp.connect(panner);
+      panner.connect(dryBus);
+      panner.connect(reverbSend);
+      reverbSend.connect(reverb);
+
+      this.panSlots.push({ input, lp, panner, reverbSend, freeAt: 0 });
+    }
+
     this.whiteNoise = this.createWhiteNoiseBuffer(ctx, 2.2);
     this.pinkNoise = this.createPinkNoiseBuffer(ctx, 3.0);
   }
@@ -134,10 +184,8 @@ export class FireworkAudio implements FireworkAudioEvents {
       let lp = 0;
       for (let i = 0; i < length; i++) {
         const t = i / length;
-        // Open-sky atmospheric reflection: gradual onset, warm low-passed distant roll-off
         const env = Math.min(1, i / (sr * 0.04)) * Math.pow(1 - t, 2.75);
         const raw = (Math.random() * 2 - 1) * env;
-        // Progressive high-frequency absorption over distance
         const alpha = 0.16 * (1 - t * 0.72);
         lp += (raw - lp) * alpha;
         data[i] = lp * 1.45;
@@ -146,27 +194,47 @@ export class FireworkAudio implements FireworkAudioEvents {
     return impulse;
   }
 
-  private makePanner(ctx: AudioContext, pan: number, sendReverb = 0.5): GainNode {
-    const input = ctx.createGain();
-    const panner = ctx.createStereoPanner();
-    panner.pan.value = Math.max(-0.9, Math.min(0.9, pan));
-    input.connect(panner);
+  private acquirePanSlot(
+    pan: number,
+    dist3D: number,
+    sendReverb: number,
+    startTime: number,
+    durationSec: number,
+    poolKind: 'long' | 'short'
+  ): GainNode | null {
+    if (this.panSlots.length < N_PAN_SLOTS) return null;
 
-    if (this.dryBus) {
-      panner.connect(this.dryBus);
+    const start = poolKind === 'long' ? 0 : LONG_POOL_END;
+    const end = poolKind === 'long' ? LONG_POOL_END : this.panSlots.length;
+    let chosen = this.panSlots[start];
+
+    for (let i = start; i < end; i++) {
+      const slot = this.panSlots[i];
+      if (slot.freeAt <= startTime) {
+        chosen = slot;
+        break;
+      }
+      if (slot.freeAt < chosen.freeAt) {
+        chosen = slot;
+      }
     }
-    if (this.reverbBus && sendReverb > 0) {
-      const send = ctx.createGain();
-      send.gain.value = sendReverb;
-      panner.connect(send);
-      send.connect(this.reverbBus);
-    }
-    return input;
+
+    const clampedPan = Math.max(-0.9, Math.min(0.9, pan));
+    const fc = computeAirAbsorptionHz(dist3D);
+    const ramp = chosen.freeAt > startTime ? 0.012 : 0.002;
+
+    chosen.panner.pan.setTargetAtTime(clampedPan, startTime, ramp);
+    chosen.lp.frequency.setTargetAtTime(fc, startTime, ramp);
+    chosen.reverbSend.gain.setTargetAtTime(sendReverb, startTime, ramp);
+    chosen.freeAt = startTime + durationSec;
+
+    return chosen.input;
   }
 
   public onLaunch(
     pan: number,
-    style: 'standard' | 'thick-gold' | 'silver-fine' | 'crackling-tail'
+    style: AscentStyle,
+    flightTimeSec?: number
   ): void {
     if (this.muted) return;
     this.unlock();
@@ -174,7 +242,10 @@ export class FireworkAudio implements FireworkAudioEvents {
 
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const out = this.makePanner(ctx, pan, 0.28);
+    const whistleDur = Math.max(0.50, Math.min(1.35, flightTimeSec ?? 0.72));
+    const slotDur = style === 'whistle' ? whistleDur + 0.05 : 0.78;
+    const out = this.acquirePanSlot(pan, 66, 0.28, now, slotDur, 'long');
+    if (!out) return;
 
     // 1. Mortar tube lift charge "THOOMP"
     const osc = ctx.createOscillator();
@@ -193,45 +264,91 @@ export class FireworkAudio implements FireworkAudioEvents {
     osc.start(now);
     osc.stop(now + 0.16);
 
-    // 2. Propellant hiss / comet whoosh during climb
-    const hiss = ctx.createBufferSource();
-    hiss.buffer = this.pinkNoise;
-    hiss.loop = true;
+    // 2. Whistle tube ascent (M12) or standard propellant hiss
+    if (style === 'whistle') {
+      const peakT = whistleDur * 0.48;
+      const carrier = ctx.createOscillator();
+      carrier.type = 'sawtooth';
+      carrier.frequency.setValueAtTime(2200, now);
+      carrier.frequency.exponentialRampToValueAtTime(3600, now + peakT);
+      carrier.frequency.exponentialRampToValueAtTime(1800, now + whistleDur);
 
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.Q.value = style === 'silver-fine' ? 2.4 : 1.1;
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 28;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 180;
+      lfo.connect(lfoGain);
+      lfoGain.connect(carrier.frequency);
 
-    const dur = style === 'thick-gold' ? 0.72 : 0.56;
-    const f0 = style === 'thick-gold' ? 520 : style === 'silver-fine' ? 1500 : 880;
-    const f1 = style === 'thick-gold' ? 1150 : style === 'silver-fine' ? 2600 : 1850;
-    bp.frequency.setValueAtTime(f0, now);
-    bp.frequency.exponentialRampToValueAtTime(f1, now + dur * 0.75);
-    bp.frequency.exponentialRampToValueAtTime(f0 * 0.75, now + dur);
+      const resBp = ctx.createBiquadFilter();
+      resBp.type = 'bandpass';
+      resBp.Q.value = 6.5;
+      resBp.frequency.setValueAtTime(2400, now);
+      resBp.frequency.exponentialRampToValueAtTime(3400, now + peakT);
+      resBp.frequency.exponentialRampToValueAtTime(1900, now + whistleDur);
 
-    const hissGain = ctx.createGain();
-    const peak = style === 'thick-gold' ? 0.24 : 0.14;
-    hissGain.gain.setValueAtTime(0.0008, now);
-    hissGain.gain.linearRampToValueAtTime(peak, now + 0.04);
-    hissGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+      const wGain = ctx.createGain();
+      wGain.gain.setValueAtTime(0.0008, now);
+      wGain.gain.linearRampToValueAtTime(0.11, now + 0.045);
+      wGain.gain.exponentialRampToValueAtTime(0.0008, now + whistleDur);
 
-    hiss.connect(bp);
-    bp.connect(hissGain);
-    hissGain.connect(out);
-    hiss.start(now, Math.random() * 1.2);
-    hiss.stop(now + dur + 0.02);
+      carrier.connect(resBp);
+      resBp.connect(wGain);
+      wGain.connect(out);
+
+      lfo.start(now);
+      carrier.start(now);
+      lfo.stop(now + whistleDur + 0.03);
+      carrier.stop(now + whistleDur + 0.03);
+    } else {
+      const hiss = ctx.createBufferSource();
+      hiss.buffer = this.pinkNoise;
+      hiss.loop = true;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = style === 'silver-fine' ? 2.4 : 1.1;
+
+      const dur = style === 'thick-gold' ? 0.72 : 0.56;
+      const f0 =
+        style === 'thick-gold' ? 520 : style === 'silver-fine' ? 1500 : 880;
+      const f1 =
+        style === 'thick-gold' ? 1150 : style === 'silver-fine' ? 2600 : 1850;
+      bp.frequency.setValueAtTime(f0, now);
+      bp.frequency.exponentialRampToValueAtTime(f1, now + dur * 0.75);
+      bp.frequency.exponentialRampToValueAtTime(f0 * 0.75, now + dur);
+
+      const hissGain = ctx.createGain();
+      const peak = style === 'thick-gold' ? 0.24 : 0.14;
+      hissGain.gain.setValueAtTime(0.0008, now);
+      hissGain.gain.linearRampToValueAtTime(peak, now + 0.04);
+      hissGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+      hiss.connect(bp);
+      bp.connect(hissGain);
+      hissGain.connect(out);
+      hiss.start(now, Math.random() * 1.2);
+      hiss.stop(now + dur + 0.02);
+    }
 
     // 3. Extra subtle ascent sparkles for crackling-tail rockets
     if (style === 'crackling-tail') {
       for (let i = 0; i < 6; i++) {
-        this.scheduleMiniSnap(ctx, out, now + 0.1 + i * 0.08 + Math.random() * 0.04, 0.055, 3400);
+        this.scheduleMiniSnap(
+          ctx,
+          out,
+          now + 0.1 + i * 0.08 + Math.random() * 0.04,
+          0.055,
+          3400
+        );
       }
     }
   }
 
   public onBurst(
     pan: number,
-    depthFactor: number,
+    dist3D: number,
     weight: number,
     type: FireworkTypeId
   ): void {
@@ -240,12 +357,21 @@ export class FireworkAudio implements FireworkAudioEvents {
     if (!this.ctx || !this.pinkNoise || !this.whiteNoise) return;
 
     const ctx = this.ctx;
-    // Brief subtle acoustic travel delay scaled by 3D depth
-    const delay = 0.065 * depthFactor;
+    const delay = computeDelay(dist3D);
     const t0 = ctx.currentTime + delay;
+    const distAtten = Math.max(0.55, Math.min(1.15, 66 / Math.max(dist3D, 35)));
+    const scale = Math.max(0.75, Math.min(1.45, weight)) * distAtten;
+    const boomDur = 1.45 * Math.max(0.75, Math.min(1.45, weight));
 
-    const out = this.makePanner(ctx, pan, 0.72);
-    const scale = Math.max(0.75, Math.min(1.45, weight));
+    const out = this.acquirePanSlot(
+      pan,
+      dist3D,
+      0.72,
+      t0,
+      boomDur + 0.1,
+      'long'
+    );
+    if (!out) return;
 
     // A. Sharp initial shell break crack (high-mid transient)
     const crack = ctx.createBufferSource();
@@ -270,28 +396,28 @@ export class FireworkAudio implements FireworkAudioEvents {
     const sub = ctx.createOscillator();
     sub.type = 'sine';
     const baseSub = type === 'kamuro' || type === 'brocade' ? 88 : 104;
+    const wScale = Math.max(0.75, Math.min(1.45, weight));
     sub.frequency.setValueAtTime(baseSub, t0);
-    sub.frequency.exponentialRampToValueAtTime(24, t0 + 0.38 * scale);
+    sub.frequency.exponentialRampToValueAtTime(24, t0 + 0.38 * wScale);
 
     const subGain = ctx.createGain();
     subGain.gain.setValueAtTime(0.001, t0);
     subGain.gain.linearRampToValueAtTime(0.55 * scale, t0 + 0.008);
-    subGain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.42 * scale);
+    subGain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.42 * wScale);
 
     sub.connect(subGain);
     subGain.connect(out);
     sub.start(t0);
-    sub.stop(t0 + 0.46 * scale);
+    sub.stop(t0 + 0.46 * wScale);
 
     // C. Rolling thunder boom body (swept low-pass pink noise)
-    const boomDur = 1.45 * scale;
     const rumble = ctx.createBufferSource();
     rumble.buffer = this.pinkNoise;
 
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.setValueAtTime(1150, t0);
-    lp.frequency.exponentialRampToValueAtTime(170, t0 + 0.35 * scale);
+    lp.frequency.exponentialRampToValueAtTime(170, t0 + 0.35 * wScale);
     lp.frequency.exponentialRampToValueAtTime(75, t0 + boomDur);
 
     const rumbleGain = ctx.createGain();
@@ -324,7 +450,7 @@ export class FireworkAudio implements FireworkAudioEvents {
       const fizzGain = ctx.createGain();
       fizzGain.gain.setValueAtTime(0.0005, t0 + 0.12);
       fizzGain.gain.linearRampToValueAtTime(
-        type === 'strobe' ? 0.055 : 0.042,
+        (type === 'strobe' ? 0.055 : 0.042) * distAtten,
         t0 + 0.35
       );
       fizzGain.gain.exponentialRampToValueAtTime(0.0005, t0 + shimmerDur);
@@ -337,14 +463,61 @@ export class FireworkAudio implements FireworkAudioEvents {
     }
   }
 
-  public onCrossetteSnap(pan: number): void {
+  public onSalute(pan: number, dist3D: number, weight: number): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx || !this.whiteNoise) return;
+
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + computeDelay(dist3D);
+    const distAtten = Math.max(0.55, Math.min(1.15, 66 / Math.max(dist3D, 35)));
+    const scale = Math.max(0.75, Math.min(1.4, weight)) * distAtten;
+    const out = this.acquirePanSlot(pan, dist3D, 0.80, t0, 0.65, 'long');
+    if (!out) return;
+
+    const burst = ctx.createBufferSource();
+    burst.buffer = this.whiteNoise;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 180;
+    bp.Q.value = 1.2;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, t0);
+    g.gain.linearRampToValueAtTime(0.95 * scale, t0 + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.055);
+
+    burst.connect(bp);
+    bp.connect(g);
+    g.connect(out);
+    burst.start(t0, Math.random() * 0.6);
+    burst.stop(t0 + 0.08);
+
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(118, t0);
+    sub.frequency.exponentialRampToValueAtTime(26, t0 + 0.24);
+    const subG = ctx.createGain();
+    subG.gain.setValueAtTime(0.001, t0);
+    subG.gain.linearRampToValueAtTime(0.95 * scale, t0 + 0.005);
+    subG.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.28);
+
+    sub.connect(subG);
+    subG.connect(out);
+    sub.start(t0);
+    sub.stop(t0 + 0.30);
+  }
+
+  public onCrossetteSnap(pan: number, dist3D = 66): void {
     if (this.muted || !this.ctx || !this.whiteNoise) return;
     const now = this.ctx.currentTime;
     if (now - this.lastCrossetteTime < 0.022) return;
     this.lastCrossetteTime = now;
 
     const jitterPan = pan + (Math.random() * 2 - 1) * 0.16;
-    const out = this.makePanner(this.ctx, jitterPan, 0.45);
+    const out = this.acquirePanSlot(jitterPan, dist3D, 0.45, now, 0.09, 'short');
+    if (!out) return;
+
     this.scheduleMiniSnap(
       this.ctx,
       out,
@@ -367,14 +540,16 @@ export class FireworkAudio implements FireworkAudioEvents {
     osc.stop(now + 0.08);
   }
 
-  public onCracklePop(pan: number): void {
+  public onCracklePop(pan: number, dist3D = 66): void {
     if (this.muted || !this.ctx || !this.whiteNoise) return;
     const now = this.ctx.currentTime;
     if (now - this.lastCrackleTime < 0.014) return;
     this.lastCrackleTime = now;
 
     const jitterPan = pan + (Math.random() * 2 - 1) * 0.22;
-    const out = this.makePanner(this.ctx, jitterPan, 0.35);
+    const out = this.acquirePanSlot(jitterPan, dist3D, 0.35, now, 0.06, 'short');
+    if (!out) return;
+
     this.scheduleMiniSnap(
       this.ctx,
       out,
@@ -414,6 +589,21 @@ export class FireworkAudio implements FireworkAudioEvents {
   }
 
   public dispose(): void {
+    for (let i = 0; i < this.panSlots.length; i++) {
+      const slot = this.panSlots[i];
+      slot.input.disconnect();
+      slot.lp.disconnect();
+      slot.panner.disconnect();
+      slot.reverbSend.disconnect();
+    }
+    this.panSlots.length = 0;
+    this.dryBus?.disconnect();
+    this.reverbBus?.disconnect();
+    this.masterGain?.disconnect();
+    this.dryBus = null;
+    this.reverbBus = null;
+    this.masterGain = null;
+
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

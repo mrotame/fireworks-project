@@ -8,7 +8,22 @@ export type FireworkTypeId =
   | 'pistil'
   | 'strobe'
   | 'crackling'
-  | 'kamuro';
+  | 'kamuro'
+  | 'falling-leaves'
+  | 'ring'
+  | 'heart'
+  | 'saturn'
+  | 'multibreak'
+  | 'timerain'
+  | 'mine';
+
+export type AscentStyle =
+  | 'standard'
+  | 'thick-gold'
+  | 'silver-fine'
+  | 'crackling-tail'
+  | 'whistle'
+  | 'none';
 
 export type ColorPaletteId =
   | 'authentic'
@@ -20,6 +35,16 @@ export type ColorPaletteId =
   | 'violet'
   | 'silver'
   | 'multicolor';
+
+export type ThermalCurveId =
+  | 0 // Pure chemical color (no thermal drift)
+  | 1 // Charcoal / Kamuro blackbody (white-hot -> gold -> amber -> ember)
+  | 2 // Titanium silver-gold
+  | 3 // Brocade champagne-amber
+  | 4 // Complementary chemical shift (used by Peony shiftTips)
+  | 5 // Warm gold tail / Chrysanthemum ember fade
+  | 6 // Cool silver fade
+  | 7; // Dragon-egg / Crackle flash
 
 export interface RGB {
   r: number;
@@ -34,7 +59,7 @@ export interface FireworkPreset {
   tagline: string;
   shortcut: string;
   accentHex: string;
-  ascentStyle: 'standard' | 'thick-gold' | 'silver-fine' | 'crackling-tail';
+  ascentStyle: AscentStyle;
   boomWeight: number; // 0.7 - 1.4 audio & flash scale
 }
 
@@ -44,4 +69,35 @@ export interface ColorOption {
   chemical: string;
   swatchCss: string;
   rgb?: RGB;
+}
+
+export interface FireworkAudioEvents {
+  onLaunch(pan: number, style: AscentStyle, flightTimeSec?: number): void;
+  onBurst(
+    pan: number,
+    dist3D: number,
+    weight: number,
+    type: FireworkTypeId
+  ): void;
+  onCrossetteSnap(pan: number, dist3D?: number): void;
+  onCracklePop(pan: number, dist3D?: number): void;
+  onSalute(pan: number, dist3D: number, weight: number): void;
+}
+
+export interface EngineStats {
+  rockets: number;
+  sparks: number;
+  gpuSparks: number;
+  ribbons: number;
+  stateless: number;
+  smoke: number;
+  lodScale: number;
+  emaDtMs: number;
+  mode: 'cpu' | 'gpu-tf';
+}
+
+export interface LODState {
+  emaDt: number;
+  scale: number; // [LOD_MIN_SCALE, 1.0]
+  sparkFillRatio: number;
 }

@@ -5,6 +5,7 @@ export interface SidebarCallbacks {
   onSelectType(id: FireworkTypeId): void;
   onSelectColor(id: ColorPaletteId): void;
   onToggleMute(): boolean;
+  onToggleWater(enabled: boolean): void;
 }
 
 const FIREWORK_ICONS: Record<FireworkTypeId, string> = {
@@ -68,15 +69,24 @@ const FIREWORK_ICONS: Record<FireworkTypeId, string> = {
     <path d="M12 5c3 0 5 4 5 14"/>
     <path d="M12 5c5 0 8 4 8 14"/>
   </svg>`,
+  'falling-leaves': `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 5c2 3-2 6 0 11M12 4c2.5 3.5-2.5 7 0 14M16 6c2 3-2 6 0 11"/></svg>`,
+  ring: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="7.2" stroke-dasharray="2.4 2.2"/></svg>`,
+  heart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M12 19s-6.8-4.4-6.8-9.2A3.9 3.9 0 0 1 12 7.2a3.9 3.9 0 0 1 6.8 2.6C18.8 14.6 12 19 12 19z"/></svg>`,
+  saturn: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="12" cy="12" r="4"/><ellipse cx="12" cy="12" rx="9" ry="3.2" transform="rotate(-18 12 12)"/></svg>`,
+  multibreak: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="12" cy="7.5" r="3.2" stroke-dasharray="1.8 1.8"/><path d="M12 11v3" stroke-dasharray="1 1.6"/><circle cx="12" cy="17" r="3.6" stroke-dasharray="1.8 1.8"/></svg>`,
+  timerain: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="1.4 2.2"><path d="M12 6c-3 2-5.5 5-6 11M12 6v12M12 6c3 2 5.5 5 6 11"/></svg>`,
+  mine: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 19h12M12 19L7 6M12 19V5M12 19l5-13"/></svg>`,
 };
 
 export class Sidebar {
   private selectedType: FireworkTypeId = 'chrysanthemum';
   private selectedColor: ColorPaletteId = 'authentic';
+  private waterEnabled = false;
 
   private readonly sidebarEl: HTMLElement;
   private readonly toggleBtn: HTMLButtonElement;
   private readonly muteBtn: HTMLButtonElement;
+  private readonly waterBtn: HTMLButtonElement;
   private readonly listEl: HTMLElement;
   private readonly paletteEl: HTMLElement;
   private readonly colorCaptionLabel: HTMLElement;
@@ -92,6 +102,7 @@ export class Sidebar {
     this.sidebarEl = document.getElementById('sidebar')!;
     this.toggleBtn = document.getElementById('sidebar-toggle') as HTMLButtonElement;
     this.muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
+    this.waterBtn = document.getElementById('water-toggle') as HTMLButtonElement;
     this.listEl = document.getElementById('firework-list')!;
     this.paletteEl = document.getElementById('color-palette')!;
 
@@ -180,6 +191,13 @@ export class Sidebar {
       this.updateMuteUi(isMuted);
     });
 
+    this.waterBtn.addEventListener('click', () => {
+      this.waterEnabled = !this.waterEnabled;
+      this.waterBtn.classList.toggle('active', this.waterEnabled);
+      this.waterBtn.setAttribute('aria-pressed', this.waterEnabled ? 'true' : 'false');
+      this.callbacks.onToggleWater(this.waterEnabled);
+    });
+
     window.addEventListener('keydown', (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
@@ -195,7 +213,9 @@ export class Sidebar {
         return;
       }
 
-      const preset = FIREWORK_PRESETS.find((p) => p.shortcut === e.key);
+      const preset = FIREWORK_PRESETS.find(
+        (p) => p.shortcut.toLowerCase() === e.key.toLowerCase()
+      );
       if (preset) {
         this.selectType(preset.id);
       }

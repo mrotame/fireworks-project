@@ -8,6 +8,7 @@ import {
   ToneMappingEffect,
   ToneMappingMode,
 } from 'postprocessing';
+import { buildThermalGradientLUT } from './presets';
 import {
   FLASH_FRAGMENT_SHADER,
   FLASH_VERTEX_SHADER,
@@ -16,20 +17,29 @@ import {
   SMOKE_VERTEX_SHADER,
   SPARK_FRAGMENT_SHADER,
   SPARK_VERTEX_SHADER,
+  STATELESS_SPARK_VS,
+  WATER_FRAGMENT_SHADER,
+  WATER_VERTEX_SHADER,
 } from './shaders';
+import { CurlField3D } from './CurlField3D';
+import { GpuSparkRenderPass, GpuSparkSystem } from './GpuSparkSystem';
+import { RibbonRenderer } from './RibbonRenderer';
 
 export const MAX_SPARKS = 55000;
 export const MAX_SMOKE = 480;
 export const MAX_FLASHES = 36;
+export const MAX_STATELESS = 16000;
+export const WATER_Y = -2.0;
+export const SOFT_PARTICLE_SCALE = 0.35;
 
 export interface SparkBuffers {
   pos: Float32Array;
   prevPos: Float32Array;
-  color: Float32Array;
+  colorHeat: Uint8Array; // M14: normalized RGBA = rgb + heat
   size: Float32Array;
   alpha: Float32Array;
-  heat: Float32Array;
   flicker: Float32Array;
+  lifeCurve: Float32Array;
 }
 
 export interface SmokeBuffers {
@@ -38,6 +48,7 @@ export interface SmokeBuffers {
   alpha: Float32Array;
   rotation: Float32Array;
   seed: Float32Array;
+  burn: Float32Array;
 }
 
 export interface FlashBuffers {
@@ -57,32 +68,66 @@ export class SceneRenderer {
   public readonly smokeBuffers: SmokeBuffers;
   public readonly flashBuffers: FlashBuffers;
 
+  public readonly ribbons: RibbonRenderer;
+  public gpuSparks: GpuSparkSystem | null = null;
+  private gpuSparkPass: GpuSparkRenderPass | null = null;
+  private readonly effectPass: EffectPass;
+  private readonly forceCpu: boolean;
+
   private readonly sparkGeo: THREE.InstancedBufferGeometry;
   private readonly smokeGeo: THREE.InstancedBufferGeometry;
   private readonly flashGeo: THREE.InstancedBufferGeometry;
+  private readonly statelessGeo: THREE.InstancedBufferGeometry;
+  private readonly waterGeo: THREE.PlaneGeometry;
 
   private readonly sparkMat: THREE.ShaderMaterial;
   private readonly smokeMat: THREE.ShaderMaterial;
   private readonly flashMat: THREE.ShaderMaterial;
+  private readonly statelessMat: THREE.ShaderMaterial;
+  private readonly waterMat: THREE.ShaderMaterial;
+  private readonly waterMesh: THREE.Mesh;
 
   private readonly sparkPosAttr: THREE.InstancedBufferAttribute;
   private readonly sparkPrevPosAttr: THREE.InstancedBufferAttribute;
-  private readonly sparkColorAttr: THREE.InstancedBufferAttribute;
+  private readonly sparkColorHeatAttr: THREE.InstancedBufferAttribute;
   private readonly sparkSizeAttr: THREE.InstancedBufferAttribute;
   private readonly sparkAlphaAttr: THREE.InstancedBufferAttribute;
-  private readonly sparkHeatAttr: THREE.InstancedBufferAttribute;
   private readonly sparkFlickerAttr: THREE.InstancedBufferAttribute;
+  private readonly sparkLifeCurveAttr: THREE.InstancedBufferAttribute;
 
   private readonly smokePosAttr: THREE.InstancedBufferAttribute;
   private readonly smokeSizeAttr: THREE.InstancedBufferAttribute;
   private readonly smokeAlphaAttr: THREE.InstancedBufferAttribute;
   private readonly smokeRotAttr: THREE.InstancedBufferAttribute;
   private readonly smokeSeedAttr: THREE.InstancedBufferAttribute;
+  private readonly smokeBurnAttr: THREE.InstancedBufferAttribute;
 
   private readonly flashPosAttr: THREE.InstancedBufferAttribute;
   private readonly flashColorAttr: THREE.InstancedBufferAttribute;
   private readonly flashSizeAttr: THREE.InstancedBufferAttribute;
   private readonly flashIntensityAttr: THREE.InstancedBufferAttribute;
+
+  // M5 Stateless micro-spark ring buffers (17 floats = 68 B/spark)
+  private readonly stSpawnPos = new Float32Array(MAX_STATELESS * 3);
+  private readonly stInitVel = new Float32Array(MAX_STATELESS * 3);
+  private readonly stTiming = new Float32Array(MAX_STATELESS * 2);
+  private readonly stPhys = new Float32Array(MAX_STATELESS * 2);
+  private readonly stVisual = new Float32Array(MAX_STATELESS * 4);
+  private readonly stColor = new Float32Array(MAX_STATELESS * 3);
+  private readonly stSpawnPosAttr: THREE.InstancedBufferAttribute;
+  private readonly stInitVelAttr: THREE.InstancedBufferAttribute;
+  private readonly stTimingAttr: THREE.InstancedBufferAttribute;
+  private readonly stPhysAttr: THREE.InstancedBufferAttribute;
+  private readonly stVisualAttr: THREE.InstancedBufferAttribute;
+  private readonly stColorAttr: THREE.InstancedBufferAttribute;
+  private statelessCursor = 0;
+  private statelessDirtyStart = -1;
+  private statelessDirtyCount = 0;
+  private statelessHighWater = 0;
+  private lastElapsedTime = 0;
+
+  private readonly smokeNoiseTex: THREE.DataTexture;
+  private readonly gradientLutTex: THREE.DataTexture;
 
   private readonly lightPosUniform: THREE.Vector4[];
   private readonly lightColorUniform: THREE.Vector3[];
@@ -91,7 +136,9 @@ export class SceneRenderer {
   private readonly ndc = new THREE.Vector2();
   private readonly targetPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options?: { forceCpu?: boolean }) {
+    this.forceCpu = options?.forceCpu ?? false;
+
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       powerPreference: 'high-performance',
@@ -119,7 +166,7 @@ export class SceneRenderer {
     this.camera.lookAt(0, 22, 0);
     this.camera.updateMatrixWorld();
 
-    // HDR EffectComposer -> Mipmap Bloom -> AgX Filmic Tone Mapping
+    // HDR EffectComposer -> (optional GpuSparkRenderPass) -> Mipmap Bloom -> AgX
     this.composer = new EffectComposer(this.renderer, {
       frameBufferType: THREE.HalfFloatType,
       multisampling: 0,
@@ -139,13 +186,13 @@ export class SceneRenderer {
       mode: ToneMappingMode.AGX,
     });
 
-    const effectPass = new EffectPass(this.camera, bloomEffect, toneMappingEffect);
+    this.effectPass = new EffectPass(this.camera, bloomEffect, toneMappingEffect);
     this.composer.addPass(renderPass);
-    this.composer.addPass(effectPass);
+    this.composer.addPass(this.effectPass);
 
-    // ------------------------------------------------------------------
-    // Layer 1: Dynamic Flash-Illuminated Smoke Plumes
-    // ------------------------------------------------------------------
+    this.smokeNoiseTex = this.createSmokeNoiseTexture(256);
+    this.gradientLutTex = buildThermalGradientLUT();
+
     this.lightPosUniform = Array.from(
       { length: MAX_DYNAMIC_LIGHTS },
       () => new THREE.Vector4(0, 0, 0, 0.01)
@@ -155,12 +202,48 @@ export class SceneRenderer {
       () => new THREE.Vector3(0, 0, 0)
     );
 
+    const invFocal = 2.0 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const viewportH = window.innerHeight * this.renderer.getPixelRatio();
+
+    // ------------------------------------------------------------------
+    // Layer -1: Optional Night Water Plane (M10, default OFF)
+    // ------------------------------------------------------------------
+    this.waterGeo = new THREE.PlaneGeometry(360, 260, 1, 1);
+    this.waterGeo.rotateX(-Math.PI * 0.5);
+    this.waterMat = new THREE.ShaderMaterial({
+      vertexShader: WATER_VERTEX_SHADER,
+      fragmentShader: WATER_FRAGMENT_SHADER,
+      uniforms: {
+        uTime: { value: 0 },
+        uReflectionIntensity: { value: 0.28 },
+        uRippleFreq: { value: 0.45 },
+        uRippleAmp: { value: 0.012 },
+        uLightPos: { value: this.lightPosUniform },
+        uLightColor: { value: this.lightColorUniform },
+      },
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.waterMesh = new THREE.Mesh(this.waterGeo, this.waterMat);
+    this.waterMesh.position.set(0, WATER_Y, -35);
+    this.waterMesh.renderOrder = -1;
+    this.waterMesh.visible = false;
+    this.waterMesh.frustumCulled = false;
+    this.scene.add(this.waterMesh);
+
+    // ------------------------------------------------------------------
+    // Layer 0: Flash-Illuminated Smoke Plumes (M2)
+    // ------------------------------------------------------------------
     this.smokeBuffers = {
       pos: new Float32Array(MAX_SMOKE * 3),
       size: new Float32Array(MAX_SMOKE),
       alpha: new Float32Array(MAX_SMOKE),
       rotation: new Float32Array(MAX_SMOKE),
       seed: new Float32Array(MAX_SMOKE),
+      burn: new Float32Array(MAX_SMOKE),
     };
 
     this.smokeGeo = this.createCenteredQuadGeometry();
@@ -171,26 +254,39 @@ export class SceneRenderer {
     this.smokeAlphaAttr = this.makeDynamicAttr(this.smokeBuffers.alpha, 1);
     this.smokeRotAttr = this.makeDynamicAttr(this.smokeBuffers.rotation, 1);
     this.smokeSeedAttr = this.makeDynamicAttr(this.smokeBuffers.seed, 1);
+    this.smokeBurnAttr = this.makeDynamicAttr(this.smokeBuffers.burn, 1);
 
     this.smokeGeo.setAttribute('aPos', this.smokePosAttr);
     this.smokeGeo.setAttribute('aSize', this.smokeSizeAttr);
     this.smokeGeo.setAttribute('aAlpha', this.smokeAlphaAttr);
     this.smokeGeo.setAttribute('aRotation', this.smokeRotAttr);
     this.smokeGeo.setAttribute('aSeed', this.smokeSeedAttr);
+    this.smokeGeo.setAttribute('aBurn', this.smokeBurnAttr);
 
     this.smokeMat = new THREE.ShaderMaterial({
       vertexShader: SMOKE_VERTEX_SHADER,
       fragmentShader: SMOKE_FRAGMENT_SHADER,
       uniforms: {
         uTime: { value: 0 },
+        uSmokeNoiseTex: { value: this.smokeNoiseTex },
+        uWaterEnabled: { value: 0 },
+        uWaterY: { value: WATER_Y },
+        uSoftScale: { value: SOFT_PARTICLE_SCALE },
         uLightPos: { value: this.lightPosUniform },
         uLightColor: { value: this.lightColorUniform },
       },
       transparent: true,
+      premultipliedAlpha: false,
       depthWrite: false,
       depthTest: false,
       side: THREE.DoubleSide,
-      blending: THREE.NormalBlending,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendEquationAlpha: THREE.AddEquation,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     });
 
     const smokeMesh = new THREE.Mesh(this.smokeGeo, this.smokeMat);
@@ -199,7 +295,7 @@ export class SceneRenderer {
     this.scene.add(smokeMesh);
 
     // ------------------------------------------------------------------
-    // Layer 2: Detonation Core Flashes & Sky Veils
+    // Layer 1: Detonation Core Flashes & Sky Veils
     // ------------------------------------------------------------------
     this.flashBuffers = {
       pos: new Float32Array(MAX_FLASHES * 3),
@@ -237,16 +333,22 @@ export class SceneRenderer {
     this.scene.add(flashMesh);
 
     // ------------------------------------------------------------------
-    // Layer 3: Velocity-Stretched Glowing Sparks & Stars
+    // Layer 2: Continuous Camera-Oriented Ribbon Trails (M4)
+    // ------------------------------------------------------------------
+    this.ribbons = new RibbonRenderer(this.gradientLutTex, invFocal, viewportH);
+    this.scene.add(this.ribbons.mesh);
+
+    // ------------------------------------------------------------------
+    // Layer 3A: Velocity-Stretched Glowing Sparks (M1 + M14 Uint8)
     // ------------------------------------------------------------------
     this.sparkBuffers = {
       pos: new Float32Array(MAX_SPARKS * 3),
       prevPos: new Float32Array(MAX_SPARKS * 3),
-      color: new Float32Array(MAX_SPARKS * 3),
+      colorHeat: new Uint8Array(MAX_SPARKS * 4),
       size: new Float32Array(MAX_SPARKS),
       alpha: new Float32Array(MAX_SPARKS),
-      heat: new Float32Array(MAX_SPARKS),
       flicker: new Float32Array(MAX_SPARKS * 3),
+      lifeCurve: new Float32Array(MAX_SPARKS * 2),
     };
 
     this.sparkGeo = this.createStreakQuadGeometry();
@@ -254,30 +356,36 @@ export class SceneRenderer {
 
     this.sparkPosAttr = this.makeDynamicAttr(this.sparkBuffers.pos, 3);
     this.sparkPrevPosAttr = this.makeDynamicAttr(this.sparkBuffers.prevPos, 3);
-    this.sparkColorAttr = this.makeDynamicAttr(this.sparkBuffers.color, 3);
+    this.sparkColorHeatAttr = new THREE.InstancedBufferAttribute(
+      this.sparkBuffers.colorHeat,
+      4,
+      true // normalized = true (M14)
+    );
+    this.sparkColorHeatAttr.setUsage(THREE.DynamicDrawUsage);
     this.sparkSizeAttr = this.makeDynamicAttr(this.sparkBuffers.size, 1);
     this.sparkAlphaAttr = this.makeDynamicAttr(this.sparkBuffers.alpha, 1);
-    this.sparkHeatAttr = this.makeDynamicAttr(this.sparkBuffers.heat, 1);
     this.sparkFlickerAttr = this.makeDynamicAttr(this.sparkBuffers.flicker, 3);
+    this.sparkLifeCurveAttr = this.makeDynamicAttr(this.sparkBuffers.lifeCurve, 2);
 
     this.sparkGeo.setAttribute('aPos', this.sparkPosAttr);
     this.sparkGeo.setAttribute('aPrevPos', this.sparkPrevPosAttr);
-    this.sparkGeo.setAttribute('aColor', this.sparkColorAttr);
+    this.sparkGeo.setAttribute('aColorHeat', this.sparkColorHeatAttr);
     this.sparkGeo.setAttribute('aSize', this.sparkSizeAttr);
     this.sparkGeo.setAttribute('aAlpha', this.sparkAlphaAttr);
-    this.sparkGeo.setAttribute('aHeat', this.sparkHeatAttr);
     this.sparkGeo.setAttribute('aFlicker', this.sparkFlickerAttr);
+    this.sparkGeo.setAttribute('aLifeCurve', this.sparkLifeCurveAttr);
 
-    const invFocal = 2.0 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     this.sparkMat = new THREE.ShaderMaterial({
       vertexShader: SPARK_VERTEX_SHADER,
       fragmentShader: SPARK_FRAGMENT_SHADER,
       uniforms: {
         uInvFocal: { value: invFocal },
-        uViewportHeight: {
-          value: window.innerHeight * this.renderer.getPixelRatio(),
-        },
+        uViewportHeight: { value: viewportH },
         uTime: { value: 0 },
+        uGradientLUT: { value: this.gradientLutTex },
+        uWaterEnabled: { value: 0 },
+        uWaterY: { value: WATER_Y },
+        uSoftScale: { value: SOFT_PARTICLE_SCALE },
       },
       transparent: true,
       depthWrite: false,
@@ -288,8 +396,195 @@ export class SceneRenderer {
 
     const sparkMesh = new THREE.Mesh(this.sparkGeo, this.sparkMat);
     sparkMesh.frustumCulled = false;
-    sparkMesh.renderOrder = 2;
+    sparkMesh.renderOrder = 3;
     this.scene.add(sparkMesh);
+
+    // ------------------------------------------------------------------
+    // Layer 3B: Stateless Analytical Micro-Sparks (M5)
+    // ------------------------------------------------------------------
+    this.statelessGeo = this.createStreakQuadGeometry();
+    this.statelessGeo.instanceCount = 0;
+
+    this.stSpawnPosAttr = this.makeDynamicAttr(this.stSpawnPos, 3);
+    this.stInitVelAttr = this.makeDynamicAttr(this.stInitVel, 3);
+    this.stTimingAttr = this.makeDynamicAttr(this.stTiming, 2);
+    this.stPhysAttr = this.makeDynamicAttr(this.stPhys, 2);
+    this.stVisualAttr = this.makeDynamicAttr(this.stVisual, 4);
+    this.stColorAttr = this.makeDynamicAttr(this.stColor, 3);
+
+    this.statelessGeo.setAttribute('aSpawnPos', this.stSpawnPosAttr);
+    this.statelessGeo.setAttribute('aInitVel', this.stInitVelAttr);
+    this.statelessGeo.setAttribute('aTiming', this.stTimingAttr);
+    this.statelessGeo.setAttribute('aPhys', this.stPhysAttr);
+    this.statelessGeo.setAttribute('aVisual', this.stVisualAttr);
+    this.statelessGeo.setAttribute('aColor', this.stColorAttr);
+
+    this.statelessMat = new THREE.ShaderMaterial({
+      vertexShader: STATELESS_SPARK_VS,
+      fragmentShader: SPARK_FRAGMENT_SHADER,
+      uniforms: {
+        uInvFocal: { value: invFocal },
+        uViewportHeight: { value: viewportH },
+        uTime: { value: 0 },
+        uGradientLUT: { value: this.gradientLutTex },
+        uWaterEnabled: { value: 0 },
+        uWaterY: { value: WATER_Y },
+        uSoftScale: { value: SOFT_PARTICLE_SCALE },
+      },
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+
+    const statelessMesh = new THREE.Mesh(this.statelessGeo, this.statelessMat);
+    statelessMesh.frustumCulled = false;
+    statelessMesh.renderOrder = 3;
+    this.scene.add(statelessMesh);
+  }
+
+  public initGpuSparks(curlField: CurlField3D): GpuSparkSystem | null {
+    if (this.forceCpu || this.gpuSparks) return this.gpuSparks;
+    const sys = GpuSparkSystem.create(this.renderer, curlField, this.gradientLutTex);
+    if (!sys) return null;
+
+    this.gpuSparks = sys;
+    this.gpuSparkPass = new GpuSparkRenderPass(sys, this.camera);
+    // Insert between RenderPass (index 0) and EffectPass (index 1)
+    this.composer.addPass(this.gpuSparkPass, 1);
+    return sys;
+  }
+
+  public setWaterEnabled(enabled: boolean): void {
+    this.waterMesh.visible = enabled;
+    const v = enabled ? 1.0 : 0.0;
+    this.smokeMat.uniforms.uWaterEnabled.value = v;
+    this.sparkMat.uniforms.uWaterEnabled.value = v;
+    this.statelessMat.uniforms.uWaterEnabled.value = v;
+  }
+
+  public spawnStateless(
+    x: number, y: number, z: number,
+    vx: number, vy: number, vz: number,
+    maxLife: number, dragK: number, gravScale: number,
+    size: number, brightness: number, streakTime: number,
+    curveId: number, r: number, g: number, b: number
+  ): void {
+    const idx = this.statelessCursor;
+    this.statelessCursor = (idx + 1) % MAX_STATELESS;
+    const i2 = idx * 2;
+    const i3 = idx * 3;
+    const i4 = idx * 4;
+
+    this.stSpawnPos[i3] = x; this.stSpawnPos[i3 + 1] = y; this.stSpawnPos[i3 + 2] = z;
+    this.stInitVel[i3] = vx; this.stInitVel[i3 + 1] = vy; this.stInitVel[i3 + 2] = vz;
+    this.stTiming[i2] = this.lastElapsedTime; this.stTiming[i2 + 1] = maxLife;
+    this.stPhys[i2] = dragK; this.stPhys[i2 + 1] = gravScale;
+    this.stVisual[i4] = size; this.stVisual[i4 + 1] = brightness;
+    this.stVisual[i4 + 2] = streakTime; this.stVisual[i4 + 3] = (curveId + 0.5) / 8.0;
+    this.stColor[i3] = r; this.stColor[i3 + 1] = g; this.stColor[i3 + 2] = b;
+
+    if (this.statelessDirtyCount === 0) {
+      this.statelessDirtyStart = idx;
+      this.statelessDirtyCount = 1;
+    } else if (idx === (this.statelessDirtyStart + this.statelessDirtyCount) % MAX_STATELESS) {
+      this.statelessDirtyCount = Math.min(MAX_STATELESS, this.statelessDirtyCount + 1);
+    } else {
+      // Non-contiguous wrap: flush full buffer safely
+      this.statelessDirtyStart = 0;
+      this.statelessDirtyCount = MAX_STATELESS;
+    }
+    if (this.statelessHighWater < MAX_STATELESS) {
+      this.statelessHighWater = Math.max(this.statelessHighWater, idx + 1);
+    }
+  }
+
+  public getStatelessHighWater(): number {
+    return this.statelessHighWater;
+  }
+
+  private flushStatelessUploads(): void {
+    const count = this.statelessDirtyCount;
+    if (count === 0) return;
+
+    this.statelessGeo.instanceCount = this.statelessHighWater;
+    const uploadAttr = (attr: THREE.InstancedBufferAttribute, itemSize: number) => {
+      attr.clearUpdateRanges();
+      const first = Math.min(count, MAX_STATELESS - this.statelessDirtyStart);
+      attr.addUpdateRange(this.statelessDirtyStart * itemSize, first * itemSize);
+      const rem = count - first;
+      if (rem > 0) attr.addUpdateRange(0, rem * itemSize);
+      attr.needsUpdate = true;
+    };
+
+    uploadAttr(this.stSpawnPosAttr, 3);
+    uploadAttr(this.stInitVelAttr, 3);
+    uploadAttr(this.stTimingAttr, 2);
+    uploadAttr(this.stPhysAttr, 2);
+    uploadAttr(this.stVisualAttr, 4);
+    uploadAttr(this.stColorAttr, 3);
+
+    this.statelessDirtyCount = 0;
+    this.statelessDirtyStart = -1;
+  }
+
+  private createSmokeNoiseTexture(size = 256): THREE.DataTexture {
+    const data = new Uint8Array(size * size * 4);
+    const hash2 = (ix: number, iy: number, period: number): number => {
+      const x = ((ix % period) + period) % period;
+      const y = ((iy % period) + period) % period;
+      const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+      return n - Math.floor(n);
+    };
+    const vNoise = (x: number, y: number, period: number): number => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash2(ix, iy, period);
+      const b = hash2(ix + 1, iy, period);
+      const c = hash2(ix, iy + 1, period);
+      const d = hash2(ix + 1, iy + 1, period);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    };
+    const fbmPeriodic = (u: number, v: number, baseFreq: number): number => {
+      let sum = 0;
+      let amp = 0.5;
+      let freq = baseFreq;
+      for (let o = 0; o < 4; o++) {
+        sum += amp * vNoise(u * freq, v * freq, freq);
+        freq *= 2;
+        amp *= 0.5;
+      }
+      return sum;
+    };
+
+    for (let y = 0; y < size; y++) {
+      const v = y / size;
+      for (let x = 0; x < size; x++) {
+        const u = x / size;
+        const n1 = fbmPeriodic(u, v, 4);
+        const n2 = fbmPeriodic(u + n1 * 0.15, v - n1 * 0.12, 8);
+        const n3 = fbmPeriodic(u, v, 16);
+        const idx = (y * size + x) * 4;
+        data[idx] = Math.round(n1 * 255);
+        data[idx + 1] = Math.round(n2 * 255);
+        data[idx + 2] = Math.round(n3 * 255);
+        data[idx + 3] = 255;
+      }
+    }
+
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    return tex;
   }
 
   private createCenteredQuadGeometry(): THREE.InstancedBufferGeometry {
@@ -307,7 +602,6 @@ export class SceneRenderer {
 
   private createStreakQuadGeometry(): THREE.InstancedBufferGeometry {
     const geo = new THREE.InstancedBufferGeometry();
-    // x in {-1, +1} (width), y in {0 (head), 1 (tail)}
     const positions = new Float32Array([
       -1, 0, 0,
        1, 0, 0,
@@ -355,6 +649,8 @@ export class SceneRenderer {
     flashCount: number,
     elapsedTime: number
   ): void {
+    this.lastElapsedTime = elapsedTime;
+
     this.sparkGeo.instanceCount = sparkCount;
     if (sparkCount > 0) {
       this.sparkPosAttr.clearUpdateRanges();
@@ -365,9 +661,9 @@ export class SceneRenderer {
       this.sparkPrevPosAttr.addUpdateRange(0, sparkCount * 3);
       this.sparkPrevPosAttr.needsUpdate = true;
 
-      this.sparkColorAttr.clearUpdateRanges();
-      this.sparkColorAttr.addUpdateRange(0, sparkCount * 3);
-      this.sparkColorAttr.needsUpdate = true;
+      this.sparkColorHeatAttr.clearUpdateRanges();
+      this.sparkColorHeatAttr.addUpdateRange(0, sparkCount * 4);
+      this.sparkColorHeatAttr.needsUpdate = true;
 
       this.sparkSizeAttr.clearUpdateRanges();
       this.sparkSizeAttr.addUpdateRange(0, sparkCount);
@@ -377,13 +673,13 @@ export class SceneRenderer {
       this.sparkAlphaAttr.addUpdateRange(0, sparkCount);
       this.sparkAlphaAttr.needsUpdate = true;
 
-      this.sparkHeatAttr.clearUpdateRanges();
-      this.sparkHeatAttr.addUpdateRange(0, sparkCount);
-      this.sparkHeatAttr.needsUpdate = true;
-
       this.sparkFlickerAttr.clearUpdateRanges();
       this.sparkFlickerAttr.addUpdateRange(0, sparkCount * 3);
       this.sparkFlickerAttr.needsUpdate = true;
+
+      this.sparkLifeCurveAttr.clearUpdateRanges();
+      this.sparkLifeCurveAttr.addUpdateRange(0, sparkCount * 2);
+      this.sparkLifeCurveAttr.needsUpdate = true;
     }
 
     this.smokeGeo.instanceCount = smokeCount;
@@ -407,6 +703,10 @@ export class SceneRenderer {
       this.smokeSeedAttr.clearUpdateRanges();
       this.smokeSeedAttr.addUpdateRange(0, smokeCount);
       this.smokeSeedAttr.needsUpdate = true;
+
+      this.smokeBurnAttr.clearUpdateRanges();
+      this.smokeBurnAttr.addUpdateRange(0, smokeCount);
+      this.smokeBurnAttr.needsUpdate = true;
     }
 
     this.flashGeo.instanceCount = flashCount;
@@ -428,8 +728,13 @@ export class SceneRenderer {
       this.flashIntensityAttr.needsUpdate = true;
     }
 
+    this.ribbons.writeGpuBuffers();
+    this.flushStatelessUploads();
+
     this.sparkMat.uniforms.uTime.value = elapsedTime;
+    this.statelessMat.uniforms.uTime.value = elapsedTime;
     this.smokeMat.uniforms.uTime.value = elapsedTime;
+    this.waterMat.uniforms.uTime.value = elapsedTime;
   }
 
   public render(): void {
@@ -439,11 +744,14 @@ export class SceneRenderer {
   public resize(width: number, height: number): void {
     const safeH = Math.max(height, 1);
     const pr = Math.min(window.devicePixelRatio, 2);
+    const vh = safeH * pr;
     this.renderer.setPixelRatio(pr);
     this.camera.aspect = width / safeH;
     this.camera.updateProjectionMatrix();
     this.composer.setSize(width, safeH);
-    this.sparkMat.uniforms.uViewportHeight.value = safeH * pr;
+    this.sparkMat.uniforms.uViewportHeight.value = vh;
+    this.statelessMat.uniforms.uViewportHeight.value = vh;
+    this.ribbons.setViewportHeight(vh);
   }
 
   public screenToWorld(
@@ -474,12 +782,25 @@ export class SceneRenderer {
   }
 
   public dispose(): void {
+    if (this.gpuSparkPass) {
+      this.composer.removePass(this.gpuSparkPass);
+      this.gpuSparkPass = null;
+    }
+    this.gpuSparks?.dispose();
+    this.gpuSparks = null;
+    this.ribbons.dispose();
+    this.smokeNoiseTex.dispose();
+    this.gradientLutTex.dispose();
     this.sparkGeo.dispose();
     this.smokeGeo.dispose();
     this.flashGeo.dispose();
+    this.statelessGeo.dispose();
+    this.waterGeo.dispose();
     this.sparkMat.dispose();
     this.smokeMat.dispose();
     this.flashMat.dispose();
+    this.statelessMat.dispose();
+    this.waterMat.dispose();
     this.composer.dispose();
     this.renderer.dispose();
   }
