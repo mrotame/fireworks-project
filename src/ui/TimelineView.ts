@@ -1,0 +1,1221 @@
+import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../engine/presets';
+import {
+  estimateTotalDuration,
+  getCueTimingProfile,
+  resolveCueColorHex,
+  resolveCueSwatchCss,
+  resolveCueTiming,
+} from '../show/FireworkTiming';
+import { getSnapStepSec, snapTime } from '../show/ShowStore';
+import {
+  CueTimingProfile,
+  SHOW_LIMITS,
+  ShowCue,
+  ShowLayer,
+  ShowProject,
+  ShowTrack,
+} from '../show/ShowTypes';
+import { ColorPaletteId, FireworkTypeId } from '../types';
+import { FIREWORK_ICONS } from './Sidebar';
+
+export interface TimelineDropTarget {
+  trackId?: string;
+  layerId?: string;
+}
+
+export interface TimelineViewCallbacks {
+  onSelectCue(cueId: string | null): void;
+  onDropNewCue(
+    type: FireworkTypeId,
+    colorPalette: ColorPaletteId,
+    target: TimelineDropTarget,
+    startTime: number,
+    cueDurationSec: number
+  ): void;
+  onMoveCue(cueId: string, trackId: string, startTime: number): void;
+  onChangeCuePeak(cueId: string, nextAscentSec: number): void;
+  onResizeCueDuration(cueId: string, nextTotalSec: number): void;
+  onChangeCueColor(cueId: string, colorPalette: ColorPaletteId): void;
+  onDuplicateCue(cueId: string, cueDurationSec: number): void;
+  onDeleteCue(cueId: string): void;
+  onScrubPlayhead(timeSec: number): void;
+  onChangeZoom(zoomPxPerSec: number): void;
+  onToggleSnap(enabled: boolean): void;
+  onAddLayer(): void;
+  onRenameLayer(layerId: string, name: string): void;
+  onToggleLayerCollapsed(layerId: string): void;
+  onToggleLayerVisible(layerId: string): void;
+  onRemoveLayer(layerId: string): void;
+  onAddTrack(layerId: string): void;
+  onRenameTrack(trackId: string, name: string): void;
+  onRemoveTrack(trackId: string): void;
+  onChangeDuration(durationSec: number): void;
+  onResizeTimelineHeight(heightPx: number, commit: boolean): void;
+}
+
+type TimelineRow =
+  | { kind: 'layer'; layer: ShowLayer; topPx: number; heightPx: number }
+  | {
+      kind: 'track';
+      layer: ShowLayer;
+      track: ShowTrack;
+      topPx: number;
+      heightPx: number;
+    };
+
+const PRESET_MAP = new Map(FIREWORK_PRESETS.map((p) => [p.id, p]));
+const LAYER_ROW_HEIGHT = 32;
+const TRACK_ROW_HEIGHT = 46;
+const RULER_HEIGHT = 24;
+
+function formatRulerTime(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  const sStr = Number.isInteger(s)
+    ? String(s).padStart(2, '0')
+    : s.toFixed(1).padStart(4, '0');
+  return `${m}:${sStr}`;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+const EYE_OPEN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const EYE_OFF_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+const CHEVRON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+
+export class TimelineView {
+  private readonly container: HTMLElement;
+  private readonly callbacks: TimelineViewCallbacks;
+
+  private resizeHandleEl!: HTMLDivElement;
+  private trackLabelsEl!: HTMLDivElement;
+  private scrollEl!: HTMLDivElement;
+  private canvasAreaEl!: HTMLDivElement;
+  private rulerEl!: HTMLDivElement;
+  private lanesEl!: HTMLDivElement;
+  private playheadEl!: HTMLDivElement;
+  private dropGhostEl!: HTMLDivElement;
+  private dragTooltipEl!: HTMLDivElement;
+
+  // Toolbar references
+  private durationInput!: HTMLInputElement;
+  private snapBtn!: HTMLButtonElement;
+  private zoomReadout!: HTMLSpanElement;
+  private inspectorEl!: HTMLDivElement;
+
+  private currentProject: ShowProject | null = null;
+  private visibleRows: TimelineRow[] = [];
+  private waveformCache = new Map<string, CueTimingProfile>();
+  private syncingScroll = false;
+  private appliedHeightPx: number = SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX;
+
+  // External drag (sidebar -> timeline) state
+  private extDragType: FireworkTypeId | null = null;
+  private extDragColor: ColorPaletteId = 'authentic';
+
+  // Internal clip drag states
+  private clipDrag: {
+    cueId: string;
+    offsetSec: number;
+  } | null = null;
+
+  private peakDrag: {
+    cueId: string;
+    startTime: number;
+  } | null = null;
+
+  private stretchDrag: {
+    cueId: string;
+    startTime: number;
+  } | null = null;
+
+  // Dock vertical resize drag state
+  private dockResizeDrag: {
+    startY: number;
+    startHeight: number;
+    lastHeight: number;
+  } | null = null;
+
+  // Ruler scrubbing state
+  private scrubbing = false;
+
+  constructor(callbacks: TimelineViewCallbacks) {
+    this.container = document.getElementById('timeline-dock')!;
+    this.callbacks = callbacks;
+    this.buildShell();
+    this.bindEvents();
+  }
+
+  private buildShell(): void {
+    this.container.innerHTML = `
+      <div
+        class="tl-resize-handle"
+        id="tl-resize-handle"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Arraste para redimensionar a altura da timeline"
+        title="Arraste para cima ou para baixo para redimensionar a timeline"
+      >
+        <span class="tl-resize-grip" aria-hidden="true"></span>
+      </div>
+
+      <div class="tl-toolbar" id="tl-toolbar">
+        <div class="tl-tools-left">
+          <button id="tl-add-layer" class="tl-btn tl-btn-accent" type="button" title="Adicionar nova camada de fogos">+ Camada</button>
+
+          <label class="tl-field" title="Duração total da timeline em segundos">
+            <span>Duração</span>
+            <input id="tl-duration" class="tl-num-input" type="number" min="5" max="3600" step="5" value="30" />
+            <span class="tl-unit">s</span>
+          </label>
+
+          <button id="tl-snap-btn" class="tl-btn active" type="button" aria-pressed="true" title="Encaixe magnético na grade (segure Alt ao arrastar para ajuste livre)">
+            Snap
+          </button>
+
+          <div class="tl-zoom-group">
+            <button id="tl-zoom-out" class="tl-btn tl-btn-sq" type="button" title="Diminuir zoom (-)" aria-label="Diminuir zoom">−</button>
+            <span id="tl-zoom-readout" class="tl-zoom-val">100%</span>
+            <button id="tl-zoom-in" class="tl-btn tl-btn-sq" type="button" title="Aumentar zoom (+)" aria-label="Aumentar zoom">+</button>
+          </div>
+        </div>
+
+        <div class="tl-inspector" id="tl-inspector">
+          <span class="tl-inspector-empty">Arraste um fogo da barra lateral para a timeline</span>
+        </div>
+      </div>
+
+      <div class="tl-body">
+        <div class="tl-track-labels" id="tl-track-labels"></div>
+        <div class="tl-scroll" id="tl-scroll">
+          <div class="tl-canvas-area" id="tl-canvas-area">
+            <div class="tl-ruler" id="tl-ruler"></div>
+            <div class="tl-lanes" id="tl-lanes"></div>
+            <div class="tl-drop-ghost" id="tl-drop-ghost" hidden></div>
+            <div class="tl-playhead" id="tl-playhead">
+              <span class="tl-playhead-head"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tl-drag-tooltip" id="tl-drag-tooltip" hidden></div>
+    `;
+
+    this.resizeHandleEl = document.getElementById('tl-resize-handle') as HTMLDivElement;
+    this.trackLabelsEl = document.getElementById('tl-track-labels') as HTMLDivElement;
+    this.scrollEl = document.getElementById('tl-scroll') as HTMLDivElement;
+    this.canvasAreaEl = document.getElementById('tl-canvas-area') as HTMLDivElement;
+    this.rulerEl = document.getElementById('tl-ruler') as HTMLDivElement;
+    this.lanesEl = document.getElementById('tl-lanes') as HTMLDivElement;
+    this.playheadEl = document.getElementById('tl-playhead') as HTMLDivElement;
+    this.dropGhostEl = document.getElementById('tl-drop-ghost') as HTMLDivElement;
+    this.dragTooltipEl = document.getElementById('tl-drag-tooltip') as HTMLDivElement;
+
+    this.durationInput = document.getElementById('tl-duration') as HTMLInputElement;
+    this.snapBtn = document.getElementById('tl-snap-btn') as HTMLButtonElement;
+    this.zoomReadout = document.getElementById('tl-zoom-readout') as HTMLSpanElement;
+    this.inspectorEl = document.getElementById('tl-inspector') as HTMLDivElement;
+  }
+
+  public getMaxTimelineHeight(): number {
+    return Math.min(
+      SHOW_LIMITS.MAX_TIMELINE_HEIGHT_PX,
+      Math.max(220, Math.floor(window.innerHeight * 0.65))
+    );
+  }
+
+  public clampTimelineHeight(rawHeight: number): number {
+    const maxH = this.getMaxTimelineHeight();
+    return Math.round(
+      Math.max(SHOW_LIMITS.MIN_TIMELINE_HEIGHT_PX, Math.min(maxH, rawHeight))
+    );
+  }
+
+  public applyTimelineHeight(heightPx: number): number {
+    const clamped = this.clampTimelineHeight(heightPx);
+    this.appliedHeightPx = clamped;
+    document.documentElement.style.setProperty('--timeline-height', `${clamped}px`);
+    return clamped;
+  }
+
+  public reclampTimelineHeight(): number {
+    const next = this.applyTimelineHeight(this.appliedHeightPx);
+    return next;
+  }
+
+  private showDragTooltip(text: string, clientX: number, clientY: number): void {
+    this.dragTooltipEl.textContent = text;
+    this.dragTooltipEl.hidden = false;
+    const x = Math.min(window.innerWidth - 220, Math.max(12, clientX + 12));
+    const y = Math.max(12, clientY - 36);
+    this.dragTooltipEl.style.left = `${x}px`;
+    this.dragTooltipEl.style.top = `${y}px`;
+  }
+
+  private hideDragTooltip(): void {
+    this.dragTooltipEl.hidden = true;
+  }
+
+  private bindEvents(): void {
+    document.getElementById('tl-add-layer')!.addEventListener('click', () => {
+      this.callbacks.onAddLayer();
+    });
+
+    this.durationInput.addEventListener('change', () => {
+      const val = Number(this.durationInput.value);
+      if (Number.isFinite(val)) {
+        this.callbacks.onChangeDuration(val);
+      }
+    });
+
+    this.snapBtn.addEventListener('click', () => {
+      if (!this.currentProject) return;
+      this.callbacks.onToggleSnap(!this.currentProject.view.snapEnabled);
+    });
+
+    document.getElementById('tl-zoom-out')!.addEventListener('click', () => {
+      if (!this.currentProject) return;
+      this.callbacks.onChangeZoom(this.currentProject.view.zoomPxPerSec * 0.78);
+    });
+
+    document.getElementById('tl-zoom-in')!.addEventListener('click', () => {
+      if (!this.currentProject) return;
+      this.callbacks.onChangeZoom(this.currentProject.view.zoomPxPerSec * 1.28);
+    });
+
+    // Top-edge dock vertical resize splitter (FR-020)
+    this.resizeHandleEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startHeight = Math.round(this.container.getBoundingClientRect().height);
+      this.dockResizeDrag = {
+        startY: e.clientY,
+        startHeight,
+        lastHeight: startHeight,
+      };
+      document.body.classList.add('resizing-timeline');
+      this.resizeHandleEl.classList.add('dragging');
+    });
+
+    // Ctrl + Wheel zooms timeline horizontally; plain wheel scrolls horizontally only when no vertical overflow
+    this.scrollEl.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.currentProject) return;
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.15 : 0.87;
+          this.callbacks.onChangeZoom(this.currentProject.view.zoomPxPerSec * factor);
+        } else if (e.shiftKey && Math.abs(e.deltaY) > 0) {
+          this.scrollEl.scrollLeft += e.deltaY;
+          e.preventDefault();
+        } else if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          if (this.scrollEl.scrollHeight <= this.scrollEl.clientHeight + 2) {
+            this.scrollEl.scrollLeft += e.deltaY;
+            e.preventDefault();
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    // Bidirectional synchronized vertical scroll between labels column and lanes
+    this.scrollEl.addEventListener('scroll', () => {
+      if (this.syncingScroll) return;
+      this.syncingScroll = true;
+      this.trackLabelsEl.scrollTop = this.scrollEl.scrollTop;
+      this.syncingScroll = false;
+    });
+
+    this.trackLabelsEl.addEventListener('scroll', () => {
+      if (this.syncingScroll) return;
+      this.syncingScroll = true;
+      this.scrollEl.scrollTop = this.trackLabelsEl.scrollTop;
+      this.syncingScroll = false;
+    });
+
+    // Scrub playhead on ruler
+    this.rulerEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !this.currentProject) return;
+      e.preventDefault();
+      this.scrubbing = true;
+      this.scrubToClientX(e.clientX);
+    });
+
+    // Clicking empty lane deselects cue
+    this.lanesEl.addEventListener('pointerdown', (e) => {
+      const target = e.target as HTMLElement;
+      if (
+        target === this.lanesEl ||
+        target.classList.contains('tl-lane') ||
+        target.classList.contains('tl-lane-layer-band')
+      ) {
+        this.callbacks.onSelectCue(null);
+      }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (this.dockResizeDrag) {
+        const deltaY = this.dockResizeDrag.startY - e.clientY;
+        const nextH = this.applyTimelineHeight(this.dockResizeDrag.startHeight + deltaY);
+        this.dockResizeDrag.lastHeight = nextH;
+        this.callbacks.onResizeTimelineHeight(nextH, false);
+        return;
+      }
+
+      if (this.scrubbing) {
+        this.scrubToClientX(e.clientX);
+        return;
+      }
+
+      if (this.peakDrag && this.currentProject) {
+        this.handlePeakDragMove(e.clientX, e.clientY);
+        return;
+      }
+
+      if (this.stretchDrag && this.currentProject) {
+        this.handleStretchDragMove(e.clientX, e.clientY, e.altKey);
+        return;
+      }
+
+      if (this.clipDrag && this.currentProject) {
+        this.handleClipDragMove(e.clientX, e.clientY, e.altKey);
+      }
+    });
+
+    const endPointer = (): void => {
+      if (this.dockResizeDrag) {
+        const finalHeight = this.dockResizeDrag.lastHeight;
+        this.dockResizeDrag = null;
+        document.body.classList.remove('resizing-timeline');
+        this.resizeHandleEl.classList.remove('dragging');
+        this.callbacks.onResizeTimelineHeight(finalHeight, true);
+      }
+      this.scrubbing = false;
+      this.clipDrag = null;
+      this.peakDrag = null;
+      this.stretchDrag = null;
+      this.hideDragTooltip();
+    };
+    window.addEventListener('pointerup', endPointer);
+    window.addEventListener('pointercancel', endPointer);
+  }
+
+  private getCachedProfile(
+    cue: Pick<ShowCue, 'type' | 'y' | 'customAscentSec' | 'customAfterglowSec'>,
+    barCount: number
+  ): CueTimingProfile {
+    const resolved = resolveCueTiming(cue);
+    const yBucket = Math.round(cue.y * 20);
+    const key = `${cue.type}:${yBucket}:${resolved.ascentSec.toFixed(2)}:${resolved.afterglowSec.toFixed(2)}:${barCount}`;
+    let cached = this.waveformCache.get(key);
+    if (!cached) {
+      cached = getCueTimingProfile(cue.type, cue.y, barCount, {
+        customAscentSec: cue.customAscentSec,
+        customAfterglowSec: cue.customAfterglowSec,
+      });
+      if (this.waveformCache.size > 384) {
+        this.waveformCache.clear();
+      }
+      this.waveformCache.set(key, cached);
+    }
+    return cached;
+  }
+
+  private clientXToTime(clientX: number): number {
+    if (!this.currentProject) return 0;
+    const rect = this.canvasAreaEl.getBoundingClientRect();
+    const px = clientX - rect.left;
+    return Math.max(0, px / this.currentProject.view.zoomPxPerSec);
+  }
+
+  private hitTestRow(clientY: number): TimelineRow | null {
+    if (this.visibleRows.length === 0) return null;
+    const rect = this.lanesEl.getBoundingClientRect();
+    const relY = clientY - rect.top;
+    if (relY <= 0) return this.visibleRows[0];
+    for (const row of this.visibleRows) {
+      if (relY >= row.topPx && relY < row.topPx + row.heightPx) {
+        return row;
+      }
+    }
+    return this.visibleRows[this.visibleRows.length - 1];
+  }
+
+  private resolveTargetTrackFromY(clientY: number): string | null {
+    if (!this.currentProject) return null;
+    const row = this.hitTestRow(clientY);
+    if (!row) return this.currentProject.tracks[0]?.id ?? null;
+    if (row.kind === 'track') return row.track.id;
+    const firstInLayer = this.currentProject.tracks.find(
+      (t) => t.layerId === row.layer.id
+    );
+    return firstInLayer?.id ?? this.currentProject.tracks[0]?.id ?? null;
+  }
+
+  private isInsideDropZone(clientX: number, clientY: number): boolean {
+    const rect = this.scrollEl.getBoundingClientRect();
+    return (
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    );
+  }
+
+  private scrubToClientX(clientX: number): void {
+    if (!this.currentProject) return;
+    const raw = this.clientXToTime(clientX);
+    const clamped = Math.max(0, Math.min(this.currentProject.durationSec, raw));
+    this.callbacks.onScrubPlayhead(Math.round(clamped * 100) / 100);
+  }
+
+  private autoScrollEdge(clientX: number): void {
+    const rect = this.scrollEl.getBoundingClientRect();
+    const margin = 44;
+    if (clientX > rect.right - margin) {
+      this.scrollEl.scrollLeft += 14;
+    } else if (clientX < rect.left + margin) {
+      this.scrollEl.scrollLeft = Math.max(0, this.scrollEl.scrollLeft - 14);
+    }
+  }
+
+  private handleClipDragMove(clientX: number, clientY: number, altKey: boolean): void {
+    if (!this.clipDrag || !this.currentProject) return;
+    this.autoScrollEdge(clientX);
+    const rawTime = Math.max(0, this.clientXToTime(clientX) - this.clipDrag.offsetSec);
+    const time = snapTime(
+      rawTime,
+      this.currentProject.view.snapEnabled,
+      this.currentProject.view.zoomPxPerSec,
+      altKey
+    );
+    const trackId = this.resolveTargetTrackFromY(clientY);
+    if (!trackId) return;
+    this.callbacks.onMoveCue(this.clipDrag.cueId, trackId, time);
+  }
+
+  private handlePeakDragMove(clientX: number, clientY: number): void {
+    if (!this.peakDrag || !this.currentProject) return;
+    const rawOffset = Math.max(0, this.clientXToTime(clientX) - this.peakDrag.startTime);
+    const rounded = Math.round(rawOffset * 100) / 100;
+    this.callbacks.onChangeCuePeak(this.peakDrag.cueId, rounded);
+
+    const updated = this.currentProject.cues.find((c) => c.id === this.peakDrag?.cueId);
+    if (updated) {
+      const t = resolveCueTiming(updated);
+      this.showDragTooltip(
+        `Subida ${t.ascentSec.toFixed(2)}s · Partículas ${t.afterglowSec.toFixed(2)}s`,
+        clientX,
+        clientY
+      );
+    }
+  }
+
+  private handleStretchDragMove(
+    clientX: number,
+    clientY: number,
+    altKey: boolean
+  ): void {
+    if (!this.stretchDrag || !this.currentProject) return;
+    this.autoScrollEdge(clientX);
+    const pointerTime = this.clientXToTime(clientX);
+    const effectiveEnd =
+      this.currentProject.view.snapEnabled && !altKey
+        ? snapTime(
+            pointerTime,
+            true,
+            Math.max(this.currentProject.view.zoomPxPerSec, 130), // 0.1s fine step for stretching
+            false
+          )
+        : Math.round(pointerTime * 100) / 100;
+
+    const desiredTotal = Math.max(0.1, effectiveEnd - this.stretchDrag.startTime);
+    this.callbacks.onResizeCueDuration(this.stretchDrag.cueId, desiredTotal);
+
+    const updated = this.currentProject.cues.find(
+      (c) => c.id === this.stretchDrag?.cueId
+    );
+    if (updated) {
+      const t = resolveCueTiming(updated);
+      const label = t.hasAscent
+        ? `Total ${t.totalDurationSec.toFixed(1)}s (Subida ${t.ascentSec.toFixed(1)}s · Partículas ${t.afterglowSec.toFixed(1)}s)`
+        : `Total ${t.totalDurationSec.toFixed(1)}s (Partículas ${t.afterglowSec.toFixed(1)}s)`;
+      this.showDragTooltip(label, clientX, clientY);
+    }
+  }
+
+  // =========================================================================
+  // External Sidebar Drag API
+  // =========================================================================
+
+  public startExternalDrag(type: FireworkTypeId, color: ColorPaletteId): void {
+    this.extDragType = type;
+    this.extDragColor = color;
+    this.container.classList.add('drop-active');
+  }
+
+  public updateExternalDrag(clientX: number, clientY: number, altKey: boolean): void {
+    if (!this.extDragType || !this.currentProject) return;
+    if (!this.isInsideDropZone(clientX, clientY)) {
+      this.dropGhostEl.hidden = true;
+      return;
+    }
+    this.autoScrollEdge(clientX);
+    const rawTime = this.clientXToTime(clientX);
+    const time = snapTime(
+      rawTime,
+      this.currentProject.view.snapEnabled,
+      this.currentProject.view.zoomPxPerSec,
+      altKey
+    );
+    const row = this.hitTestRow(clientY);
+    if (!row) {
+      this.dropGhostEl.hidden = true;
+      return;
+    }
+
+    const dur = estimateTotalDuration(this.extDragType, 0.28);
+    const zoom = this.currentProject.view.zoomPxPerSec;
+    const hex = resolveCueColorHex(this.extDragType, this.extDragColor);
+
+    const ghostTop =
+      row.kind === 'track'
+        ? RULER_HEIGHT + row.topPx + 4
+        : RULER_HEIGHT + row.topPx + 2;
+    const ghostHeight = row.kind === 'track' ? TRACK_ROW_HEIGHT - 8 : LAYER_ROW_HEIGHT - 4;
+
+    this.dropGhostEl.hidden = false;
+    this.dropGhostEl.style.left = `${time * zoom}px`;
+    this.dropGhostEl.style.top = `${ghostTop}px`;
+    this.dropGhostEl.style.height = `${ghostHeight}px`;
+    this.dropGhostEl.style.width = `${Math.max(40, dur * zoom)}px`;
+    this.dropGhostEl.style.setProperty('--clip-color', hex);
+    this.dropGhostEl.textContent = `${PRESET_MAP.get(this.extDragType)?.name ?? this.extDragType} (${time.toFixed(1)}s)`;
+  }
+
+  public finishExternalDrag(clientX: number, clientY: number, altKey: boolean): boolean {
+    const type = this.extDragType;
+    const color = this.extDragColor;
+    this.cancelExternalDrag();
+    if (!type || !this.currentProject) return false;
+    if (!this.isInsideDropZone(clientX, clientY)) return false;
+
+    const rawTime = this.clientXToTime(clientX);
+    const time = snapTime(
+      rawTime,
+      this.currentProject.view.snapEnabled,
+      this.currentProject.view.zoomPxPerSec,
+      altKey
+    );
+    const row = this.hitTestRow(clientY);
+    const target: TimelineDropTarget =
+      row?.kind === 'track'
+        ? { trackId: row.track.id, layerId: row.layer.id }
+        : row?.kind === 'layer'
+          ? { layerId: row.layer.id }
+          : { trackId: this.currentProject.tracks[0]?.id };
+
+    const dur = estimateTotalDuration(type, 0.28);
+    this.callbacks.onDropNewCue(type, color, target, time, dur);
+    return true;
+  }
+
+  public cancelExternalDrag(): void {
+    this.extDragType = null;
+    this.dropGhostEl.hidden = true;
+    this.container.classList.remove('drop-active');
+  }
+
+  public setPlayheadFast(timeSec: number): void {
+    if (!this.currentProject) return;
+    const x = Math.max(0, timeSec) * this.currentProject.view.zoomPxPerSec;
+    this.playheadEl.style.transform = `translateX(${x}px)`;
+  }
+
+  // =========================================================================
+  // Main Render Pipeline
+  // =========================================================================
+
+  private computeVisibleRows(project: ShowProject): {
+    rows: TimelineRow[];
+    totalHeight: number;
+  } {
+    const rows: TimelineRow[] = [];
+    let y = 0;
+
+    for (const layer of project.layers) {
+      rows.push({ kind: 'layer', layer, topPx: y, heightPx: LAYER_ROW_HEIGHT });
+      y += LAYER_ROW_HEIGHT;
+      if (!layer.collapsed) {
+        const layerTracks = project.tracks.filter((t) => t.layerId === layer.id);
+        for (const track of layerTracks) {
+          rows.push({
+            kind: 'track',
+            layer,
+            track,
+            topPx: y,
+            heightPx: TRACK_ROW_HEIGHT,
+          });
+          y += TRACK_ROW_HEIGHT;
+        }
+      }
+    }
+
+    return { rows, totalHeight: y };
+  }
+
+  public render(project: ShowProject): void {
+    this.currentProject = project;
+    const prevScrollTop = this.scrollEl.scrollTop;
+    const zoom = project.view.zoomPxPerSec;
+    const totalWidth = Math.max(
+      this.scrollEl.clientWidth || 600,
+      Math.ceil(project.durationSec * zoom) + 80
+    );
+
+    const { rows, totalHeight } = this.computeVisibleRows(project);
+    this.visibleRows = rows;
+
+    // Toolbar sync
+    if (document.activeElement !== this.durationInput) {
+      this.durationInput.value = String(project.durationSec);
+    }
+    this.snapBtn.classList.toggle('active', project.view.snapEnabled);
+    this.snapBtn.setAttribute('aria-pressed', project.view.snapEnabled ? 'true' : 'false');
+    this.zoomReadout.textContent = `${Math.round(
+      (zoom / SHOW_LIMITS.DEFAULT_ZOOM_PX_PER_SEC) * 100
+    )}%`;
+
+    this.renderInspector(project);
+    this.renderTrackLabels(project, rows);
+
+    this.canvasAreaEl.style.width = `${totalWidth}px`;
+    this.canvasAreaEl.style.height = `${RULER_HEIGHT + totalHeight}px`;
+
+    this.renderRuler(project, zoom);
+    this.renderLanesAndClips(project, rows, zoom, totalHeight);
+    this.setPlayheadFast(project.view.playheadSec);
+
+    // Keep vertical scroll position synchronized across re-renders
+    this.scrollEl.scrollTop = prevScrollTop;
+    this.trackLabelsEl.scrollTop = this.scrollEl.scrollTop;
+  }
+
+  private renderInspector(project: ShowProject): void {
+    const cue = project.view.selectedCueId
+      ? project.cues.find((c) => c.id === project.view.selectedCueId) ?? null
+      : null;
+
+    if (!cue) {
+      this.inspectorEl.innerHTML = `<span class="tl-inspector-empty">Arraste um fogo para a timeline · Arraste o pico ou a borda direita para ajustar o tempo</span>`;
+      return;
+    }
+
+    const preset = PRESET_MAP.get(cue.type);
+    const timing = resolveCueTiming(cue);
+    const colorHex = resolveCueColorHex(cue.type, cue.colorPalette);
+
+    const timingSummary = timing.hasAscent
+      ? `Subida ${timing.ascentSec.toFixed(1)}s · Total ${timing.totalDurationSec.toFixed(1)}s`
+      : `Total ${timing.totalDurationSec.toFixed(1)}s`;
+
+    const swatchesHtml = COLOR_OPTIONS.map(
+      (opt) => `
+        <button
+          type="button"
+          class="tl-mini-swatch ${opt.id === cue.colorPalette ? 'active' : ''}"
+          data-color="${opt.id}"
+          style="--swatch:${opt.swatchCss}"
+          title="${opt.label} (${opt.chemical})"
+          aria-label="${opt.label}"
+        ></button>
+      `
+    ).join('');
+
+    this.inspectorEl.innerHTML = `
+      <span class="tl-insp-badge" style="--clip-color:${colorHex}">
+        <span class="tl-insp-ico">${FIREWORK_ICONS[cue.type]}</span>
+        <strong>${preset?.name ?? cue.type}</strong>
+        <span class="tl-insp-dur">${timingSummary}</span>
+      </span>
+
+      <label class="tl-field">
+        <span>Início</span>
+        <input id="tl-cue-start" class="tl-num-input tl-num-sm" type="number" min="0" max="3600" step="0.1" value="${cue.startTime.toFixed(2)}" />
+        <span class="tl-unit">s</span>
+      </label>
+
+      <div class="tl-insp-swatches" role="group" aria-label="Cor do evento">${swatchesHtml}</div>
+
+      <button id="tl-cue-dup" class="tl-btn" type="button" title="Duplicar evento na mesma camada (Ctrl+D)">Duplicar</button>
+      <button id="tl-cue-del" class="tl-btn tl-btn-danger" type="button" title="Excluir evento (Delete)">Excluir</button>
+    `;
+
+    const startInput = document.getElementById('tl-cue-start') as HTMLInputElement;
+    startInput.addEventListener('change', () => {
+      const next = Number(startInput.value);
+      if (Number.isFinite(next)) {
+        this.callbacks.onMoveCue(cue.id, cue.trackId, Math.max(0, next));
+      }
+    });
+
+    this.inspectorEl
+      .querySelectorAll<HTMLButtonElement>('.tl-mini-swatch')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const nextColor = btn.dataset.color as ColorPaletteId;
+          this.callbacks.onChangeCueColor(cue.id, nextColor);
+        });
+      });
+
+    document.getElementById('tl-cue-dup')!.addEventListener('click', () => {
+      this.callbacks.onDuplicateCue(cue.id, timing.totalDurationSec);
+    });
+
+    document.getElementById('tl-cue-del')!.addEventListener('click', () => {
+      this.callbacks.onDeleteCue(cue.id);
+    });
+  }
+
+  private startInlineRename(
+    labelSpan: HTMLElement,
+    currentValue: string,
+    onCommit: (nextName: string) => void
+  ): void {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'tl-inline-rename';
+    input.value = currentValue;
+    input.maxLength = SHOW_LIMITS.MAX_LAYER_NAME_LEN;
+
+    let finished = false;
+    const finish = (save: boolean): void => {
+      if (finished) return;
+      finished = true;
+      const val = input.value.trim();
+      if (save && val.length > 0 && val !== currentValue) {
+        onCommit(val);
+      } else if (this.currentProject) {
+        this.render(this.currentProject);
+      }
+    };
+
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener('blur', () => finish(true));
+
+    labelSpan.replaceWith(input);
+    input.focus();
+    input.select();
+  }
+
+  private renderTrackLabels(project: ShowProject, rows: TimelineRow[]): void {
+    this.trackLabelsEl.innerHTML = `<div class="tl-corner-spacer">Camadas / Faixas</div>`;
+
+    const canDeleteLayer = project.layers.length > SHOW_LIMITS.MIN_LAYERS;
+    const trackCountByLayer = new Map<string, number>();
+    for (const t of project.tracks) {
+      trackCountByLayer.set(t.layerId, (trackCountByLayer.get(t.layerId) ?? 0) + 1);
+    }
+
+    for (const row of rows) {
+      if (row.kind === 'layer') {
+        const { layer } = row;
+        const el = document.createElement('div');
+        el.className = 'tl-layer-header';
+        if (layer.collapsed) el.classList.add('collapsed');
+        if (!layer.visible) el.classList.add('layer-hidden');
+        el.dataset.layerId = layer.id;
+
+        const trackCount = trackCountByLayer.get(layer.id) ?? 0;
+
+        el.innerHTML = `
+          <button
+            type="button"
+            class="tl-layer-chevron ${layer.collapsed ? 'collapsed' : ''}"
+            title="${layer.collapsed ? 'Expandir camada' : 'Recolher camada'}"
+            aria-label="${layer.collapsed ? 'Expandir' : 'Recolher'} ${escapeHtml(layer.name)}"
+            aria-expanded="${layer.collapsed ? 'false' : 'true'}"
+          >${CHEVRON_SVG}</button>
+
+          <button
+            type="button"
+            class="tl-layer-eye ${layer.visible ? 'active' : 'off'}"
+            title="${layer.visible ? 'Desativar / ocultar camada na reprodução' : 'Ativar camada na reprodução'}"
+            aria-label="${layer.visible ? 'Ocultar' : 'Mostrar'} camada ${escapeHtml(layer.name)}"
+            aria-pressed="${layer.visible ? 'true' : 'false'}"
+          >${layer.visible ? EYE_OPEN_SVG : EYE_OFF_SVG}</button>
+
+          <span class="tl-layer-name" title="${escapeHtml(layer.name)} (${trackCount} faixa${trackCount === 1 ? '' : 's'}) — duplo clique para renomear">${escapeHtml(layer.name)}</span>
+
+          <div class="tl-row-actions">
+            <button
+              type="button"
+              class="tl-row-btn tl-add-track-btn"
+              title="Adicionar faixa em ${escapeHtml(layer.name)}"
+              aria-label="Adicionar faixa em ${escapeHtml(layer.name)}"
+            >+</button>
+            <button
+              type="button"
+              class="tl-row-btn tl-row-del"
+              title="${canDeleteLayer ? `Excluir camada ${escapeHtml(layer.name)}` : 'O show precisa manter pelo menos 1 camada'}"
+              aria-label="Excluir camada ${escapeHtml(layer.name)}"
+              ${canDeleteLayer ? '' : 'disabled'}
+            >×</button>
+          </div>
+        `;
+
+        el.querySelector<HTMLButtonElement>('.tl-layer-chevron')!.addEventListener(
+          'click',
+          () => this.callbacks.onToggleLayerCollapsed(layer.id)
+        );
+        el.querySelector<HTMLButtonElement>('.tl-layer-eye')!.addEventListener(
+          'click',
+          () => this.callbacks.onToggleLayerVisible(layer.id)
+        );
+        const nameSpan = el.querySelector<HTMLSpanElement>('.tl-layer-name')!;
+        nameSpan.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          this.startInlineRename(nameSpan, layer.name, (nextName) => {
+            this.callbacks.onRenameLayer(layer.id, nextName);
+          });
+        });
+        el.querySelector<HTMLButtonElement>('.tl-add-track-btn')!.addEventListener(
+          'click',
+          () => this.callbacks.onAddTrack(layer.id)
+        );
+        el.querySelector<HTMLButtonElement>('.tl-row-del')!.addEventListener(
+          'click',
+          () => {
+            if (canDeleteLayer) {
+              this.callbacks.onRemoveLayer(layer.id);
+            }
+          }
+        );
+
+        this.trackLabelsEl.appendChild(el);
+      } else {
+        const { track, layer } = row;
+        const canDeleteTrack =
+          (trackCountByLayer.get(layer.id) ?? 0) > SHOW_LIMITS.MIN_TRACKS_PER_LAYER;
+
+        const el = document.createElement('div');
+        el.className = 'tl-track-label';
+        if (!layer.visible) el.classList.add('layer-hidden');
+        el.dataset.trackId = track.id;
+
+        el.innerHTML = `
+          <span class="tl-track-indent" aria-hidden="true"></span>
+          <span class="tl-track-name" title="${escapeHtml(track.name)} — duplo clique para renomear">${escapeHtml(track.name)}</span>
+          <button
+            type="button"
+            class="tl-row-btn tl-row-del"
+            title="${canDeleteTrack ? `Excluir ${escapeHtml(track.name)}` : 'Cada camada precisa de pelo menos 1 faixa'}"
+            aria-label="Excluir ${escapeHtml(track.name)}"
+            ${canDeleteTrack ? '' : 'disabled'}
+          >×</button>
+        `;
+
+        const nameSpan = el.querySelector<HTMLSpanElement>('.tl-track-name')!;
+        nameSpan.addEventListener('dblclick', (e) => {
+          e.stopPropagation();
+          this.startInlineRename(nameSpan, track.name, (nextName) => {
+            this.callbacks.onRenameTrack(track.id, nextName);
+          });
+        });
+        el.querySelector<HTMLButtonElement>('.tl-row-del')!.addEventListener(
+          'click',
+          () => {
+            if (canDeleteTrack) {
+              this.callbacks.onRemoveTrack(track.id);
+            }
+          }
+        );
+
+        this.trackLabelsEl.appendChild(el);
+      }
+    }
+  }
+
+  private renderRuler(project: ShowProject, zoom: number): void {
+    this.rulerEl.innerHTML = '';
+    const majorStep = zoom >= 120 ? 1 : zoom >= 55 ? 2 : zoom >= 28 ? 5 : 10;
+    const minorStep = getSnapStepSec(zoom);
+
+    const frag = document.createDocumentFragment();
+    for (let t = 0; t <= project.durationSec + 0.001; t += minorStep) {
+      const rounded = Math.round(t * 100) / 100;
+      const isMajor =
+        Math.abs(rounded % majorStep) < 0.005 ||
+        Math.abs((rounded % majorStep) - majorStep) < 0.005;
+      const tick = document.createElement('div');
+      tick.className = isMajor ? 'tl-tick major' : 'tl-tick';
+      tick.style.left = `${rounded * zoom}px`;
+      if (isMajor) {
+        const lbl = document.createElement('span');
+        lbl.className = 'tl-tick-label';
+        lbl.textContent = formatRulerTime(rounded);
+        tick.appendChild(lbl);
+      }
+      frag.appendChild(tick);
+    }
+    this.rulerEl.appendChild(frag);
+  }
+
+  private renderLanesAndClips(
+    project: ShowProject,
+    rows: TimelineRow[],
+    zoom: number,
+    lanesHeight: number
+  ): void {
+    this.lanesEl.innerHTML = '';
+    this.lanesEl.style.height = `${lanesHeight}px`;
+
+    const stepPx = getSnapStepSec(zoom) * zoom;
+    this.lanesEl.style.backgroundSize = `${stepPx}px 100%`;
+
+    const cuesByTrack = new Map<string, ShowCue[]>();
+    for (const cue of project.cues) {
+      const list = cuesByTrack.get(cue.trackId);
+      if (list) list.push(cue);
+      else cuesByTrack.set(cue.trackId, [cue]);
+    }
+
+    const trackRowMap = new Map<string, HTMLDivElement>();
+    let trackVisualIndex = 0;
+
+    for (const row of rows) {
+      if (row.kind === 'layer') {
+        const band = document.createElement('div');
+        band.className = 'tl-lane-layer-band';
+        if (!row.layer.visible) band.classList.add('layer-hidden');
+        band.dataset.layerId = row.layer.id;
+
+        if (row.layer.collapsed || !row.layer.visible) {
+          const layerTracks = project.tracks.filter((t) => t.layerId === row.layer.id);
+          let cueTotal = 0;
+          for (const t of layerTracks) {
+            cueTotal += cuesByTrack.get(t.id)?.length ?? 0;
+          }
+          const badge = document.createElement('span');
+          badge.className = 'tl-layer-band-info';
+          const parts: string[] = [];
+          if (!row.layer.visible) parts.push('Oculta na reprodução');
+          if (row.layer.collapsed) {
+            parts.push(
+              `${layerTracks.length} faixa${layerTracks.length === 1 ? '' : 's'} · ${cueTotal} fogo${cueTotal === 1 ? '' : 's'}`
+            );
+          }
+          badge.textContent = parts.join(' · ');
+          band.appendChild(badge);
+        }
+
+        this.lanesEl.appendChild(band);
+      } else {
+        const lane = document.createElement('div');
+        lane.className = trackVisualIndex % 2 === 1 ? 'tl-lane alt' : 'tl-lane';
+        if (!row.layer.visible) lane.classList.add('layer-hidden');
+        lane.dataset.trackId = row.track.id;
+        lane.dataset.layerId = row.layer.id;
+        this.lanesEl.appendChild(lane);
+        trackRowMap.set(row.track.id, lane);
+        trackVisualIndex++;
+      }
+    }
+
+    const selectedId = project.view.selectedCueId;
+    for (const cue of project.cues) {
+      const lane = trackRowMap.get(cue.trackId);
+      if (!lane) continue;
+      const clip = this.createClipElement(cue, zoom, cue.id === selectedId);
+      lane.appendChild(clip);
+    }
+  }
+
+  private createClipElement(
+    cue: ShowCue,
+    zoom: number,
+    isSelected: boolean
+  ): HTMLDivElement {
+    const preset = PRESET_MAP.get(cue.type);
+    const resolved = resolveCueTiming(cue);
+    const barCount = Math.max(
+      20,
+      Math.min(128, Math.round((resolved.totalDurationSec * zoom) / 5.5))
+    );
+    const profile = this.getCachedProfile(cue, barCount);
+    const widthPx = Math.max(36, profile.totalDurationSec * zoom);
+    const leftPx = cue.startTime * zoom;
+
+    const colorHex = resolveCueColorHex(cue.type, cue.colorPalette);
+    const swatchCss = resolveCueSwatchCss(cue.type, cue.colorPalette);
+    const isMulticolor = cue.colorPalette === 'multicolor';
+
+    const clip = document.createElement('div');
+    clip.className = isSelected ? 'tl-clip selected' : 'tl-clip';
+    if (isMulticolor) clip.classList.add('multicolor');
+    clip.style.left = `${leftPx}px`;
+    clip.style.width = `${widthPx}px`;
+    clip.style.setProperty('--clip-color', colorHex);
+    clip.style.setProperty('--clip-swatch', swatchCss);
+    clip.dataset.cueId = cue.id;
+    clip.title = resolved.hasAscent
+      ? `${preset?.name ?? cue.type} · Início: ${cue.startTime.toFixed(2)}s · Subida: ${resolved.ascentSec.toFixed(2)}s · Partículas: ${resolved.afterglowSec.toFixed(2)}s · Total: ${resolved.totalDurationSec.toFixed(1)}s`
+      : `${preset?.name ?? cue.type} · Início: ${cue.startTime.toFixed(2)}s · Total: ${resolved.totalDurationSec.toFixed(1)}s`;
+
+    const header = document.createElement('div');
+    header.className = 'tl-clip-header';
+    header.innerHTML = `
+      <span class="tl-clip-icon" aria-hidden="true">${FIREWORK_ICONS[cue.type]}</span>
+      <span class="tl-clip-name">${preset?.name ?? cue.type}</span>
+      <span class="tl-clip-dur">${profile.totalDurationSec.toFixed(1)}s</span>
+    `;
+
+    // Waveform canvas showing launch -> prominent explosion peak(s) -> afterglow
+    const wfCanvas = document.createElement('canvas');
+    wfCanvas.className = 'tl-clip-wave';
+    const canvasW = Math.max(32, Math.round(widthPx - 6));
+    const canvasH = 20;
+    wfCanvas.width = canvasW;
+    wfCanvas.height = canvasH;
+    this.drawWaveform(wfCanvas, profile, colorHex, isMulticolor);
+
+    clip.append(header, wfCanvas);
+
+    // Draggable explosion peak handle (omitted for ground-launched Mine per FR-008)
+    if (resolved.hasAscent) {
+      const peakRatio = Math.max(
+        0.04,
+        Math.min(0.96, resolved.ascentSec / Math.max(0.1, resolved.totalDurationSec))
+      );
+      const peakHandle = document.createElement('div');
+      peakHandle.className = 'tl-peak-handle';
+      peakHandle.style.left = `${peakRatio * 100}%`;
+      peakHandle.title = `Arraste para ajustar o instante da explosão (Subida: ${resolved.ascentSec.toFixed(2)}s · Partículas: ${resolved.afterglowSec.toFixed(2)}s)`;
+      peakHandle.innerHTML = `<span class="tl-peak-knob" aria-hidden="true"></span>`;
+
+      peakHandle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacks.onSelectCue(cue.id);
+        this.peakDrag = {
+          cueId: cue.id,
+          startTime: cue.startTime,
+        };
+        this.showDragTooltip(
+          `Subida ${resolved.ascentSec.toFixed(2)}s · Partículas ${resolved.afterglowSec.toFixed(2)}s`,
+          e.clientX,
+          e.clientY
+        );
+      });
+
+      clip.appendChild(peakHandle);
+    }
+
+    // Draggable right-edge total duration stretch handle (all 17 types per FR-006/FR-008)
+    const resizeRight = document.createElement('div');
+    resizeRight.className = 'tl-resize-right';
+    resizeRight.title = `Arraste a borda direita para esticar ou comprimir a duração total (${resolved.totalDurationSec.toFixed(1)}s)`;
+
+    resizeRight.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onSelectCue(cue.id);
+      this.stretchDrag = {
+        cueId: cue.id,
+        startTime: cue.startTime,
+      };
+      this.showDragTooltip(
+        `Total ${resolved.totalDurationSec.toFixed(1)}s`,
+        e.clientX,
+        e.clientY
+      );
+    });
+
+    clip.appendChild(resizeRight);
+
+    // Clip body move (selects without moving playhead)
+    clip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      this.callbacks.onSelectCue(cue.id);
+      const pointerTime = this.clientXToTime(e.clientX);
+      this.clipDrag = {
+        cueId: cue.id,
+        offsetSec: Math.max(0, pointerTime - cue.startTime),
+      };
+    });
+
+    return clip;
+  }
+
+  private drawWaveform(
+    canvas: HTMLCanvasElement,
+    profile: CueTimingProfile,
+    colorHex: string,
+    isMulticolor: boolean
+  ): void {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const bars = profile.waveform;
+    const n = bars.length;
+    const step = w / n;
+    const barW = Math.max(1.2, Math.min(3.0, step * 0.56));
+    const midY = h * 0.5;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle baseline
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fillRect(0, midY - 0.5, w, 1);
+
+    for (let i = 0; i < n; i++) {
+      const amp = bars[i];
+      const barH = Math.max(2, amp * (h - 2));
+      const x = i * step + (step - barW) * 0.5;
+      const y = midY - barH * 0.5;
+
+      if (amp >= 0.72) {
+        ctx.fillStyle = '#ffffff';
+      } else if (isMulticolor) {
+        const hue = (i / n) * 320;
+        ctx.fillStyle = `hsla(${hue}, 92%, 68%, ${0.5 + amp * 0.5})`;
+      } else {
+        ctx.fillStyle = colorHex;
+        ctx.globalAlpha = 0.5 + amp * 0.5;
+      }
+
+      ctx.fillRect(x, y, barW, barH);
+      ctx.globalAlpha = 1;
+    }
+
+    // Crisp vertical marker line at main burst peak
+    const mainPeak = profile.burstPeaks[0];
+    if (mainPeak) {
+      const peakX = (mainPeak.offsetSec / profile.totalDurationSec) * w;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.fillRect(Math.round(peakX), 0, 1, h);
+    }
+  }
+}

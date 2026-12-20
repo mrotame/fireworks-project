@@ -1,0 +1,1001 @@
+import { ColorPaletteId, FireworkTypeId } from '../types';
+import {
+  MAX_CUE_DURATION_SEC,
+  MIN_AFTERGLOW_SEC,
+  MIN_ASCENT_SEC,
+  getMinCueDuration,
+  resolveCueTiming,
+} from './FireworkTiming';
+import {
+  COLOR_PALETTE_ORDER,
+  FIREWORK_TYPE_ORDER,
+  SHOW_LIMITS,
+  ShowCue,
+  ShowLayer,
+  ShowProject,
+  ShowSettings,
+  ShowTrack,
+  TimelineViewState,
+} from './ShowTypes';
+
+export type ShowStoreListener = (project: ShowProject, isDirty: boolean) => void;
+
+export interface CueInterval {
+  startTime: number;
+  endTime: number;
+  durationSec: number;
+}
+
+export interface AddCueInput {
+  trackId: string;
+  type: FireworkTypeId;
+  colorPalette: ColorPaletteId;
+  startTime: number;
+  x?: number;
+  y?: number;
+  cueDurationSec?: number;
+  customAscentSec?: number;
+  customAfterglowSec?: number;
+}
+
+export interface UpdateCuePatch {
+  trackId?: string;
+  type?: FireworkTypeId;
+  colorPalette?: ColorPaletteId;
+  startTime?: number;
+  x?: number;
+  y?: number;
+  cueDurationSec?: number;
+  customAscentSec?: number;
+  customAfterglowSec?: number;
+}
+
+const OVERLAP_EPS = 0.005;
+
+function clamp(v: number, min: number, max: number): number {
+  if (!Number.isFinite(v)) return min;
+  return v < min ? min : v > max ? max : v;
+}
+
+function roundTime(t: number): number {
+  return Math.round(t * 1000) / 1000;
+}
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+export function getSnapStepSec(zoomPxPerSec: number): number {
+  if (zoomPxPerSec >= 130) return 0.1;
+  if (zoomPxPerSec >= 75) return 0.25;
+  if (zoomPxPerSec >= 36) return 0.5;
+  return 1.0;
+}
+
+export function snapTime(
+  timeSec: number,
+  snapEnabled: boolean,
+  zoomPxPerSec: number,
+  bypassSnap = false
+): number {
+  const clamped = clamp(timeSec, 0, SHOW_LIMITS.MAX_DURATION_SEC);
+  if (!snapEnabled || bypassSnap) {
+    return roundTime(clamped);
+  }
+  const step = getSnapStepSec(zoomPxPerSec);
+  return roundTime(
+    clamp(Math.round(clamped / step) * step, 0, SHOW_LIMITS.MAX_DURATION_SEC)
+  );
+}
+
+export function sanitizeTitle(raw: string, fallback = 'Novo Show'): string {
+  const trimmed = raw.trim().slice(0, SHOW_LIMITS.MAX_TITLE_LEN);
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+export function sanitizeLayerName(raw: string, fallback: string): string {
+  const trimmed = raw.trim().slice(0, SHOW_LIMITS.MAX_LAYER_NAME_LEN);
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+export function sanitizeTrackName(raw: string, fallback: string): string {
+  const trimmed = raw.trim().slice(0, SHOW_LIMITS.MAX_TRACK_NAME_LEN);
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+export function isValidFireworkType(v: string): v is FireworkTypeId {
+  return (FIREWORK_TYPE_ORDER as readonly string[]).includes(v);
+}
+
+export function isValidColorPalette(v: string): v is ColorPaletteId {
+  return (COLOR_PALETTE_ORDER as readonly string[]).includes(v);
+}
+
+export function getCueInterval(cue: ShowCue): CueInterval {
+  const durationSec = resolveCueTiming(cue).totalDurationSec;
+  return {
+    startTime: cue.startTime,
+    endTime: roundTime(cue.startTime + durationSec),
+    durationSec,
+  };
+}
+
+export function createDefaultShowProject(
+  nowIso = new Date().toISOString()
+): ShowProject {
+  return {
+    title: 'Novo Show',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    durationSec: SHOW_LIMITS.DEFAULT_DURATION_SEC,
+    settings: {
+      waterEnabled: false,
+      loopShow: false,
+      muted: false,
+    },
+    layers: [
+      {
+        id: 'layer-1',
+        name: 'Camada 1',
+        collapsed: false,
+        visible: true,
+      },
+    ],
+    tracks: [{ id: 'track-1', layerId: 'layer-1', name: 'Faixa 1' }],
+    cues: [],
+    view: {
+      playheadSec: 0,
+      zoomPxPerSec: SHOW_LIMITS.DEFAULT_ZOOM_PX_PER_SEC,
+      snapEnabled: true,
+      selectedCueId: null,
+      timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
+    },
+  };
+}
+
+export function cloneShowProject(project: ShowProject): ShowProject {
+  return {
+    title: project.title,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+    durationSec: project.durationSec,
+    settings: { ...project.settings },
+    layers: project.layers.map((l) => ({ ...l })),
+    tracks: project.tracks.map((t) => ({ ...t })),
+    cues: project.cues.map((c) => ({ ...c })),
+    view: { ...project.view },
+  };
+}
+
+export class ShowStore {
+  private project: ShowProject;
+  private dirty = false;
+  private idCounter = 1;
+  private dropSpawnIndex = 0;
+  private readonly listeners = new Set<ShowStoreListener>();
+
+  constructor(initial?: ShowProject) {
+    this.project = initial ? cloneShowProject(initial) : createDefaultShowProject();
+  }
+
+  public getProject(): ShowProject {
+    return this.project;
+  }
+
+  public isDirty(): boolean {
+    return this.dirty;
+  }
+
+  public markSaved(nowIso = new Date().toISOString()): void {
+    this.project.updatedAt = nowIso;
+    this.dirty = false;
+    this.emit();
+  }
+
+  public subscribe(listener: ShowStoreListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    for (const listener of this.listeners) {
+      listener(this.project, this.dirty);
+    }
+  }
+
+  private touch(): void {
+    this.project.updatedAt = new Date().toISOString();
+    this.dirty = true;
+  }
+
+  private generateUniqueId(prefix: string, existing: Set<string>): string {
+    let candidate = '';
+    do {
+      candidate = `${prefix}-${Date.now().toString(36)}-${(this.idCounter++).toString(36)}`;
+    } while (existing.has(candidate));
+    return candidate;
+  }
+
+  private nextDefaultSkyPosition(): { x: number; y: number } {
+    // Spread default drops gently across visible center sky so simultaneous cues don't stack on one pixel
+    const slotsX = [0.52, 0.38, 0.66, 0.45, 0.59, 0.32, 0.72];
+    const slotsY = [0.26, 0.31, 0.24, 0.34, 0.28, 0.22, 0.32];
+    const idx = this.dropSpawnIndex++ % slotsX.length;
+    return { x: slotsX[idx], y: slotsY[idx] };
+  }
+
+  private ensureDurationFits(startTime: number, cueDurationSec?: number): void {
+    const dur =
+      cueDurationSec !== undefined && Number.isFinite(cueDurationSec) && cueDurationSec > 0
+        ? cueDurationSec
+        : SHOW_LIMITS.DEFAULT_CUE_DURATION_FALLBACK;
+    const needed = Math.min(
+      SHOW_LIMITS.MAX_DURATION_SEC,
+      Math.ceil(startTime + dur + 2)
+    );
+    if (needed > this.project.durationSec) {
+      this.project.durationSec = needed;
+    }
+  }
+
+  // =========================================================================
+  // Lookups & Interval Helpers
+  // =========================================================================
+
+  public getLayerById(layerId: string): ShowLayer | null {
+    return this.project.layers.find((l) => l.id === layerId) ?? null;
+  }
+
+  public getTrackById(trackId: string): ShowTrack | null {
+    return this.project.tracks.find((t) => t.id === trackId) ?? null;
+  }
+
+  public getLayerForTrack(trackId: string): ShowLayer | null {
+    const track = this.getTrackById(trackId);
+    if (!track) return null;
+    return this.getLayerById(track.layerId);
+  }
+
+  public getTracksInLayer(layerId: string): ShowTrack[] {
+    return this.project.tracks.filter((t) => t.layerId === layerId);
+  }
+
+  public getTrackCueCount(trackId: string): number {
+    let count = 0;
+    for (const c of this.project.cues) {
+      if (c.trackId === trackId) count++;
+    }
+    return count;
+  }
+
+  public getLayerCueCount(layerId: string): number {
+    const trackIds = new Set(this.getTracksInLayer(layerId).map((t) => t.id));
+    let count = 0;
+    for (const c of this.project.cues) {
+      if (trackIds.has(c.trackId)) count++;
+    }
+    return count;
+  }
+
+  public findNextCueOnTrack(
+    trackId: string,
+    afterStartTime: number,
+    excludeCueId?: string
+  ): ShowCue | null {
+    let closest: ShowCue | null = null;
+    for (const c of this.project.cues) {
+      if (c.trackId !== trackId) continue;
+      if (excludeCueId && c.id === excludeCueId) continue;
+      if (c.startTime >= afterStartTime - OVERLAP_EPS) {
+        if (!closest || c.startTime < closest.startTime) {
+          closest = c;
+        }
+      }
+    }
+    return closest;
+  }
+
+  public hasTrackOverlap(
+    trackId: string,
+    startTime: number,
+    durationSec: number,
+    excludeCueId?: string
+  ): boolean {
+    const endTime = startTime + durationSec;
+    for (const c of this.project.cues) {
+      if (c.trackId !== trackId) continue;
+      if (excludeCueId && c.id === excludeCueId) continue;
+      const otherDur = resolveCueTiming(c).totalDurationSec;
+      const otherEnd = c.startTime + otherDur;
+      if (startTime < otherEnd - OVERLAP_EPS && endTime > c.startTime + OVERLAP_EPS) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // =========================================================================
+  // Project, Settings & View State
+  // =========================================================================
+
+  public resetNew(nowIso = new Date().toISOString()): void {
+    this.project = createDefaultShowProject(nowIso);
+    this.dirty = false;
+    this.dropSpawnIndex = 0;
+    this.emit();
+  }
+
+  public loadProject(loaded: ShowProject): void {
+    this.project = cloneShowProject(loaded);
+    this.dirty = false;
+    this.dropSpawnIndex = loaded.cues.length;
+    this.emit();
+  }
+
+  public setTitle(rawTitle: string): void {
+    const next = sanitizeTitle(rawTitle, 'Sem Título');
+    if (next === this.project.title) return;
+    this.project.title = next;
+    this.touch();
+    this.emit();
+  }
+
+  public setDuration(durationSec: number): void {
+    const clamped = Math.round(
+      clamp(durationSec, SHOW_LIMITS.MIN_DURATION_SEC, SHOW_LIMITS.MAX_DURATION_SEC)
+    );
+    if (clamped === this.project.durationSec) return;
+    this.project.durationSec = clamped;
+    if (this.project.view.playheadSec > clamped) {
+      this.project.view.playheadSec = clamped;
+    }
+    this.touch();
+    this.emit();
+  }
+
+  public updateSettings(patch: Partial<ShowSettings>): void {
+    let changed = false;
+    if (
+      patch.waterEnabled !== undefined &&
+      patch.waterEnabled !== this.project.settings.waterEnabled
+    ) {
+      this.project.settings.waterEnabled = patch.waterEnabled;
+      changed = true;
+    }
+    if (
+      patch.loopShow !== undefined &&
+      patch.loopShow !== this.project.settings.loopShow
+    ) {
+      this.project.settings.loopShow = patch.loopShow;
+      changed = true;
+    }
+    if (patch.muted !== undefined && patch.muted !== this.project.settings.muted) {
+      this.project.settings.muted = patch.muted;
+      changed = true;
+    }
+    if (!changed) return;
+    this.touch();
+    this.emit();
+  }
+
+  public updateView(patch: Partial<TimelineViewState>, markDirty = false): void {
+    let changed = false;
+    if (patch.playheadSec !== undefined) {
+      const next = roundTime(clamp(patch.playheadSec, 0, this.project.durationSec));
+      if (next !== this.project.view.playheadSec) {
+        this.project.view.playheadSec = next;
+        changed = true;
+      }
+    }
+    if (patch.zoomPxPerSec !== undefined) {
+      const next = clamp(
+        patch.zoomPxPerSec,
+        SHOW_LIMITS.MIN_ZOOM_PX_PER_SEC,
+        SHOW_LIMITS.MAX_ZOOM_PX_PER_SEC
+      );
+      if (next !== this.project.view.zoomPxPerSec) {
+        this.project.view.zoomPxPerSec = next;
+        changed = true;
+      }
+    }
+    if (
+      patch.snapEnabled !== undefined &&
+      patch.snapEnabled !== this.project.view.snapEnabled
+    ) {
+      this.project.view.snapEnabled = patch.snapEnabled;
+      changed = true;
+    }
+    if (patch.selectedCueId !== undefined) {
+      const validId =
+        patch.selectedCueId !== null &&
+        this.project.cues.some((c) => c.id === patch.selectedCueId)
+          ? patch.selectedCueId
+          : null;
+      if (validId !== this.project.view.selectedCueId) {
+        this.project.view.selectedCueId = validId;
+        changed = true;
+      }
+    }
+    if (patch.timelineHeightPx !== undefined) {
+      const next = Math.round(
+        clamp(
+          patch.timelineHeightPx,
+          SHOW_LIMITS.MIN_TIMELINE_HEIGHT_PX,
+          SHOW_LIMITS.MAX_TIMELINE_HEIGHT_PX
+        )
+      );
+      if (next !== this.project.view.timelineHeightPx) {
+        this.project.view.timelineHeightPx = next;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (markDirty) {
+      this.touch();
+    }
+    this.emit();
+  }
+
+  // =========================================================================
+  // Layer & Track Management (Unlimited Layers & Unlimited Tracks per Layer)
+  // =========================================================================
+
+  public addLayer(name?: string): { layer: ShowLayer; track: ShowTrack } | null {
+    if (
+      this.project.layers.length >= SHOW_LIMITS.MAX_LAYERS_BINARY ||
+      this.project.tracks.length >= SHOW_LIMITS.MAX_TRACKS_BINARY
+    ) {
+      return null;
+    }
+
+    const existingLayerIds = new Set(this.project.layers.map((l) => l.id));
+    const nextLayerNum = this.project.layers.length + 1;
+    const layerId = existingLayerIds.has(`layer-${nextLayerNum}`)
+      ? this.generateUniqueId('layer', existingLayerIds)
+      : `layer-${nextLayerNum}`;
+
+    const layer: ShowLayer = {
+      id: layerId,
+      name: sanitizeLayerName(name ?? `Camada ${nextLayerNum}`, `Camada ${nextLayerNum}`),
+      collapsed: false,
+      visible: true,
+    };
+
+    const existingTrackIds = new Set(this.project.tracks.map((t) => t.id));
+    const nextTrackIdx = this.project.tracks.length + 1;
+    const trackId = existingTrackIds.has(`track-${nextTrackIdx}`)
+      ? this.generateUniqueId('track', existingTrackIds)
+      : `track-${nextTrackIdx}`;
+
+    const track: ShowTrack = {
+      id: trackId,
+      layerId: layer.id,
+      name: 'Faixa 1',
+    };
+
+    this.project.layers.push(layer);
+    this.project.tracks.push(track);
+    this.touch();
+    this.emit();
+    return { layer, track };
+  }
+
+  public renameLayer(layerId: string, rawName: string): boolean {
+    const layer = this.getLayerById(layerId);
+    if (!layer) return false;
+    const next = sanitizeLayerName(rawName, layer.name);
+    if (next === layer.name) return false;
+    layer.name = next;
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  public toggleLayerCollapsed(layerId: string): boolean {
+    const layer = this.getLayerById(layerId);
+    if (!layer) return false;
+    layer.collapsed = !layer.collapsed;
+    this.touch();
+    this.emit();
+    return layer.collapsed;
+  }
+
+  public toggleLayerVisible(layerId: string): boolean {
+    const layer = this.getLayerById(layerId);
+    if (!layer) return false;
+    layer.visible = !layer.visible;
+    this.touch();
+    this.emit();
+    return layer.visible;
+  }
+
+  public removeLayer(layerId: string, force = false): boolean {
+    if (this.project.layers.length <= SHOW_LIMITS.MIN_LAYERS) return false;
+    const layerIdx = this.project.layers.findIndex((l) => l.id === layerId);
+    if (layerIdx < 0) return false;
+
+    const cueCount = this.getLayerCueCount(layerId);
+    if (cueCount > 0 && !force) return false;
+
+    const removedTrackIds = new Set(
+      this.project.tracks.filter((t) => t.layerId === layerId).map((t) => t.id)
+    );
+
+    if (cueCount > 0) {
+      const removedCueIds = new Set<string>();
+      this.project.cues = this.project.cues.filter((c) => {
+        if (removedTrackIds.has(c.trackId)) {
+          removedCueIds.add(c.id);
+          return false;
+        }
+        return true;
+      });
+      if (
+        this.project.view.selectedCueId &&
+        removedCueIds.has(this.project.view.selectedCueId)
+      ) {
+        this.project.view.selectedCueId = null;
+      }
+    }
+
+    this.project.tracks = this.project.tracks.filter((t) => t.layerId !== layerId);
+    this.project.layers.splice(layerIdx, 1);
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  public addTrack(layerId?: string, name?: string): ShowTrack | null {
+    const targetLayer =
+      (layerId ? this.getLayerById(layerId) : null) ?? this.project.layers[0];
+    if (!targetLayer) return null;
+    if (this.project.tracks.length >= SHOW_LIMITS.MAX_TRACKS_BINARY) return null;
+
+    const existingIds = new Set(this.project.tracks.map((t) => t.id));
+    const layerTracks = this.getTracksInLayer(targetLayer.id);
+    const nextNum = layerTracks.length + 1;
+    const baseIndex = this.project.tracks.length + 1;
+    const id = existingIds.has(`track-${baseIndex}`)
+      ? this.generateUniqueId('track', existingIds)
+      : `track-${baseIndex}`;
+    const track: ShowTrack = {
+      id,
+      layerId: targetLayer.id,
+      name: sanitizeTrackName(name ?? `Faixa ${nextNum}`, `Faixa ${nextNum}`),
+    };
+
+    // Insert right after the last track belonging to targetLayer for neat grouping
+    let insertAt = this.project.tracks.length;
+    for (let i = this.project.tracks.length - 1; i >= 0; i--) {
+      if (this.project.tracks[i].layerId === targetLayer.id) {
+        insertAt = i + 1;
+        break;
+      }
+    }
+    this.project.tracks.splice(insertAt, 0, track);
+
+    // Auto-expand layer if user adds a track while collapsed
+    if (targetLayer.collapsed) {
+      targetLayer.collapsed = false;
+    }
+
+    this.touch();
+    this.emit();
+    return track;
+  }
+
+  public renameTrack(trackId: string, rawName: string): boolean {
+    const track = this.getTrackById(trackId);
+    if (!track) return false;
+    const next = sanitizeTrackName(rawName, track.name);
+    if (next === track.name) return false;
+    track.name = next;
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  public removeTrack(trackId: string, force = false): boolean {
+    const idx = this.project.tracks.findIndex((t) => t.id === trackId);
+    if (idx < 0) return false;
+    const track = this.project.tracks[idx];
+    const siblingCount = this.getTracksInLayer(track.layerId).length;
+    if (siblingCount <= SHOW_LIMITS.MIN_TRACKS_PER_LAYER) return false;
+
+    const hasCues = this.project.cues.some((c) => c.trackId === trackId);
+    if (hasCues && !force) return false;
+
+    if (hasCues) {
+      const removedIds = new Set<string>();
+      this.project.cues = this.project.cues.filter((c) => {
+        if (c.trackId === trackId) {
+          removedIds.add(c.id);
+          return false;
+        }
+        return true;
+      });
+      if (
+        this.project.view.selectedCueId &&
+        removedIds.has(this.project.view.selectedCueId)
+      ) {
+        this.project.view.selectedCueId = null;
+      }
+    }
+
+    this.project.tracks.splice(idx, 1);
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  // =========================================================================
+  // Exclusive-Occupancy Drop Allocation & Non-Overlapping Move
+  // =========================================================================
+
+  public findTrackInLayerForDrop(
+    target: { trackId?: string; layerId?: string },
+    startTime: number,
+    durationSec: number
+  ): string {
+    const preferredTrack = target.trackId ? this.getTrackById(target.trackId) : null;
+    const targetLayerId =
+      preferredTrack?.layerId ??
+      (target.layerId && this.getLayerById(target.layerId) ? target.layerId : null) ??
+      this.project.layers[0].id;
+
+    if (
+      preferredTrack &&
+      preferredTrack.layerId === targetLayerId &&
+      !this.hasTrackOverlap(preferredTrack.id, startTime, durationSec)
+    ) {
+      return preferredTrack.id;
+    }
+
+    const layerTracks = this.getTracksInLayer(targetLayerId);
+    for (const track of layerTracks) {
+      if (!this.hasTrackOverlap(track.id, startTime, durationSec)) {
+        return track.id;
+      }
+    }
+
+    const created = this.addTrack(targetLayerId);
+    if (created) return created.id;
+    return preferredTrack?.id ?? layerTracks[0].id;
+  }
+
+  public findTrackForSimultaneousDrop(
+    preferredTrackId: string,
+    startTime: number,
+    durationSec = SHOW_LIMITS.DEFAULT_CUE_DURATION_FALLBACK
+  ): string {
+    return this.findTrackInLayerForDrop(
+      { trackId: preferredTrackId },
+      startTime,
+      durationSec
+    );
+  }
+
+  public moveCueNonOverlapping(
+    cueId: string,
+    targetTrackId: string,
+    desiredStartTime: number
+  ): ShowCue | null {
+    const cue = this.project.cues.find((c) => c.id === cueId);
+    if (!cue) return null;
+    if (!this.getTrackById(targetTrackId)) return null;
+
+    const dur = resolveCueTiming(cue).totalDurationSec;
+    const desiredStart = roundTime(
+      clamp(desiredStartTime, 0, SHOW_LIMITS.MAX_DURATION_SEC)
+    );
+
+    let resolvedTrackId = targetTrackId;
+    let resolvedStart = desiredStart;
+
+    if (this.hasTrackOverlap(targetTrackId, desiredStart, dur, cueId)) {
+      // Collect flush-boundary candidates around colliding cues on targetTrackId
+      const candidates: number[] = [];
+      for (const other of this.project.cues) {
+        if (other.trackId !== targetTrackId || other.id === cueId) continue;
+        const otherDur = resolveCueTiming(other).totalDurationSec;
+        const otherEnd = roundTime(other.startTime + otherDur);
+        if (
+          desiredStart < otherEnd - OVERLAP_EPS &&
+          desiredStart + dur > other.startTime + OVERLAP_EPS
+        ) {
+          const leftFlush = roundTime(other.startTime - dur);
+          if (
+            leftFlush >= 0 &&
+            !this.hasTrackOverlap(targetTrackId, leftFlush, dur, cueId)
+          ) {
+            candidates.push(leftFlush);
+          }
+          const rightFlush = otherEnd;
+          if (
+            rightFlush <= SHOW_LIMITS.MAX_DURATION_SEC &&
+            !this.hasTrackOverlap(targetTrackId, rightFlush, dur, cueId)
+          ) {
+            candidates.push(rightFlush);
+          }
+        }
+      }
+
+      // Pick closest valid flush candidate within reasonable snapping distance
+      let bestCand: number | null = null;
+      let bestDist = Infinity;
+      const maxClampDist = dur + 0.05;
+      for (const cand of candidates) {
+        const dist = Math.abs(cand - desiredStart);
+        if (dist <= maxClampDist && dist < bestDist) {
+          bestDist = dist;
+          bestCand = cand;
+        }
+      }
+
+      if (bestCand !== null) {
+        resolvedStart = bestCand;
+      } else {
+        // Blocked: keep cue at its last valid non-overlapping position
+        return cue;
+      }
+    }
+
+    if (resolvedTrackId === cue.trackId && resolvedStart === cue.startTime) {
+      return cue;
+    }
+
+    cue.trackId = resolvedTrackId;
+    cue.startTime = resolvedStart;
+    this.ensureDurationFits(resolvedStart, dur);
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  // =========================================================================
+  // Cue CRUD & Direct-Manipulation Timing (Peak Drag & Duration Stretch)
+  // =========================================================================
+
+  public addCue(input: AddCueInput): ShowCue | null {
+    if (this.project.cues.length >= SHOW_LIMITS.MAX_CUES) return null;
+    if (!isValidFireworkType(input.type) || !isValidColorPalette(input.colorPalette)) {
+      return null;
+    }
+    const trackExists = this.project.tracks.some((t) => t.id === input.trackId);
+    if (!trackExists) return null;
+
+    const existingIds = new Set(this.project.cues.map((c) => c.id));
+    const defaults = this.nextDefaultSkyPosition();
+    const startTime = roundTime(clamp(input.startTime, 0, SHOW_LIMITS.MAX_DURATION_SEC));
+
+    const cue: ShowCue = {
+      id: this.generateUniqueId('cue', existingIds),
+      trackId: input.trackId,
+      type: input.type,
+      colorPalette: input.colorPalette,
+      startTime,
+      x: clamp(input.x ?? defaults.x, SHOW_LIMITS.MIN_NORM_X, SHOW_LIMITS.MAX_NORM_X),
+      y: clamp(input.y ?? defaults.y, SHOW_LIMITS.MIN_NORM_Y, SHOW_LIMITS.MAX_NORM_Y),
+    };
+
+    if (input.customAscentSec !== undefined && Number.isFinite(input.customAscentSec)) {
+      cue.customAscentSec =
+        cue.type === 'mine'
+          ? 0
+          : round2(
+              clamp(input.customAscentSec, MIN_ASCENT_SEC, SHOW_LIMITS.MAX_ASCENT_SEC)
+            );
+    }
+    if (
+      input.customAfterglowSec !== undefined &&
+      Number.isFinite(input.customAfterglowSec)
+    ) {
+      cue.customAfterglowSec = round2(
+        clamp(input.customAfterglowSec, MIN_AFTERGLOW_SEC, SHOW_LIMITS.MAX_AFTERGLOW_SEC)
+      );
+    }
+
+    const resolvedDuration = input.cueDurationSec ?? resolveCueTiming(cue).totalDurationSec;
+    this.project.cues.push(cue);
+    this.ensureDurationFits(cue.startTime, resolvedDuration);
+    this.project.view.selectedCueId = cue.id;
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  public updateCue(cueId: string, patch: UpdateCuePatch): ShowCue | null {
+    const cue = this.project.cues.find((c) => c.id === cueId);
+    if (!cue) return null;
+
+    let changed = false;
+
+    if (patch.trackId !== undefined || patch.startTime !== undefined) {
+      const targetTrackId = patch.trackId ?? cue.trackId;
+      const targetStart = patch.startTime ?? cue.startTime;
+      const beforeTrack = cue.trackId;
+      const beforeStart = cue.startTime;
+      this.moveCueNonOverlapping(cueId, targetTrackId, targetStart);
+      if (cue.trackId !== beforeTrack || cue.startTime !== beforeStart) {
+        // moveCueNonOverlapping already touched & emitted; check remaining fields
+        changed = false;
+      }
+    }
+
+    if (
+      patch.type !== undefined &&
+      patch.type !== cue.type &&
+      isValidFireworkType(patch.type)
+    ) {
+      cue.type = patch.type;
+      if (patch.type === 'mine' && cue.customAscentSec !== undefined) {
+        cue.customAscentSec = 0;
+      }
+      changed = true;
+    }
+    if (
+      patch.colorPalette !== undefined &&
+      patch.colorPalette !== cue.colorPalette &&
+      isValidColorPalette(patch.colorPalette)
+    ) {
+      cue.colorPalette = patch.colorPalette;
+      changed = true;
+    }
+    if (patch.x !== undefined) {
+      const nextX = clamp(patch.x, SHOW_LIMITS.MIN_NORM_X, SHOW_LIMITS.MAX_NORM_X);
+      if (nextX !== cue.x) {
+        cue.x = nextX;
+        changed = true;
+      }
+    }
+    if (patch.y !== undefined) {
+      const nextY = clamp(patch.y, SHOW_LIMITS.MIN_NORM_Y, SHOW_LIMITS.MAX_NORM_Y);
+      if (nextY !== cue.y) {
+        const prevResolved = resolveCueTiming(cue);
+        cue.y = nextY;
+        // Guard uncustomized cues against overflowing into a right neighbor when height increases
+        if (cue.customAscentSec === undefined && cue.customAfterglowSec === undefined) {
+          const nextNeighbor = this.findNextCueOnTrack(
+            cue.trackId,
+            cue.startTime + OVERLAP_EPS,
+            cue.id
+          );
+          if (nextNeighbor) {
+            const maxSpan = nextNeighbor.startTime - cue.startTime;
+            const nextTotal = resolveCueTiming(cue).totalDurationSec;
+            if (nextTotal > maxSpan + OVERLAP_EPS) {
+              cue.customAscentSec = prevResolved.ascentSec;
+              cue.customAfterglowSec = prevResolved.afterglowSec;
+            }
+          }
+        }
+        changed = true;
+      }
+    }
+
+    if (!changed) return cue;
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  public updateCuePeak(cueId: string, nextAscentSec: number): ShowCue | null {
+    const cue = this.project.cues.find((c) => c.id === cueId);
+    if (!cue) return null;
+
+    const resolved = resolveCueTiming(cue);
+    if (!resolved.hasAscent) {
+      return cue;
+    }
+
+    const total = resolved.totalDurationSec;
+    const maxAscent = Math.max(MIN_ASCENT_SEC, round2(total - MIN_AFTERGLOW_SEC));
+    const clampedAscent = round2(clamp(nextAscentSec, MIN_ASCENT_SEC, maxAscent));
+    const nextAfterglow = Math.max(MIN_AFTERGLOW_SEC, round2(total - clampedAscent));
+
+    if (
+      cue.customAscentSec === clampedAscent &&
+      cue.customAfterglowSec === nextAfterglow
+    ) {
+      return cue;
+    }
+
+    cue.customAscentSec = clampedAscent;
+    cue.customAfterglowSec = nextAfterglow;
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  public resizeCueDuration(cueId: string, nextTotalSec: number): ShowCue | null {
+    const cue = this.project.cues.find((c) => c.id === cueId);
+    if (!cue) return null;
+
+    const resolved = resolveCueTiming(cue);
+    const nextNeighbor = this.findNextCueOnTrack(
+      cue.trackId,
+      cue.startTime + OVERLAP_EPS,
+      cue.id
+    );
+    const maxBeforeNeighbor = nextNeighbor
+      ? Math.max(0, round2(nextNeighbor.startTime - cue.startTime))
+      : Infinity;
+
+    const minTotal = getMinCueDuration(cue.type, cue.y);
+    const upperBound = Math.min(MAX_CUE_DURATION_SEC, maxBeforeNeighbor);
+    const effectiveMin = Math.min(minTotal, upperBound);
+    const targetTotal = round2(clamp(nextTotalSec, effectiveMin, upperBound));
+
+    let nextAscent: number;
+    let nextAfterglow: number;
+
+    if (resolved.hasAscent) {
+      const k = targetTotal / Math.max(0.1, resolved.totalDurationSec);
+      const maxAscent = Math.max(MIN_ASCENT_SEC, round2(targetTotal - MIN_AFTERGLOW_SEC));
+      nextAscent = round2(clamp(resolved.ascentSec * k, MIN_ASCENT_SEC, maxAscent));
+      nextAfterglow = Math.max(MIN_AFTERGLOW_SEC, round2(targetTotal - nextAscent));
+    } else {
+      nextAscent = 0;
+      nextAfterglow = Math.max(MIN_AFTERGLOW_SEC, targetTotal);
+    }
+
+    if (
+      cue.customAscentSec === nextAscent &&
+      cue.customAfterglowSec === nextAfterglow
+    ) {
+      return cue;
+    }
+
+    cue.customAscentSec = nextAscent;
+    cue.customAfterglowSec = nextAfterglow;
+    this.ensureDurationFits(cue.startTime, resolveCueTiming(cue).totalDurationSec);
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  public duplicateCue(cueId: string, cueDurationSec?: number): ShowCue | null {
+    const src = this.project.cues.find((c) => c.id === cueId);
+    if (!src) return null;
+
+    const durationSec = cueDurationSec ?? resolveCueTiming(src).totalDurationSec;
+    const nextStart = Math.min(SHOW_LIMITS.MAX_DURATION_SEC, roundTime(src.startTime + 0.5));
+    const targetTrackId = this.findTrackInLayerForDrop(
+      { trackId: src.trackId },
+      nextStart,
+      durationSec
+    );
+
+    return this.addCue({
+      trackId: targetTrackId,
+      type: src.type,
+      colorPalette: src.colorPalette,
+      startTime: nextStart,
+      x: clamp(src.x + 0.05, SHOW_LIMITS.MIN_NORM_X, SHOW_LIMITS.MAX_NORM_X),
+      y: src.y,
+      cueDurationSec: durationSec,
+      customAscentSec: src.customAscentSec,
+      customAfterglowSec: src.customAfterglowSec,
+    });
+  }
+
+  public removeCue(cueId: string): boolean {
+    const idx = this.project.cues.findIndex((c) => c.id === cueId);
+    if (idx < 0) return false;
+    this.project.cues.splice(idx, 1);
+    if (this.project.view.selectedCueId === cueId) {
+      this.project.view.selectedCueId = null;
+    }
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  public getSelectedCue(): ShowCue | null {
+    const id = this.project.view.selectedCueId;
+    if (!id) return null;
+    return this.project.cues.find((c) => c.id === id) ?? null;
+  }
+}

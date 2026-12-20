@@ -104,4 +104,8 @@ export class FlashPool {
       fb.intensity[i] = this.peak[i] * Math.pow(1.0 - u, 2.4);
     }
   }
+
+  public clear(): void {
+    this.count = 0;
+  }
 }

@@ -655,6 +655,19 @@ export class SceneRenderer {
     }
   }
 
+  public resetAllDynamicLights(): void {
+    this.clearDynamicLightsFrom(0);
+  }
+
+  public resetStateless(): void {
+    this.statelessHighWater = 0;
+    this.statelessCursor = 0;
+    this.statelessDirtyCount = 0;
+    this.statelessDirtyStart = -1;
+    this.statelessMaxEndTime = 0;
+    this.statelessGeo.instanceCount = 0;
+  }
+
   public commitBuffers(
     sparkCount: number,
     smokeCount: number,
@@ -780,8 +793,18 @@ export class SceneRenderer {
     planeZ = 0
   ): THREE.Vector3 {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    this.ndc.x = ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
-    this.ndc.y = -((clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
+    const nx = (clientX - rect.left) / Math.max(rect.width, 1);
+    const ny = (clientY - rect.top) / Math.max(rect.height, 1);
+    return this.normalizedToWorld(nx, ny, planeZ);
+  }
+
+  public normalizedToWorld(
+    nx: number,
+    ny: number,
+    planeZ = 0
+  ): THREE.Vector3 {
+    this.ndc.x = nx * 2 - 1;
+    this.ndc.y = -(ny * 2 - 1);
 
     this.raycaster.setFromCamera(this.ndc, this.camera);
     this.targetPlane.constant = -planeZ;

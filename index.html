@@ -3,11 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PyroLab — Simulador de Fogos de Artifício</title>
+    <title>PyroLab — Construtor de Shows Pirotécnicos</title>
   </head>
   <body>
-    <div id="app">
+    <div id="app" class="mode-builder">
       <canvas id="fireworks-canvas"></canvas>
+
+      <div
+        id="sky-stage-overlay"
+        class="sky-stage-overlay"
+        aria-label="Palco de posicionamento no céu"
+      ></div>
+
+      <header id="top-bar" class="top-bar" aria-label="Barra de ações do show"></header>
+
+      <button
+        id="sandbox-return-btn"
+        class="sandbox-return-btn"
+        type="button"
+        title="Voltar ao Planejador de Shows"
+      >
+        ← Voltar ao Planejador
+      </button>
 
       <aside id="sidebar" class="sidebar" aria-label="Controles de fogos de artifício">
         <header class="sidebar-header">
@@ -15,7 +32,7 @@
             <span class="brand-dot" aria-hidden="true"></span>
             <div>
               <h1>PyroLab</h1>
-              <p>Simulador Pirotécnico</p>
+              <p id="brand-subtitle">Construtor de Shows</p>
             </div>
           </div>
           <button
@@ -42,7 +59,7 @@
         <section class="section">
           <div class="section-title">
             <span>Tipos de Fogos</span>
-            <span class="section-hint">Teclas 1–0, Q–U</span>
+            <span class="section-hint" id="firework-list-hint">Arraste p/ timeline</span>
           </div>
           <div id="firework-list" class="firework-list" role="radiogroup" aria-label="Tipo de fogo de artifício"></div>
         </section>
@@ -64,8 +81,8 @@
             <span class="water-dot" aria-hidden="true"></span>
             <span>Reflexo / Horizonte</span>
           </button>
-          <p class="tip">Clique em qualquer lugar do céu para lançar</p>
-          <p class="tip-sub">Segure ou clique várias vezes para rajadas</p>
+          <p class="tip" id="sidebar-tip">Arraste um fogo para a timeline inferior</p>
+          <p class="tip-sub" id="sidebar-tip-sub">Clique no bloco para posicionar o alvo no céu</p>
         </footer>
       </aside>
 
@@ -81,9 +98,31 @@
         </svg>
       </button>
 
+      <section
+        id="timeline-dock"
+        class="timeline-dock"
+        aria-label="Timeline do show pirotécnico"
+      ></section>
+
       <div id="launch-hint" class="launch-hint" aria-hidden="true">
         Clique no céu para disparar
       </div>
+
+      <div
+        id="esc-confirm-pill"
+        class="esc-confirm-pill"
+        role="status"
+        aria-live="polite"
+        hidden
+      >
+        Pressione <strong>ESC</strong> novamente em até 3s para encerrar o show
+      </div>
+
+      <div
+        id="toast-container"
+        class="toast-container"
+        aria-live="polite"
+      ></div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

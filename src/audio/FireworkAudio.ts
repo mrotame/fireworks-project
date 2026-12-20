@@ -242,8 +242,17 @@ export class FireworkAudio implements FireworkAudioEvents {
 
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const whistleDur = Math.max(0.50, Math.min(1.35, flightTimeSec ?? 0.72));
-    const slotDur = style === 'whistle' ? whistleDur + 0.05 : 0.78;
+    const rawFlight = flightTimeSec ?? 0.72;
+    const whistleDur = Math.max(0.22, Math.min(3.5, rawFlight));
+    const defaultHissDur = style === 'thick-gold' ? 0.72 : 0.56;
+    const hissDur =
+      flightTimeSec !== undefined
+        ? Math.max(0.20, Math.min(2.6, rawFlight * 0.88))
+        : defaultHissDur;
+    const slotDur = Math.min(
+      2.8,
+      style === 'whistle' ? whistleDur + 0.05 : hissDur + 0.06
+    );
     const out = this.acquirePanSlot(pan, 66, 0.28, now, slotDur, 'long');
     if (!out) return;
 
@@ -310,7 +319,7 @@ export class FireworkAudio implements FireworkAudioEvents {
       bp.type = 'bandpass';
       bp.Q.value = style === 'silver-fine' ? 2.4 : 1.1;
 
-      const dur = style === 'thick-gold' ? 0.72 : 0.56;
+      const dur = hissDur;
       const f0 =
         style === 'thick-gold' ? 520 : style === 'silver-fine' ? 1500 : 880;
       const f1 =
@@ -322,7 +331,7 @@ export class FireworkAudio implements FireworkAudioEvents {
       const hissGain = ctx.createGain();
       const peak = style === 'thick-gold' ? 0.24 : 0.14;
       hissGain.gain.setValueAtTime(0.0008, now);
-      hissGain.gain.linearRampToValueAtTime(peak, now + 0.04);
+      hissGain.gain.linearRampToValueAtTime(peak, now + Math.min(0.04, dur * 0.2));
       hissGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
       hiss.connect(bp);
@@ -334,11 +343,13 @@ export class FireworkAudio implements FireworkAudioEvents {
 
     // 3. Extra subtle ascent sparkles for crackling-tail rockets
     if (style === 'crackling-tail') {
+      const span = Math.max(0.18, Math.min(2.2, rawFlight * 0.8));
+      const step = span / 6;
       for (let i = 0; i < 6; i++) {
         this.scheduleMiniSnap(
           ctx,
           out,
-          now + 0.1 + i * 0.08 + Math.random() * 0.04,
+          now + Math.min(0.1, span * 0.15) + i * step + Math.random() * Math.min(0.04, step * 0.4),
           0.055,
           3400
         );

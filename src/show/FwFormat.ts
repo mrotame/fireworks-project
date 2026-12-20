@@ -1,0 +1,776 @@
+import {
+  COLOR_PALETTE_ORDER,
+  FIREWORK_TYPE_ORDER,
+  SHOW_LIMITS,
+  ShowCue,
+  ShowLayer,
+  ShowProject,
+  ShowTrack,
+} from './ShowTypes';
+import { hasRocketAscent } from './FireworkTiming';
+
+const MAGIC = [0x50, 0x59, 0x46, 0x57] as const; // "PYFW"
+const SENTINEL = [0x46, 0x57, 0x45, 0x4e] as const; // "FWEN"
+const FORMAT_VERSION_V1 = 1;
+const FORMAT_VERSION_V2 = 2;
+const HEADER_SIZE = 16;
+const SENTINEL_SIZE = 4;
+const MIN_FILE_SIZE = HEADER_SIZE + SENTINEL_SIZE;
+
+const FLAG_WATER = 0x01;
+const FLAG_LOOP = 0x02;
+const FLAG_MUTED = 0x04;
+const FLAG_SNAP = 0x08;
+
+const LAYER_FLAG_COLLAPSED = 0x01;
+const LAYER_FLAG_VISIBLE = 0x02;
+
+const CUE_FLAG_CUSTOM_ASCENT = 0x01;
+const CUE_FLAG_CUSTOM_AFTERGLOW = 0x02;
+
+export type FwFileErrorCode =
+  | 'INVALID_SIZE'
+  | 'INVALID_MAGIC'
+  | 'UNSUPPORTED_VERSION'
+  | 'TRUNCATED_OR_EXTRA'
+  | 'CHECKSUM_MISMATCH'
+  | 'INVALID_DATA';
+
+export class FwFileError extends Error {
+  public readonly code: FwFileErrorCode;
+
+  constructor(code: FwFileErrorCode, message: string) {
+    super(message);
+    this.name = 'FwFileError';
+    this.code = code;
+  }
+}
+
+// IEEE 802.3 CRC-32 lookup table (256 entries, initialized once)
+const CRC32_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let k = 0; k < 8; k++) {
+    c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  }
+  CRC32_TABLE[i] = c >>> 0;
+}
+
+export function computeCrc32(chunks: readonly Uint8Array[]): number {
+  let crc = 0xffffffff;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      crc = CRC32_TABLE[(crc ^ chunk[i]) & 0xff] ^ (crc >>> 8);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder('utf-8', { fatal: true });
+
+class BinaryWriter {
+  private buf: Uint8Array;
+  private view: DataView;
+  private offset = 0;
+
+  constructor(initialCapacity = 512) {
+    this.buf = new Uint8Array(initialCapacity);
+    this.view = new DataView(this.buf.buffer);
+  }
+
+  private ensure(extra: number): void {
+    const required = this.offset + extra;
+    if (required <= this.buf.length) return;
+    let nextLen = this.buf.length * 2;
+    while (nextLen < required) nextLen *= 2;
+    const next = new Uint8Array(nextLen);
+    next.set(this.buf);
+    this.buf = next;
+    this.view = new DataView(this.buf.buffer);
+  }
+
+  public writeUint8(v: number): void {
+    this.ensure(1);
+    this.view.setUint8(this.offset, v);
+    this.offset += 1;
+  }
+
+  public writeUint16(v: number): void {
+    this.ensure(2);
+    this.view.setUint16(this.offset, v, true);
+    this.offset += 2;
+  }
+
+  public writeUint32(v: number): void {
+    this.ensure(4);
+    this.view.setUint32(this.offset, v, true);
+    this.offset += 4;
+  }
+
+  public writeFloat64(v: number): void {
+    this.ensure(8);
+    this.view.setFloat64(this.offset, v, true);
+    this.offset += 8;
+  }
+
+  public writeString(str: string): void {
+    const encoded = textEncoder.encode(str);
+    if (encoded.length > 0xffff) {
+      throw new FwFileError(
+        'INVALID_DATA',
+        'Texto excede o tamanho máximo suportado pelo formato .fw.'
+      );
+    }
+    this.writeUint16(encoded.length);
+    this.ensure(encoded.length);
+    this.buf.set(encoded, this.offset);
+    this.offset += encoded.length;
+  }
+
+  public toUint8Array(): Uint8Array {
+    return this.buf.subarray(0, this.offset);
+  }
+}
+
+class BinaryReader {
+  private readonly bytes: Uint8Array;
+  private readonly view: DataView;
+  private offset = 0;
+
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
+    this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
+  public remaining(): number {
+    return this.bytes.length - this.offset;
+  }
+
+  private requireBytes(n: number): void {
+    if (this.offset + n > this.bytes.length) {
+      throw new FwFileError(
+        'INVALID_DATA',
+        'Dados internos do arquivo .fw inválidos ou incompatíveis.'
+      );
+    }
+  }
+
+  public readUint8(): number {
+    this.requireBytes(1);
+    const v = this.view.getUint8(this.offset);
+    this.offset += 1;
+    return v;
+  }
+
+  public readUint16(): number {
+    this.requireBytes(2);
+    const v = this.view.getUint16(this.offset, true);
+    this.offset += 2;
+    return v;
+  }
+
+  public readUint32(): number {
+    this.requireBytes(4);
+    const v = this.view.getUint32(this.offset, true);
+    this.offset += 4;
+    return v;
+  }
+
+  public readFloat64(): number {
+    this.requireBytes(8);
+    const v = this.view.getFloat64(this.offset, true);
+    this.offset += 8;
+    return v;
+  }
+
+  public readString(): string {
+    const len = this.readUint16();
+    this.requireBytes(len);
+    const slice = this.bytes.subarray(this.offset, this.offset + len);
+    this.offset += len;
+    try {
+      return textDecoder.decode(slice);
+    } catch {
+      throw new FwFileError(
+        'INVALID_DATA',
+        'Dados internos do arquivo .fw inválidos ou incompatíveis.'
+      );
+    }
+  }
+}
+
+function assertData(condition: boolean): void {
+  if (!condition) {
+    throw new FwFileError(
+      'INVALID_DATA',
+      'Dados internos do arquivo .fw inválidos ou incompatíveis.'
+    );
+  }
+}
+
+function validateCustomCueTiming(
+  type: ShowCue['type'],
+  customAscentSec?: number,
+  customAfterglowSec?: number
+): void {
+  if (customAscentSec !== undefined) {
+    assertData(Number.isFinite(customAscentSec));
+    if (!hasRocketAscent(type)) {
+      assertData(customAscentSec === 0);
+    } else {
+      assertData(
+        customAscentSec >= SHOW_LIMITS.MIN_ASCENT_SEC &&
+          customAscentSec <= SHOW_LIMITS.MAX_ASCENT_SEC
+      );
+    }
+  }
+  if (customAfterglowSec !== undefined) {
+    assertData(
+      Number.isFinite(customAfterglowSec) &&
+        customAfterglowSec >= SHOW_LIMITS.MIN_AFTERGLOW_SEC &&
+        customAfterglowSec <= SHOW_LIMITS.MAX_AFTERGLOW_SEC
+    );
+  }
+}
+
+export function encodeFwFile(project: ShowProject): ArrayBuffer {
+  assertData(
+    project.title.trim().length > 0 && project.title.length <= SHOW_LIMITS.MAX_TITLE_LEN
+  );
+  assertData(project.createdAt.length > 0 && project.updatedAt.length > 0);
+  assertData(
+    Number.isFinite(project.durationSec) &&
+      project.durationSec >= SHOW_LIMITS.MIN_DURATION_SEC &&
+      project.durationSec <= SHOW_LIMITS.MAX_DURATION_SEC
+  );
+  assertData(
+    project.layers.length >= SHOW_LIMITS.MIN_LAYERS &&
+      project.layers.length <= SHOW_LIMITS.MAX_LAYERS_BINARY
+  );
+  assertData(
+    project.tracks.length >= project.layers.length &&
+      project.tracks.length <= SHOW_LIMITS.MAX_TRACKS_BINARY
+  );
+  assertData(project.cues.length <= SHOW_LIMITS.MAX_CUES);
+
+  const rawHeight = Math.round(
+    Number.isFinite(project.view.timelineHeightPx)
+      ? project.view.timelineHeightPx
+      : SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX
+  );
+  const timelineHeightPx = Math.max(
+    SHOW_LIMITS.MIN_TIMELINE_HEIGHT_PX,
+    Math.min(SHOW_LIMITS.MAX_TIMELINE_HEIGHT_PX, rawHeight)
+  );
+
+  const layerIndexById = new Map<string, number>();
+  const trackCountByLayer = new Uint32Array(project.layers.length);
+  project.layers.forEach((layer, idx) => {
+    assertData(layer.id.length > 0 && !layerIndexById.has(layer.id));
+    assertData(
+      layer.name.trim().length > 0 && layer.name.length <= SHOW_LIMITS.MAX_LAYER_NAME_LEN
+    );
+    layerIndexById.set(layer.id, idx);
+  });
+
+  const trackIndexById = new Map<string, number>();
+  project.tracks.forEach((track, idx) => {
+    assertData(track.id.length > 0 && !trackIndexById.has(track.id));
+    assertData(
+      track.name.trim().length > 0 && track.name.length <= SHOW_LIMITS.MAX_TRACK_NAME_LEN
+    );
+    const layerIdx = layerIndexById.get(track.layerId);
+    assertData(layerIdx !== undefined);
+    trackCountByLayer[layerIdx!] += 1;
+    trackIndexById.set(track.id, idx);
+  });
+
+  for (let i = 0; i < trackCountByLayer.length; i++) {
+    assertData(trackCountByLayer[i] >= SHOW_LIMITS.MIN_TRACKS_PER_LAYER);
+  }
+
+  const payload = new BinaryWriter(
+    512 + project.layers.length * 32 + project.tracks.length * 32 + project.cues.length * 64
+  );
+
+  // 1. Show Metadata
+  payload.writeString(project.title);
+  payload.writeString(project.createdAt);
+  payload.writeString(project.updatedAt);
+  payload.writeFloat64(project.durationSec);
+
+  // 2. Settings & Editor View State
+  let flags = 0;
+  if (project.settings.waterEnabled) flags |= FLAG_WATER;
+  if (project.settings.loopShow) flags |= FLAG_LOOP;
+  if (project.settings.muted) flags |= FLAG_MUTED;
+  if (project.view.snapEnabled) flags |= FLAG_SNAP;
+  payload.writeUint8(flags);
+  payload.writeFloat64(project.view.playheadSec);
+  payload.writeFloat64(project.view.zoomPxPerSec);
+  payload.writeUint16(timelineHeightPx);
+  payload.writeString(project.view.selectedCueId ?? '');
+
+  // 3. Layers
+  payload.writeUint16(project.layers.length);
+  for (const layer of project.layers) {
+    payload.writeString(layer.id);
+    payload.writeString(layer.name);
+    let layerFlags = 0;
+    if (layer.collapsed) layerFlags |= LAYER_FLAG_COLLAPSED;
+    if (layer.visible) layerFlags |= LAYER_FLAG_VISIBLE;
+    payload.writeUint8(layerFlags);
+  }
+
+  // 4. Tracks
+  payload.writeUint16(project.tracks.length);
+  for (const track of project.tracks) {
+    const layerIndex = layerIndexById.get(track.layerId)!;
+    payload.writeString(track.id);
+    payload.writeUint16(layerIndex);
+    payload.writeString(track.name);
+  }
+
+  // 5. Cues
+  payload.writeUint32(project.cues.length);
+  const seenCueIds = new Set<string>();
+  for (const cue of project.cues) {
+    assertData(cue.id.length > 0 && !seenCueIds.has(cue.id));
+    seenCueIds.add(cue.id);
+
+    const trackIndex = trackIndexById.get(cue.trackId);
+    assertData(trackIndex !== undefined);
+
+    const typeCode = FIREWORK_TYPE_ORDER.indexOf(cue.type);
+    const colorCode = COLOR_PALETTE_ORDER.indexOf(cue.colorPalette);
+    assertData(typeCode >= 0 && colorCode >= 0);
+
+    validateCustomCueTiming(cue.type, cue.customAscentSec, cue.customAfterglowSec);
+
+    payload.writeString(cue.id);
+    payload.writeUint16(trackIndex!);
+    payload.writeUint8(typeCode);
+    payload.writeUint8(colorCode);
+    payload.writeFloat64(cue.startTime);
+    payload.writeFloat64(cue.x);
+    payload.writeFloat64(cue.y);
+
+    let cueFlags = 0;
+    if (cue.customAscentSec !== undefined) cueFlags |= CUE_FLAG_CUSTOM_ASCENT;
+    if (cue.customAfterglowSec !== undefined) cueFlags |= CUE_FLAG_CUSTOM_AFTERGLOW;
+    payload.writeUint8(cueFlags);
+
+    if (cue.customAscentSec !== undefined) {
+      payload.writeFloat64(cue.customAscentSec);
+    }
+    if (cue.customAfterglowSec !== undefined) {
+      payload.writeFloat64(cue.customAfterglowSec);
+    }
+  }
+
+  const payloadBytes = payload.toUint8Array();
+  const totalBytes = HEADER_SIZE + payloadBytes.length + SENTINEL_SIZE;
+  const out = new Uint8Array(totalBytes);
+  const headerView = new DataView(out.buffer);
+
+  // Magic "PYFW"
+  out[0] = MAGIC[0];
+  out[1] = MAGIC[1];
+  out[2] = MAGIC[2];
+  out[3] = MAGIC[3];
+
+  // Header metadata bytes 4..11
+  headerView.setUint16(4, FORMAT_VERSION_V2, true);
+  headerView.setUint16(6, 0, true);
+  headerView.setUint32(8, payloadBytes.length, true);
+
+  // Copy payload at 16..16+N-1
+  out.set(payloadBytes, HEADER_SIZE);
+
+  // CRC-32 over header bytes [4..11] + payload bytes [16..16+N-1]
+  const crc = computeCrc32([
+    out.subarray(4, 12),
+    out.subarray(HEADER_SIZE, HEADER_SIZE + payloadBytes.length),
+  ]);
+  headerView.setUint32(12, crc, true);
+
+  // EOF Sentinel "FWEN"
+  const sentinelStart = HEADER_SIZE + payloadBytes.length;
+  out[sentinelStart] = SENTINEL[0];
+  out[sentinelStart + 1] = SENTINEL[1];
+  out[sentinelStart + 2] = SENTINEL[2];
+  out[sentinelStart + 3] = SENTINEL[3];
+
+  return out.buffer;
+}
+
+function decodePayloadV1(reader: BinaryReader): ShowProject {
+  const title = reader.readString();
+  const createdAt = reader.readString();
+  const updatedAt = reader.readString();
+  const durationSec = reader.readFloat64();
+
+  assertData(title.trim().length > 0 && title.length <= SHOW_LIMITS.MAX_TITLE_LEN);
+  assertData(createdAt.length > 0 && updatedAt.length > 0);
+  assertData(
+    Number.isFinite(durationSec) &&
+      durationSec >= SHOW_LIMITS.MIN_DURATION_SEC &&
+      durationSec <= SHOW_LIMITS.MAX_DURATION_SEC
+  );
+
+  const boolFlags = reader.readUint8();
+  const playheadSec = reader.readFloat64();
+  const zoomPxPerSec = reader.readFloat64();
+  const selectedCueRaw = reader.readString();
+
+  assertData(Number.isFinite(playheadSec) && playheadSec >= 0 && playheadSec <= durationSec);
+  assertData(
+    Number.isFinite(zoomPxPerSec) &&
+      zoomPxPerSec >= SHOW_LIMITS.MIN_ZOOM_PX_PER_SEC &&
+      zoomPxPerSec <= SHOW_LIMITS.MAX_ZOOM_PX_PER_SEC
+  );
+
+  const defaultLayer: ShowLayer = {
+    id: 'layer-1',
+    name: 'Camada 1',
+    collapsed: false,
+    visible: true,
+  };
+
+  const trackCount = reader.readUint16();
+  assertData(
+    trackCount >= SHOW_LIMITS.MIN_TRACKS && trackCount <= SHOW_LIMITS.MAX_TRACKS_BINARY
+  );
+
+  const tracks: ShowTrack[] = [];
+  const trackIds = new Set<string>();
+  for (let i = 0; i < trackCount; i++) {
+    const id = reader.readString();
+    const name = reader.readString();
+    assertData(id.length > 0 && !trackIds.has(id));
+    assertData(name.trim().length > 0 && name.length <= SHOW_LIMITS.MAX_TRACK_NAME_LEN);
+    trackIds.add(id);
+    tracks.push({ id, layerId: defaultLayer.id, name });
+  }
+
+  const cueCount = reader.readUint32();
+  assertData(cueCount <= SHOW_LIMITS.MAX_CUES);
+
+  const cues: ShowCue[] = [];
+  const cueIds = new Set<string>();
+  for (let i = 0; i < cueCount; i++) {
+    const id = reader.readString();
+    const trackIndex = reader.readUint16();
+    const typeCode = reader.readUint8();
+    const colorCode = reader.readUint8();
+    const startTime = reader.readFloat64();
+    const x = reader.readFloat64();
+    const y = reader.readFloat64();
+
+    assertData(id.length > 0 && !cueIds.has(id));
+    assertData(trackIndex < tracks.length);
+    assertData(typeCode < FIREWORK_TYPE_ORDER.length);
+    assertData(colorCode < COLOR_PALETTE_ORDER.length);
+    assertData(
+      Number.isFinite(startTime) &&
+        startTime >= 0 &&
+        startTime <= SHOW_LIMITS.MAX_DURATION_SEC
+    );
+    assertData(
+      Number.isFinite(x) && x >= SHOW_LIMITS.MIN_NORM_X && x <= SHOW_LIMITS.MAX_NORM_X
+    );
+    assertData(
+      Number.isFinite(y) && y >= SHOW_LIMITS.MIN_NORM_Y && y <= SHOW_LIMITS.MAX_NORM_Y
+    );
+
+    cueIds.add(id);
+    cues.push({
+      id,
+      trackId: tracks[trackIndex].id,
+      type: FIREWORK_TYPE_ORDER[typeCode],
+      colorPalette: COLOR_PALETTE_ORDER[colorCode],
+      startTime,
+      x,
+      y,
+    });
+  }
+
+  assertData(reader.remaining() === 0);
+
+  const selectedCueId = selectedCueRaw.length > 0 ? selectedCueRaw : null;
+  if (selectedCueId !== null) {
+    assertData(cueIds.has(selectedCueId));
+  }
+
+  return {
+    title,
+    createdAt,
+    updatedAt,
+    durationSec,
+    settings: {
+      waterEnabled: (boolFlags & FLAG_WATER) !== 0,
+      loopShow: (boolFlags & FLAG_LOOP) !== 0,
+      muted: (boolFlags & FLAG_MUTED) !== 0,
+    },
+    layers: [defaultLayer],
+    tracks,
+    cues,
+    view: {
+      playheadSec,
+      zoomPxPerSec,
+      snapEnabled: (boolFlags & FLAG_SNAP) !== 0,
+      selectedCueId,
+      timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
+    },
+  };
+}
+
+function decodePayloadV2(reader: BinaryReader): ShowProject {
+  const title = reader.readString();
+  const createdAt = reader.readString();
+  const updatedAt = reader.readString();
+  const durationSec = reader.readFloat64();
+
+  assertData(title.trim().length > 0 && title.length <= SHOW_LIMITS.MAX_TITLE_LEN);
+  assertData(createdAt.length > 0 && updatedAt.length > 0);
+  assertData(
+    Number.isFinite(durationSec) &&
+      durationSec >= SHOW_LIMITS.MIN_DURATION_SEC &&
+      durationSec <= SHOW_LIMITS.MAX_DURATION_SEC
+  );
+
+  const boolFlags = reader.readUint8();
+  const playheadSec = reader.readFloat64();
+  const zoomPxPerSec = reader.readFloat64();
+  const timelineHeightPx = reader.readUint16();
+  const selectedCueRaw = reader.readString();
+
+  assertData(Number.isFinite(playheadSec) && playheadSec >= 0 && playheadSec <= durationSec);
+  assertData(
+    Number.isFinite(zoomPxPerSec) &&
+      zoomPxPerSec >= SHOW_LIMITS.MIN_ZOOM_PX_PER_SEC &&
+      zoomPxPerSec <= SHOW_LIMITS.MAX_ZOOM_PX_PER_SEC
+  );
+  assertData(
+    timelineHeightPx >= SHOW_LIMITS.MIN_TIMELINE_HEIGHT_PX &&
+      timelineHeightPx <= SHOW_LIMITS.MAX_TIMELINE_HEIGHT_PX
+  );
+
+  const layerCount = reader.readUint16();
+  assertData(
+    layerCount >= SHOW_LIMITS.MIN_LAYERS && layerCount <= SHOW_LIMITS.MAX_LAYERS_BINARY
+  );
+
+  const layers: ShowLayer[] = [];
+  const layerIds = new Set<string>();
+  const trackCountByLayer = new Uint32Array(layerCount);
+  for (let i = 0; i < layerCount; i++) {
+    const id = reader.readString();
+    const name = reader.readString();
+    const layerFlags = reader.readUint8();
+    assertData(id.length > 0 && !layerIds.has(id));
+    assertData(name.trim().length > 0 && name.length <= SHOW_LIMITS.MAX_LAYER_NAME_LEN);
+    layerIds.add(id);
+    layers.push({
+      id,
+      name,
+      collapsed: (layerFlags & LAYER_FLAG_COLLAPSED) !== 0,
+      visible: (layerFlags & LAYER_FLAG_VISIBLE) !== 0,
+    });
+  }
+
+  const trackCount = reader.readUint16();
+  assertData(
+    trackCount >= layerCount && trackCount <= SHOW_LIMITS.MAX_TRACKS_BINARY
+  );
+
+  const tracks: ShowTrack[] = [];
+  const trackIds = new Set<string>();
+  for (let i = 0; i < trackCount; i++) {
+    const id = reader.readString();
+    const layerIndex = reader.readUint16();
+    const name = reader.readString();
+    assertData(id.length > 0 && !trackIds.has(id));
+    assertData(layerIndex < layers.length);
+    assertData(name.trim().length > 0 && name.length <= SHOW_LIMITS.MAX_TRACK_NAME_LEN);
+    trackIds.add(id);
+    trackCountByLayer[layerIndex] += 1;
+    tracks.push({ id, layerId: layers[layerIndex].id, name });
+  }
+
+  for (let i = 0; i < layerCount; i++) {
+    assertData(trackCountByLayer[i] >= SHOW_LIMITS.MIN_TRACKS_PER_LAYER);
+  }
+
+  const cueCount = reader.readUint32();
+  assertData(cueCount <= SHOW_LIMITS.MAX_CUES);
+
+  const cues: ShowCue[] = [];
+  const cueIds = new Set<string>();
+  for (let i = 0; i < cueCount; i++) {
+    const id = reader.readString();
+    const trackIndex = reader.readUint16();
+    const typeCode = reader.readUint8();
+    const colorCode = reader.readUint8();
+    const startTime = reader.readFloat64();
+    const x = reader.readFloat64();
+    const y = reader.readFloat64();
+    const cueFlags = reader.readUint8();
+
+    assertData(id.length > 0 && !cueIds.has(id));
+    assertData(trackIndex < tracks.length);
+    assertData(typeCode < FIREWORK_TYPE_ORDER.length);
+    assertData(colorCode < COLOR_PALETTE_ORDER.length);
+    assertData(
+      Number.isFinite(startTime) &&
+        startTime >= 0 &&
+        startTime <= SHOW_LIMITS.MAX_DURATION_SEC
+    );
+    assertData(
+      Number.isFinite(x) && x >= SHOW_LIMITS.MIN_NORM_X && x <= SHOW_LIMITS.MAX_NORM_X
+    );
+    assertData(
+      Number.isFinite(y) && y >= SHOW_LIMITS.MIN_NORM_Y && y <= SHOW_LIMITS.MAX_NORM_Y
+    );
+
+    const type = FIREWORK_TYPE_ORDER[typeCode];
+    let customAscentSec: number | undefined;
+    let customAfterglowSec: number | undefined;
+
+    if ((cueFlags & CUE_FLAG_CUSTOM_ASCENT) !== 0) {
+      customAscentSec = reader.readFloat64();
+    }
+    if ((cueFlags & CUE_FLAG_CUSTOM_AFTERGLOW) !== 0) {
+      customAfterglowSec = reader.readFloat64();
+    }
+
+    validateCustomCueTiming(type, customAscentSec, customAfterglowSec);
+
+    cueIds.add(id);
+    const cue: ShowCue = {
+      id,
+      trackId: tracks[trackIndex].id,
+      type,
+      colorPalette: COLOR_PALETTE_ORDER[colorCode],
+      startTime,
+      x,
+      y,
+    };
+    if (customAscentSec !== undefined) cue.customAscentSec = customAscentSec;
+    if (customAfterglowSec !== undefined) cue.customAfterglowSec = customAfterglowSec;
+    cues.push(cue);
+  }
+
+  // Must consume payload completely with zero trailing junk bytes
+  assertData(reader.remaining() === 0);
+
+  const selectedCueId = selectedCueRaw.length > 0 ? selectedCueRaw : null;
+  if (selectedCueId !== null) {
+    assertData(cueIds.has(selectedCueId));
+  }
+
+  return {
+    title,
+    createdAt,
+    updatedAt,
+    durationSec,
+    settings: {
+      waterEnabled: (boolFlags & FLAG_WATER) !== 0,
+      loopShow: (boolFlags & FLAG_LOOP) !== 0,
+      muted: (boolFlags & FLAG_MUTED) !== 0,
+    },
+    layers,
+    tracks,
+    cues,
+    view: {
+      playheadSec,
+      zoomPxPerSec,
+      snapEnabled: (boolFlags & FLAG_SNAP) !== 0,
+      selectedCueId,
+      timelineHeightPx,
+    },
+  };
+}
+
+export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
+  if (buffer.byteLength < MIN_FILE_SIZE) {
+    throw new FwFileError(
+      'INVALID_SIZE',
+      'Arquivo inválido ou incompleto: não é um arquivo de show .fw válido.'
+    );
+  }
+
+  const bytes = new Uint8Array(buffer);
+  if (
+    bytes[0] !== MAGIC[0] ||
+    bytes[1] !== MAGIC[1] ||
+    bytes[2] !== MAGIC[2] ||
+    bytes[3] !== MAGIC[3]
+  ) {
+    throw new FwFileError(
+      'INVALID_MAGIC',
+      'Formato não reconhecido: este arquivo não possui a assinatura .fw do PyroLab.'
+    );
+  }
+
+  const headerView = new DataView(buffer);
+  const version = headerView.getUint16(4, true);
+  if (version !== FORMAT_VERSION_V1 && version !== FORMAT_VERSION_V2) {
+    throw new FwFileError(
+      'UNSUPPORTED_VERSION',
+      'Versão do arquivo .fw não suportada por esta versão do PyroLab.'
+    );
+  }
+
+  const payloadLength = headerView.getUint32(8, true);
+  if (HEADER_SIZE + payloadLength + SENTINEL_SIZE !== buffer.byteLength) {
+    throw new FwFileError(
+      'TRUNCATED_OR_EXTRA',
+      'Arquivo .fw corrompido ou truncado.'
+    );
+  }
+
+  const sentinelStart = HEADER_SIZE + payloadLength;
+  if (
+    bytes[sentinelStart] !== SENTINEL[0] ||
+    bytes[sentinelStart + 1] !== SENTINEL[1] ||
+    bytes[sentinelStart + 2] !== SENTINEL[2] ||
+    bytes[sentinelStart + 3] !== SENTINEL[3]
+  ) {
+    throw new FwFileError(
+      'TRUNCATED_OR_EXTRA',
+      'Arquivo .fw corrompido ou truncado.'
+    );
+  }
+
+  const storedCrc = headerView.getUint32(12, true);
+  const computedCrc = computeCrc32([
+    bytes.subarray(4, 12),
+    bytes.subarray(HEADER_SIZE, HEADER_SIZE + payloadLength),
+  ]);
+  if (storedCrc !== computedCrc) {
+    throw new FwFileError(
+      'CHECKSUM_MISMATCH',
+      'Falha na verificação de integridade: o arquivo .fw foi corrompido ou adulterado.'
+    );
+  }
+
+  const reader = new BinaryReader(bytes.subarray(HEADER_SIZE, HEADER_SIZE + payloadLength));
+
+  if (version === FORMAT_VERSION_V1) {
+    return decodePayloadV1(reader);
+  }
+  return decodePayloadV2(reader);
+}
+
+export function buildFwFilename(title: string): string {
+  const slug = title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return `${slug || 'show-pyrolab'}.fw`;
+}

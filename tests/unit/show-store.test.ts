@@ -1,0 +1,254 @@
+import { describe, expect, it } from 'vitest';
+import { resolveCueTiming } from '../../src/show/FireworkTiming';
+import {
+  ShowStore,
+  createDefaultShowProject,
+  getSnapStepSec,
+  snapTime,
+} from '../../src/show/ShowStore';
+import { SHOW_LIMITS } from '../../src/show/ShowTypes';
+
+describe('ShowStore', () => {
+  it('initializes with 1 layer (Camada 1), 1 track (Faixa 1), and canonical defaults', () => {
+    const store = new ShowStore();
+    const p = store.getProject();
+
+    expect(p.title).toBe('Novo Show');
+    expect(p.durationSec).toBe(30);
+    expect(p.layers).toEqual([
+      { id: 'layer-1', name: 'Camada 1', collapsed: false, visible: true },
+    ]);
+    expect(p.tracks).toEqual([
+      { id: 'track-1', layerId: 'layer-1', name: 'Faixa 1' },
+    ]);
+    expect(p.cues.length).toBe(0);
+    expect(p.settings).toEqual({
+      waterEnabled: false,
+      loopShow: false,
+      muted: false,
+    });
+    expect(p.view).toEqual({
+      playheadSec: 0,
+      zoomPxPerSec: 64,
+      snapEnabled: true,
+      selectedCueId: null,
+      timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
+    });
+    expect(store.isDirty()).toBe(false);
+  });
+
+  it('supports unlimited layers and unlimited tracks per layer with rename, collapse, and visibility toggles', () => {
+    const store = new ShowStore();
+    const layer1Id = store.getProject().layers[0].id;
+    expect(store.renameLayer(layer1Id, 'minas-start-show')).toBe(true);
+    expect(store.getLayerById(layer1Id)?.name).toBe('minas-start-show');
+
+    // Drop 10 simultaneous Mines into minas-start-show -> 10 exclusive tracks inside that layer
+    const t1 = store.getProject().tracks[0].id;
+    for (let i = 0; i < 10; i++) {
+      const targetTrack = store.findTrackInLayerForDrop(
+        { trackId: t1 },
+        2.0,
+        2.5
+      );
+      store.addCue({
+        trackId: targetTrack,
+        type: 'mine',
+        colorPalette: 'gold',
+        startTime: 2.0,
+      });
+    }
+    expect(store.getTracksInLayer(layer1Id).length).toBe(10);
+    expect(store.getLayerCueCount(layer1Id)).toBe(10);
+
+    // Create a second layer "peony-start-show" with 4 tracks
+    const createdLayer = store.addLayer('peony-start-show');
+    expect(createdLayer).not.toBeNull();
+    const layer2Id = createdLayer!.layer.id;
+    for (let i = 0; i < 3; i++) {
+      store.addTrack(layer2Id);
+    }
+    expect(store.getTracksInLayer(layer2Id).length).toBe(4);
+    expect(store.renameTrack(createdLayer!.track.id, 'Peony Centro')).toBe(true);
+    expect(store.getTrackById(createdLayer!.track.id)?.name).toBe('Peony Centro');
+
+    // Verify no artificial 32-track cap exists
+    for (let i = 0; i < 25; i++) {
+      expect(store.addTrack(layer2Id)).not.toBeNull();
+    }
+    expect(store.getProject().tracks.length).toBe(39);
+
+    // Collapse & visibility toggles
+    expect(store.toggleLayerCollapsed(layer1Id)).toBe(true);
+    expect(store.getLayerById(layer1Id)?.collapsed).toBe(true);
+    expect(store.toggleLayerVisible(layer1Id)).toBe(false);
+    expect(store.getLayerById(layer1Id)?.visible).toBe(false);
+  });
+
+  it('enforces exclusive track occupancy on move, right-edge stretch, drop, and duplicate', () => {
+    const store = new ShowStore();
+    const layer1Id = store.getProject().layers[0].id;
+    const t1 = store.getProject().tracks[0].id;
+
+    // Place cue A at 0.0s (duration ~3.0s) and cue B at 6.0s (duration ~3.0s) on t1
+    const cueA = store.addCue({
+      trackId: t1,
+      type: 'peony',
+      colorPalette: 'strontium',
+      startTime: 0.0,
+      customAscentSec: 1.0,
+      customAfterglowSec: 2.0, // total = 3.0s -> [0, 3]
+    })!;
+    const cueB = store.addCue({
+      trackId: t1,
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 6.0,
+      customAscentSec: 1.0,
+      customAfterglowSec: 2.0, // total = 3.0s -> [6, 9]
+    })!;
+
+    // Trying to move cueA into cueB (start = 4.5 -> [4.5, 7.5]) clamps flush against cueB (start = 3.0) without creating tracks
+    const trackCountBefore = store.getProject().tracks.length;
+    store.moveCueNonOverlapping(cueA.id, t1, 4.5);
+    expect(store.getProject().tracks.length).toBe(trackCountBefore);
+    expect(cueA.startTime).toBeCloseTo(3.0, 2);
+
+    // Move cueA back to 0.0s, then stretch right edge past cueB (requesting 10.0s) -> capped at 6.0s
+    store.moveCueNonOverlapping(cueA.id, t1, 0.0);
+    store.resizeCueDuration(cueA.id, 10.0);
+    expect(resolveCueTiming(cueA).totalDurationSec).toBeCloseTo(6.0, 2);
+
+    // Duplicating cueA stays inside layer1 and allocates a new track since t1 is occupied at [0.5, 6.5]
+    const dup = store.duplicateCue(cueA.id);
+    expect(dup).not.toBeNull();
+    expect(dup!.trackId).not.toBe(t1);
+    expect(store.getTrackById(dup!.trackId)?.layerId).toBe(layer1Id);
+    expect(dup!.customAscentSec).toBe(cueA.customAscentSec);
+    expect(dup!.customAfterglowSec).toBe(cueA.customAfterglowSec);
+
+    // Ensure cueB is untouched
+    expect(cueB.startTime).toBe(6.0);
+  });
+
+  it('updates burst peak and stretches total duration proportionally while respecting Mine & duration auto-expansion', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+
+    const rocketCue = store.addCue({
+      trackId: t1,
+      type: 'chrysanthemum',
+      colorPalette: 'copper',
+      startTime: 25.0,
+      customAscentSec: 1.0,
+      customAfterglowSec: 3.0, // total = 4.0s
+    })!;
+
+    // Drag burst peak right to 2.5s -> total stays 4.0s, afterglow becomes 1.5s
+    store.updateCuePeak(rocketCue.id, 2.5);
+    expect(rocketCue.customAscentSec).toBeCloseTo(2.5, 2);
+    expect(rocketCue.customAfterglowSec).toBeCloseTo(1.5, 2);
+    expect(resolveCueTiming(rocketCue).totalDurationSec).toBeCloseTo(4.0, 2);
+
+    // Stretch right edge from 4.0s to 12.0s (3x) -> ascent = 7.5s, afterglow = 4.5s, timeline auto-expands
+    store.resizeCueDuration(rocketCue.id, 12.0);
+    expect(rocketCue.customAscentSec).toBeCloseTo(7.5, 2);
+    expect(rocketCue.customAfterglowSec).toBeCloseTo(4.5, 2);
+    expect(store.getProject().durationSec).toBeGreaterThanOrEqual(39);
+
+    // Mine peak drag is a no-op, but stretching total duration scales afterglow with ascent = 0
+    const t2 = store.addTrack(store.getProject().layers[0].id)!.id;
+    const mineCue = store.addCue({
+      trackId: t2,
+      type: 'mine',
+      colorPalette: 'gold',
+      startTime: 0.0,
+    })!;
+    store.updateCuePeak(mineCue.id, 2.0);
+    expect(resolveCueTiming(mineCue).ascentSec).toBe(0);
+
+    store.resizeCueDuration(mineCue.id, 10.0);
+    expect(mineCue.customAscentSec).toBe(0);
+    expect(mineCue.customAfterglowSec).toBeCloseTo(10.0, 2);
+  });
+
+  it('guards last layer / last track deletion and clears selection on force delete', () => {
+    const store = new ShowStore();
+    const layer1Id = store.getProject().layers[0].id;
+    const t1 = store.getProject().tracks[0].id;
+
+    // Cannot delete sole layer or sole track in layer
+    expect(store.removeLayer(layer1Id, true)).toBe(false);
+    expect(store.removeTrack(t1, true)).toBe(false);
+
+    // Add a second track in layer1 and populate it
+    const t2 = store.addTrack(layer1Id)!.id;
+    const c = store.addCue({
+      trackId: t2,
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 1.0,
+    })!;
+    expect(store.getProject().view.selectedCueId).toBe(c.id);
+
+    // Non-force delete fails on populated track
+    expect(store.removeTrack(t2, false)).toBe(false);
+    // Force delete succeeds and clears selection
+    expect(store.removeTrack(t2, true)).toBe(true);
+    expect(store.getProject().view.selectedCueId).toBeNull();
+    expect(store.getProject().cues.length).toBe(0);
+
+    // Add a second layer with a cue
+    const added = store.addLayer('Camada 2')!;
+    const c2 = store.addCue({
+      trackId: added.track.id,
+      type: 'heart',
+      colorPalette: 'strontium',
+      startTime: 2.0,
+    })!;
+    expect(store.getProject().view.selectedCueId).toBe(c2.id);
+
+    // Non-force delete fails on populated layer; force delete cleans up layer, tracks, cues & selection
+    expect(store.removeLayer(added.layer.id, false)).toBe(false);
+    expect(store.removeLayer(added.layer.id, true)).toBe(true);
+    expect(store.getProject().layers.length).toBe(1);
+    expect(store.getProject().cues.length).toBe(0);
+    expect(store.getProject().view.selectedCueId).toBeNull();
+  });
+
+  it('clamps timelineHeightPx, playheadSec, and snaps timestamps cleanly', () => {
+    const store = new ShowStore();
+    store.updateView({ timelineHeightPx: 42 });
+    expect(store.getProject().view.timelineHeightPx).toBe(
+      SHOW_LIMITS.MIN_TIMELINE_HEIGHT_PX
+    );
+    store.updateView({ timelineHeightPx: 2000 });
+    expect(store.getProject().view.timelineHeightPx).toBe(
+      SHOW_LIMITS.MAX_TIMELINE_HEIGHT_PX
+    );
+
+    store.updateView({ playheadSec: 25 });
+    store.setDuration(15);
+    expect(store.getProject().view.playheadSec).toBe(15);
+
+    expect(getSnapStepSec(64)).toBe(0.5);
+    expect(getSnapStepSec(96)).toBe(0.25);
+    expect(snapTime(2.34, true, 64, false)).toBe(2.5);
+    expect(snapTime(2.34, true, 64, true)).toBe(2.34);
+    expect(snapTime(2.34, false, 64, false)).toBe(2.34);
+  });
+
+  it('marks clean after markSaved and loadProject', () => {
+    const store = new ShowStore();
+    store.setTitle('Show de Ano Novo');
+    expect(store.isDirty()).toBe(true);
+    store.markSaved();
+    expect(store.isDirty()).toBe(false);
+
+    const other = createDefaultShowProject();
+    other.title = 'Outro Show';
+    store.loadProject(other);
+    expect(store.isDirty()).toBe(false);
+    expect(store.getProject().title).toBe('Outro Show');
+  });
+});

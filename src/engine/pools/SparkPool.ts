@@ -84,6 +84,10 @@ export class SparkPool {
   public readonly ribbonId: Int16Array;
   public readonly panAttr: Float32Array;
   public readonly paletteId: Uint8Array;
+  public readonly timeScale: Float32Array;
+
+  /** Scoped timeScale applied to all particles created via spawn() */
+  public spawnTimeScale = 1.0;
 
   public onReleaseRibbon?: (ribbonId: number) => void;
 
@@ -137,6 +141,8 @@ export class SparkPool {
     this.ribbonId.fill(-1);
     this.panAttr = new Float32Array(capacity);
     this.paletteId = new Uint8Array(capacity);
+    this.timeScale = new Float32Array(capacity);
+    this.timeScale.fill(1.0);
   }
 
   /** Core positional spawn — ZERO heap allocations; returns slot index or -1 if full */
@@ -210,6 +216,7 @@ export class SparkPool {
     this.ribbonId[i] = -1;
     this.panAttr[i] = 0;
     this.paletteId[i] = 0;
+    this.timeScale[i] = this.spawnTimeScale;
 
     return i;
   }
@@ -329,10 +336,22 @@ export class SparkPool {
       this.ribbonId[i] = this.ribbonId[last];
       this.panAttr[i] = this.panAttr[last];
       this.paletteId[i] = this.paletteId[last];
+      this.timeScale[i] = this.timeScale[last];
     }
 
     if (deadRibbon >= 0) {
       this.onReleaseRibbon?.(deadRibbon);
     }
+  }
+
+  public clear(): void {
+    for (let i = 0; i < this.count; i++) {
+      const r = this.ribbonId[i];
+      if (r >= 0) {
+        this.onReleaseRibbon?.(r);
+        this.ribbonId[i] = -1;
+      }
+    }
+    this.count = 0;
   }
 }

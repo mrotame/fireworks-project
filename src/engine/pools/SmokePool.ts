@@ -151,4 +151,8 @@ export class SmokePool {
       smb.burn[i] = 0.85 * Math.exp(-14.0 * u);
     }
   }
+
+  public clear(): void {
+    this.count = 0;
+  }
 }

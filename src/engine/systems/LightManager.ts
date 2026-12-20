@@ -93,4 +93,8 @@ export class LightManager {
 
     renderer.clearDynamicLightsFrom(lightSlot);
   }
+
+  public clear(): void {
+    this.lights.length = 0;
+  }
 }

@@ -111,6 +111,7 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
   private pendingCount = 0;
   private ringCursor = 0;
   private elapsedTime = 0;
+  private maxEndTime = 0;
 
   // Cached uniform locations
   private readonly uTfDt: WebGLUniformLocation | null;
@@ -406,7 +407,32 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     s[o + 16] = size; s[o + 17] = brightness; s[o + 18] = heat; s[o + 19] = streakTime;
     s[o + 20] = flickerFreq; s[o + 21] = Math.random() * Math.PI * 2; s[o + 22] = flickerMode; s[o + 23] = 0;
 
+    const endTime = this.elapsedTime + maxLife + 0.08;
+    if (endTime > this.maxEndTime) {
+      this.maxEndTime = endTime;
+    }
+
     return true;
+  }
+
+  public isIdle(elapsedTime: number): boolean {
+    return this.pendingCount === 0 && elapsedTime >= this.maxEndTime;
+  }
+
+  public reset(): void {
+    const gl = this.gl;
+    const zeros = new Float32Array(this.capacity * STRIDE_FLOATS);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.readBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, zeros);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.writeBuf);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, zeros);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+    this.pendingCount = 0;
+    this.ringCursor = 0;
+    this.activeEstimate = 0;
+    this.maxEndTime = 0;
+    this.threeRenderer.state.reset();
   }
 
   private flushPendingSpawns(gl: WebGL2RenderingContext): void {

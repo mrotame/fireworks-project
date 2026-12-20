@@ -38,28 +38,36 @@ export class PhysicsSystem {
 
     let i = 0;
     while (i < sp.count) {
-      const nextAge = sp.age[i] + dt;
+      const ts = sp.timeScale[i];
+      const localDt = dt * ts;
+      const nextAge = sp.age[i] + localDt;
       const lifeMax = sp.maxLife[i];
 
       const beh = sp.behavior[i];
       if (beh !== BEHAVIOR_NONE && nextAge >= sp.triggerTime[i]) {
+        const prevSpawnScale = sp.spawnTimeScale;
+        sp.spawnTimeScale = ts;
         if (beh === BEHAVIOR_CROSSETTE) {
           sp.behavior[i] = BEHAVIOR_NONE;
           triggerCrossetteSplit(ctx, i);
+          sp.spawnTimeScale = prevSpawnScale;
           sp.remove(i);
           continue;
         } else if (beh === BEHAVIOR_CRACKLE) {
           sp.behavior[i] = BEHAVIOR_NONE;
           triggerCrackleBurst(ctx, i);
+          sp.spawnTimeScale = prevSpawnScale;
           sp.remove(i);
           continue;
         } else if (beh === BEHAVIOR_MULTIBREAK) {
           sp.behavior[i] = BEHAVIOR_NONE;
           triggerNextMultiBreak(ctx, i);
+          sp.spawnTimeScale = prevSpawnScale;
           sp.remove(i);
           continue;
         } else if (beh === BEHAVIOR_TIMERAIN) {
           triggerTimeRainPop(ctx, i);
+          sp.spawnTimeScale = prevSpawnScale;
           const left = sp.popsRemaining[i];
           if (left > 1) {
             sp.popsRemaining[i] = left - 1;
@@ -67,6 +75,8 @@ export class PhysicsSystem {
           } else {
             sp.behavior[i] = BEHAVIOR_NONE;
           }
+        } else {
+          sp.spawnTimeScale = prevSpawnScale;
         }
       }
 
@@ -89,34 +99,35 @@ export class PhysicsSystem {
       // Quadratic aerodynamic drag + age-increasing mass-loss drag
       const speed = Math.sqrt(vxi * vxi + vyi * vyi + vzi * vzi);
       const effQuadDrag = sp.quadDrag[i] * (1.0 + 0.95 * lifeRatio);
-      const damp = 1.0 / (1.0 + (effQuadDrag * speed + sp.linDrag[i]) * dt);
+      const damp = 1.0 / (1.0 + (effQuadDrag * speed + sp.linDrag[i]) * localDt);
 
       vxi *= damp;
-      vyi = vyi * damp - GRAVITY * sp.gravScale[i] * dt;
+      vyi = vyi * damp - GRAVITY * sp.gravScale[i] * localDt;
       vzi *= damp;
 
       const turb = sp.turbulence[i];
       const windScale = Math.max(0.4, Math.min(2.2, 0.4 + 0.035 * oldY));
       if (turb > 0.01) {
         const phase = sp.flickerPhase[i];
+        const sampleTime = elapsedTime * ts;
         if (curlField) {
-          curlField.sample(oldX, oldY, oldZ, elapsedTime, tc);
-          const turbScale = turb * 0.65 * (0.25 + 0.75 * lifeRatio) * dt;
-          vxi += WIND_X * 0.45 * windScale * dt + tc[0] * turbScale;
+          curlField.sample(oldX, oldY, oldZ, sampleTime, tc);
+          const turbScale = turb * 0.65 * (0.25 + 0.75 * lifeRatio) * localDt;
+          vxi += WIND_X * 0.45 * windScale * localDt + tc[0] * turbScale;
           vyi += tc[1] * turbScale * 0.55;
-          vzi += WIND_Z * 0.45 * windScale * dt + tc[2] * turbScale;
+          vzi += WIND_Z * 0.45 * windScale * localDt + tc[2] * turbScale;
         } else {
-          const turbScale = turb * (0.25 + 0.75 * lifeRatio) * dt;
+          const turbScale = turb * (0.25 + 0.75 * lifeRatio) * localDt;
           vxi +=
-            WIND_X * 0.45 * windScale * dt +
-            Math.sin(elapsedTime * 3.1 + oldY * 0.35 + phase) * turbScale;
+            WIND_X * 0.45 * windScale * localDt +
+            Math.sin(sampleTime * 3.1 + oldY * 0.35 + phase) * turbScale;
           vyi +=
-            Math.cos(elapsedTime * 2.6 + oldX * 0.35 + phase) *
+            Math.cos(sampleTime * 2.6 + oldX * 0.35 + phase) *
             turbScale *
             0.55;
           vzi +=
-            WIND_Z * 0.45 * windScale * dt +
-            Math.sin(elapsedTime * 2.9 + oldZ * 0.35 + phase * 1.3) * turbScale;
+            WIND_Z * 0.45 * windScale * localDt +
+            Math.sin(sampleTime * 2.9 + oldZ * 0.35 + phase * 1.3) * turbScale;
         }
       }
 
@@ -125,15 +136,16 @@ export class PhysicsSystem {
       if (fAmp > 0.01) {
         const fFreq = sp.flutterFreq[i];
         const fPhase = sp.flickerPhase[i];
-        const swing = Math.sin(elapsedTime * fFreq + fPhase);
-        vxi += swing * fAmp * dt;
-        vzi += Math.cos(elapsedTime * fFreq * 0.78 + fPhase * 1.4) * fAmp * 0.65 * dt;
-        vyi += Math.abs(swing) * fAmp * 0.28 * dt;
+        const fTime = elapsedTime * ts;
+        const swing = Math.sin(fTime * fFreq + fPhase);
+        vxi += swing * fAmp * localDt;
+        vzi += Math.cos(fTime * fFreq * 0.78 + fPhase * 1.4) * fAmp * 0.65 * localDt;
+        vyi += Math.abs(swing) * fAmp * 0.28 * localDt;
       }
 
-      const newX = oldX + vxi * dt;
-      const newY = oldY + vyi * dt;
-      const newZ = oldZ + vzi * dt;
+      const newX = oldX + vxi * localDt;
+      const newY = oldY + vyi * localDt;
+      const newZ = oldZ + vzi * localDt;
 
       sp.vx[i] = vxi;
       sp.vy[i] = vyi;
@@ -144,13 +156,13 @@ export class PhysicsSystem {
 
       const rId = sp.ribbonId[i];
       if (rId >= 0 && ribbons) {
-        ribbons.pushSample(rId, newX, newY, newZ, dt);
+        ribbons.pushSample(rId, newX, newY, newZ, localDt);
       }
 
       const rate = sp.shedRate[i];
       if (rate > 0 && lifeRatio < 0.88 && (ctx.gpuSparks || sp.count < capGuard)) {
         const activeRate = rate * (1.0 - lifeRatio * 0.55);
-        sp.shedAccum[i] += activeRate * dt;
+        sp.shedAccum[i] += activeRate * localDt;
         const emitCount = Math.min(4, Math.floor(sp.shedAccum[i]));
         if (emitCount > 0) {
           sp.shedAccum[i] -= emitCount;
@@ -161,6 +173,10 @@ export class PhysicsSystem {
           const sb = sp.shedB[i];
           const sCurve = sp.shedCurveId[i] as ThermalCurveId;
           const sFlick = sp.shedFlicker[i];
+          const ts2 = ts * ts;
+          const tsStreak = ts < 0.25 ? 0.25 : ts > 1.4 ? 1.4 : ts;
+          const prevSpawnScale = sp.spawnTimeScale;
+          sp.spawnTimeScale = ts;
 
           for (let e = 0; e < emitCount; e++) {
             const frac = (e + Math.random()) / emitCount;
@@ -179,10 +195,12 @@ export class PhysicsSystem {
 
             if (
               !ctx.gpuSparks?.queueSpawn(
-                ex, ey, ez, evx, evy, evz, eLife,
+                ex, ey, ez,
+                evx * ts, evy * ts, evz * ts,
+                eLife / ts,
                 sr, sg, sb, sCurve,
-                eSize, eBright, eHeat, 0.036,
-                0.32, 2.2, 0.38, 2.2, fFreq, sFlick
+                eSize, eBright, eHeat, 0.036 * tsStreak,
+                0.32, 2.2 * ts, 0.38 * ts2, 2.2 * ts2, fFreq, sFlick
               )
             ) {
               const sIdx = sp.spawn(
@@ -194,6 +212,8 @@ export class PhysicsSystem {
               if (fFreq > 0) sp.setFlicker(sIdx, fFreq, sFlick);
             }
           }
+
+          sp.spawnTimeScale = prevSpawnScale;
         }
       }
 

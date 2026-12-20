@@ -1,14 +1,26 @@
 import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../engine/presets';
-import { ColorPaletteId, FireworkTypeId } from '../types';
+import { AppMode, ColorPaletteId, FireworkTypeId } from '../types';
+import { resolveCueColorHex } from '../show/FireworkTiming';
 
 export interface SidebarCallbacks {
   onSelectType(id: FireworkTypeId): void;
   onSelectColor(id: ColorPaletteId): void;
   onToggleMute(): boolean;
   onToggleWater(enabled: boolean): void;
+  isShortcutsDisabled?(): boolean;
+  isDragEnabled?(): boolean;
+  onDragStart?(
+    type: FireworkTypeId,
+    color: ColorPaletteId,
+    clientX: number,
+    clientY: number
+  ): void;
+  onDragMove?(clientX: number, clientY: number, altKey: boolean): void;
+  onDragEnd?(clientX: number, clientY: number, altKey: boolean): void;
+  onDragCancel?(): void;
 }
 
-const FIREWORK_ICONS: Record<FireworkTypeId, string> = {
+export const FIREWORK_ICONS: Record<FireworkTypeId, string> = {
   peony: `<svg viewBox="0 0 24 24" fill="currentColor">
     <circle cx="12" cy="12" r="1.4"/>
     <circle cx="12" cy="5.5" r="1.3"/><circle cx="12" cy="18.5" r="1.3"/>
@@ -78,6 +90,17 @@ const FIREWORK_ICONS: Record<FireworkTypeId, string> = {
   mine: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 19h12M12 19L7 6M12 19V5M12 19l5-13"/></svg>`,
 };
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
 export class Sidebar {
   private selectedType: FireworkTypeId = 'chrysanthemum';
   private selectedColor: ColorPaletteId = 'authentic';
@@ -91,10 +114,22 @@ export class Sidebar {
   private readonly paletteEl: HTMLElement;
   private readonly colorCaptionLabel: HTMLElement;
   private readonly colorCaptionChem: HTMLElement;
+  private readonly brandSubtitleEl: HTMLElement | null;
+  private readonly listHintEl: HTMLElement | null;
+  private readonly tipEl: HTMLElement | null;
+  private readonly tipSubEl: HTMLElement | null;
 
   private readonly typeButtons = new Map<FireworkTypeId, HTMLButtonElement>();
   private readonly colorButtons = new Map<ColorPaletteId, HTMLButtonElement>();
   private readonly callbacks: SidebarCallbacks;
+
+  // Pointer drag state for sidebar -> timeline
+  private dragType: FireworkTypeId | null = null;
+  private dragStartX = 0;
+  private dragStartY = 0;
+  private dragActive = false;
+  private dragGhost: HTMLDivElement | null = null;
+  private suppressNextClick = false;
 
   constructor(callbacks: SidebarCallbacks) {
     this.callbacks = callbacks;
@@ -105,6 +140,10 @@ export class Sidebar {
     this.waterBtn = document.getElementById('water-toggle') as HTMLButtonElement;
     this.listEl = document.getElementById('firework-list')!;
     this.paletteEl = document.getElementById('color-palette')!;
+    this.brandSubtitleEl = document.getElementById('brand-subtitle');
+    this.listHintEl = document.getElementById('firework-list-hint');
+    this.tipEl = document.getElementById('sidebar-tip');
+    this.tipSubEl = document.getElementById('sidebar-tip-sub');
 
     this.colorCaptionLabel = document.createElement('strong');
     this.colorCaptionChem = document.createElement('span');
@@ -124,6 +163,40 @@ export class Sidebar {
     return this.selectedColor;
   }
 
+  public setWaterEnabled(enabled: boolean): void {
+    this.waterEnabled = enabled;
+    this.waterBtn.classList.toggle('active', enabled);
+    this.waterBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+  }
+
+  public setMuted(muted: boolean): void {
+    this.updateMuteUi(muted);
+  }
+
+  public setMode(mode: AppMode): void {
+    const isSandbox = mode === 'sandbox';
+    if (this.brandSubtitleEl) {
+      this.brandSubtitleEl.textContent = isSandbox
+        ? 'Modo Teste Livre'
+        : 'Construtor de Shows';
+    }
+    if (this.listHintEl) {
+      this.listHintEl.textContent = isSandbox
+        ? 'Teclas 1–0, Q–U'
+        : 'Arraste p/ timeline';
+    }
+    if (this.tipEl) {
+      this.tipEl.textContent = isSandbox
+        ? 'Clique em qualquer lugar do céu para lançar'
+        : 'Arraste um fogo para a timeline inferior';
+    }
+    if (this.tipSubEl) {
+      this.tipSubEl.textContent = isSandbox
+        ? 'Segure ou clique várias vezes para rajadas'
+        : 'Posicione o cursor sobre o bloco para editar o alvo no céu';
+    }
+  }
+
   private renderFireworkList(): void {
     this.listEl.innerHTML = '';
     for (const preset of FIREWORK_PRESETS) {
@@ -132,6 +205,8 @@ export class Sidebar {
       btn.className = 'fw-btn';
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', 'false');
+      btn.setAttribute('aria-label', `${preset.name} — ${preset.tagline}`);
+      btn.title = `${preset.name} (${preset.shortcut}) — Arraste para a timeline`;
       btn.style.setProperty('--fw-accent', preset.accentHex);
 
       btn.innerHTML = `
@@ -145,7 +220,20 @@ export class Sidebar {
         <span class="fw-key">${preset.shortcut}</span>
       `;
 
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        if (this.callbacks.isDragEnabled && !this.callbacks.isDragEnabled()) return;
+        this.dragType = preset.id;
+        this.dragStartX = e.clientX;
+        this.dragStartY = e.clientY;
+        this.dragActive = false;
+      });
+
       btn.addEventListener('click', () => {
+        if (this.suppressNextClick) {
+          this.suppressNextClick = false;
+          return;
+        }
         this.selectType(preset.id);
       });
 
@@ -181,6 +269,31 @@ export class Sidebar {
     this.paletteEl.appendChild(caption);
   }
 
+  private createDragGhost(type: FireworkTypeId, clientX: number, clientY: number): void {
+    const preset = FIREWORK_PRESETS.find((p) => p.id === type);
+    const hex = resolveCueColorHex(type, this.selectedColor);
+    const ghost = document.createElement('div');
+    ghost.className = 'fw-drag-ghost';
+    ghost.style.setProperty('--ghost-color', hex);
+    ghost.innerHTML = `
+      <span class="fw-drag-ghost-icon">${FIREWORK_ICONS[type]}</span>
+      <span>${preset?.name ?? type}</span>
+    `;
+    ghost.style.left = `${clientX}px`;
+    ghost.style.top = `${clientY}px`;
+    document.body.appendChild(ghost);
+    this.dragGhost = ghost;
+  }
+
+  private cleanupDrag(): void {
+    this.dragType = null;
+    this.dragActive = false;
+    if (this.dragGhost) {
+      this.dragGhost.remove();
+      this.dragGhost = null;
+    }
+  }
+
   private bindEvents(): void {
     this.toggleBtn.addEventListener('click', () => {
       this.toggleCollapsed();
@@ -198,7 +311,56 @@ export class Sidebar {
       this.callbacks.onToggleWater(this.waterEnabled);
     });
 
+    window.addEventListener('pointermove', (e) => {
+      if (!this.dragType) return;
+      if (!this.dragActive) {
+        const dx = e.clientX - this.dragStartX;
+        const dy = e.clientY - this.dragStartY;
+        if (dx * dx + dy * dy < 36) return; // 6px threshold
+        this.dragActive = true;
+        this.suppressNextClick = true;
+        this.selectType(this.dragType);
+        this.createDragGhost(this.dragType, e.clientX, e.clientY);
+        this.callbacks.onDragStart?.(
+          this.dragType,
+          this.selectedColor,
+          e.clientX,
+          e.clientY
+        );
+      }
+      if (this.dragGhost) {
+        this.dragGhost.style.left = `${e.clientX}px`;
+        this.dragGhost.style.top = `${e.clientY}px`;
+      }
+      this.callbacks.onDragMove?.(e.clientX, e.clientY, e.altKey);
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      if (!this.dragType) return;
+      if (this.dragActive) {
+        this.callbacks.onDragEnd?.(e.clientX, e.clientY, e.altKey);
+      }
+      this.cleanupDrag();
+    });
+
+    window.addEventListener('pointercancel', () => {
+      if (!this.dragType) return;
+      if (this.dragActive) {
+        this.callbacks.onDragCancel?.();
+      }
+      this.cleanupDrag();
+    });
+
     window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.dragActive) {
+        e.preventDefault();
+        this.callbacks.onDragCancel?.();
+        this.cleanupDrag();
+        return;
+      }
+
+      if (this.callbacks.isShortcutsDisabled?.()) return;
+      if (isEditableTarget(e.target)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       if (e.key === 'Tab') {

@@ -4,9 +4,13 @@ Guia técnico essencial para agentes e desenvolvedores trabalhando neste reposit
 
 ## Visão Geral do Projeto
 
-**PyroLab** é um simulador 3D interativo de fogos de artifício (MVP) focado em realismo físico, visual e sonoro, rodando direto no navegador sobre um céu preto minimalista.
+**PyroLab** é um software 3D interativo de **construção e apresentação de shows pirotécnicos** (evoluído a partir do simulador MVP) focado em realismo físico, visual e sonoro, rodando direto no navegador sobre um céu preto minimalista.
 
-- **Interação principal:** o usuário escolhe um dos 10 tipos clássicos de fogos e uma composição química de cor na sidebar lateral (ou por atalhos de teclado) e clica em qualquer ponto do céu. Um foguete sobe da base em trajetória balística e explode exatamente no ponto clicado (segurar o clique dispara rajadas).
+- **Modos de operação:**
+  - **Planejador (`builder`, padrão):** barra superior (`Play Preview`, `Play Show`, `Loop`, `Modo Teste`, `Novo`, `Abrir .fw`, `Salvar .fw` e título editável), biblioteca lateral com os 17 tipos de fogos arrastáveis e 9 paletas químicas, palco central com marcadores 2D arrastáveis no céu exibidos estritamente sob interseção do cursor de tempo em camadas visíveis (sem disparo manual acidental) e barra de timeline redimensionável na parte inferior com hierarquia real **Camada → Faixa** (iniciando em 1 camada + 1 faixa, expansão ilimitada, ocupação exclusiva por faixa, recolher/expandir e visibilidade por olho), blocos proporcionais com forma de onda interna, alça arrastável de pico de explosão e estiramento proporcional pela borda direita (`0,6s–30,0s` com física em câmera lenta proporcional).
+  - **Modo Teste (`sandbox`):** experiência livre idêntica ao MVP original (clique/segure no céu para testar fogos e rajadas) com botão `← Voltar ao Planejador` preservando o show em construção.
+  - **Apresentação (`play-show`):** execução em tela cheia ocultando 100% da HUD, com saída protegida por duplo `ESC` (1º `ESC` exibe aviso por 3s; 2º `ESC` encerra e restaura o planejador) e modo **Loop** opcional (aguarda última faísca e fumaça apagarem totalmente + 3s no céu escuro antes de reiniciar em `0,0s`).
+- **Formato binário proprietário `.fw` (v2 com compatibilidade total v1):** contêiner little-endian (`PYFW` magic + versão `2` + payload binário + CRC-32 IEEE 802.3 + sentinela `FWEN`) salvando e restaurando 100% do estado autoral (camadas, estado recolhido/visível, faixas, tempos customizados de subida/partículas e altura da timeline), com leitura retrocompatível de arquivos v1 (agrupando automaticamente faixas legadas em `Camada 1`).
 - **Zero assets externos:** toda a renderização (faíscas, rastros, clarões, fumaça volumétrica) é procedural em GLSL e todo o áudio é sintetizado em tempo real via Web Audio API.
 
 ---
@@ -50,18 +54,29 @@ fireworks-project/
 ├── tsconfig.json               # Configuração TypeScript estrita
 ├── vite.config.ts              # Configuração Vite (porta 5173, target es2022)
 └── src/
-    ├── main.ts                 # Bootstrap, loop RAF, raycasting de clique, rajada ao segurar
-    ├── types.ts                # Tipos centrais (FireworkTypeId, ColorPaletteId, presets)
-    ├── style.css               # UI dark glassmorphic minimalista, responsivo e retrátil
+    ├── main.ts                 # Bootstrap, orquestração de modos (builder/sandbox/play-show), loop RAF e atalhos
+    ├── types.ts                # Tipos centrais da engine e re-exportações do Show Builder
+    ├── style.css               # UI dark neutra escalonada (#111111+ sobre céu #000000), camadas/faixas, alças e responsividade meia-tela 16:9
     ├── engine/
     │   ├── shaders.ts          # Shaders GLSL: cápsulas SDF de faíscas, fumaça FBM iluminada, clarões
-    │   ├── SceneRenderer.ts    # WebGLRenderer, câmera 3D frontal, EffectComposer HDR e buffers GPU
-    │   ├── FireworkEngine.ts   # Física balística, pools flat SoA (zero-GC) e geradores dos 10 fogos
-    │   └── presets.ts          # Metadados dos 10 fogos e composições químicas de cores
+    │   ├── SceneRenderer.ts    # WebGLRenderer, câmera 3D frontal, EffectComposer HDR, buffers GPU e projeção normalizada
+    │   ├── FireworkEngine.ts   # Física balística, pools flat SoA (zero-GC, per-particle timeScale), geradores dos 17 fogos, isIdle() e reset()
+    │   └── presets.ts          # Metadados dos 17 fogos e composições químicas de cores
     ├── audio/
-    │   └── FireworkAudio.ts    # Sintetizador procedural Web Audio (morteiro, explosão, reverb, estalos)
+    │   └── FireworkAudio.ts    # Sintetizador procedural Web Audio (morteiro, explosão, reverb, estalos, subida customizável)
+    ├── show/                   # Camada pura de domínio do Show Builder (sem DOM, 100% testada em Vitest)
+    │   ├── ShowTypes.ts        # ShowProject, ShowLayer, ShowTrack, ShowCue, ShowSettings, TimelineViewState, AppMode
+    │   ├── FireworkTiming.ts   # Resolução de tempos customizados, particleTimeScale, waveform e visibilidade por cursor
+    │   ├── ShowStore.ts        # Estado da cena, CRUD Camada→Faixa, ocupação exclusiva sem sobreposição, pico/estiramento e dirty flag
+    │   ├── FwFormat.ts         # Encoder/Decoder binário proprietário .fw v2 + retrocompatibilidade v1 (PYFW + CRC-32 + FWEN)
+    │   ├── ShowPlayback.ts     # Scheduler Play Preview & Play Show (filtro de camadas visíveis + loop pós-céu limpo + 3s)
+    │   └── DoubleEscGuard.ts   # Máquina de estados do duplo ESC (janela 3s + deduplicação fullscreenchange)
     └── ui/
-        └── Sidebar.ts          # Sidebar dos 10 fogos (SVGs inline), paleta de cores, mudo e atalhos
+        ├── Sidebar.ts          # Sidebar dos 17 fogos (arrastáveis p/ timeline), paleta de cores, mudo e água
+        ├── TopBar.ts           # Barra superior responsiva (título editável, Play Preview, Play Show, Loop, Modo Teste, .fw)
+        ├── TimelineView.ts     # Timeline Camada→Faixa redimensionável, régua/scrubbing, alças de pico/estiramento, scroll sincronizado e inspetor
+        ├── SkyStageOverlay.ts  # Marcadores 2D normalizados exibidos apenas sob o cursor de tempo em camadas ativas
+        └── ToastOverlay.ts     # Toasts discretos, aviso de duplo ESC e diálogos de confirmação (exclusão e alterações não salvas)
 ```
 
 ---

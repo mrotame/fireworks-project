@@ -40,6 +40,7 @@ export interface Rocket extends ActiveRocketLight {
   ascentStyle: AscentStyle;
   boomWeight: number;
   pan: number;
+  particleTimeScale: number;
 }
 
 export interface RocketDetonationCallback {
@@ -50,7 +51,8 @@ export interface RocketDetonationCallback {
     type: FireworkTypeId,
     colorPalette: ColorPaletteId,
     pan: number,
-    boomWeight: number
+    boomWeight: number,
+    particleTimeScale?: number
   ): void;
 }
 
@@ -80,8 +82,20 @@ export interface SimpleGpuSpawner {
   ): boolean;
 }
 
+export function estimateRocketFlightTime(height: number): number {
+  return THREE.MathUtils.clamp(
+    0.55 + Math.sqrt(Math.max(height, 8)) * 0.088,
+    0.62,
+    1.32
+  );
+}
+
 export class RocketSystem {
   public readonly rockets: Rocket[] = [];
+
+  public clear(): void {
+    this.rockets.length = 0;
+  }
 
   public launch(
     targetX: number,
@@ -94,7 +108,9 @@ export class RocketSystem {
     onDetonate: RocketDetonationCallback,
     audio?: FireworkAudioEvents,
     waterEnabled = false,
-    waterY = -2.0
+    waterY = -2.0,
+    customFlightTime?: number,
+    particleTimeScale = 1.0
   ): void {
     const preset =
       FIREWORK_PRESETS.find((p) => p.id === type) ?? FIREWORK_PRESETS[0];
@@ -102,7 +118,16 @@ export class RocketSystem {
     // M9 ground-effect bypass ('none' -> Mine fires directly from base, above waterline if enabled — B4)
     if ((preset.ascentStyle as string) === 'none') {
       const launchY = waterEnabled ? Math.max(bottomY, waterY + 0.55) : bottomY;
-      onDetonate(targetX, launchY, targetZ, type, colorPalette, pan, preset.boomWeight);
+      onDetonate(
+        targetX,
+        launchY,
+        targetZ,
+        type,
+        colorPalette,
+        pan,
+        preset.boomWeight,
+        particleTimeScale
+      );
       return;
     }
 
@@ -114,19 +139,30 @@ export class RocketSystem {
     const startZ = targetZ + rand(-2.5, 2.5);
     const height = Math.max(finalTargetY - startY, 8);
 
-    const flightTime = THREE.MathUtils.clamp(
-      0.55 + Math.sqrt(height) * 0.088,
-      0.62,
-      1.32
-    );
+    const hasCustomFlight =
+      customFlightTime !== undefined && Number.isFinite(customFlightTime);
+    const flightTime = hasCustomFlight
+      ? THREE.MathUtils.clamp(customFlightTime!, 0.25, 29.65)
+      : estimateRocketFlightTime(height);
 
-    // Exact analytic ballistic parabola peaking right at the clicked point (INV-05)
-    const vApex = 4.2;
-    const gRocket = Math.max(
-      12,
-      (2 * (height - vApex * flightTime)) / (flightTime * flightTime)
-    );
-    const vy0 = vApex + gRocket * flightTime;
+    // Exact monotonic analytic ballistic parabola reaching exact targetY at t = flightTime
+    let gRocket: number;
+    let vy0: number;
+    if (hasCustomFlight) {
+      const vApex = Math.min(4.2, (0.35 * height) / flightTime);
+      gRocket = Math.max(
+        0.001,
+        (2 * (height - vApex * flightTime)) / (flightTime * flightTime)
+      );
+      vy0 = height / flightTime + 0.5 * gRocket * flightTime;
+    } else {
+      const vApex = 4.2;
+      gRocket = Math.max(
+        12,
+        (2 * (height - vApex * flightTime)) / (flightTime * flightTime)
+      );
+      vy0 = vApex + gRocket * flightTime;
+    }
     const vx0 = (targetX - startX) / flightTime;
     const vz0 = (targetZ - startZ) / flightTime;
 
@@ -163,6 +199,7 @@ export class RocketSystem {
       ascentStyle: preset.ascentStyle,
       boomWeight: preset.boomWeight,
       pan,
+      particleTimeScale,
       trailColor,
     });
 
@@ -230,7 +267,12 @@ export class RocketSystem {
         );
       }
 
-      const rate = isThickGold ? 175 : isCracklingTail ? 140 : isWhistle ? 120 : 105;
+      const baseRate = isThickGold ? 175 : isCracklingTail ? 140 : isWhistle ? 120 : 105;
+      const slowShedScale =
+        r.flightTime > 1.8
+          ? THREE.MathUtils.clamp(1.6 / r.flightTime, 0.25, 1.0)
+          : 1.0;
+      const rate = baseRate * slowShedScale;
       r.shedAccum += rate * dt;
       const count = Math.floor(r.shedAccum);
       r.shedAccum -= count;
@@ -315,7 +357,8 @@ export class RocketSystem {
           r.type,
           r.colorPalette,
           r.pan,
-          r.boomWeight
+          r.boomWeight,
+          r.particleTimeScale
         );
         this.rockets.splice(i, 1);
       }

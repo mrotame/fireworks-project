@@ -1,0 +1,158 @@
+import { ColorPaletteId, FireworkTypeId } from '../types';
+
+export type AppMode = 'builder' | 'sandbox' | 'play-show';
+
+export type PlaybackState =
+  | 'stopped'
+  | 'playing'
+  | 'paused'
+  | 'waiting-clear'
+  | 'finished-dark'
+  | 'waiting-loop-delay';
+
+export interface ShowSettings {
+  waterEnabled: boolean;
+  loopShow: boolean;
+  muted: boolean;
+}
+
+export interface ShowLayer {
+  id: string;
+  name: string;
+  /** Visual collapse state in timeline UI (does NOT affect playback) */
+  collapsed: boolean;
+  /** Visibility/active toggle (when false, cues do not fire and sky markers stay hidden) */
+  visible: boolean;
+}
+
+export interface ShowTrack {
+  id: string;
+  layerId: string;
+  name: string;
+}
+
+export interface ShowCue {
+  id: string;
+  trackId: string;
+  type: FireworkTypeId;
+  colorPalette: ColorPaletteId;
+  startTime: number;
+  /** Normalized sky X coordinate in [0.04, 0.96] (0 = left, 1 = right) */
+  x: number;
+  /** Normalized sky Y coordinate in [0.06, 0.82] (0 = top, 1 = bottom) */
+  y: number;
+  /** Optional custom rocket ascent duration in seconds (0 for mine, [0.25, 29.65] for rockets) */
+  customAscentSec?: number;
+  /** Optional custom post-burst afterglow duration in seconds ([0.35, 30.0]) */
+  customAfterglowSec?: number;
+}
+
+export interface TimelineViewState {
+  playheadSec: number;
+  zoomPxPerSec: number;
+  snapEnabled: boolean;
+  selectedCueId: string | null;
+  timelineHeightPx: number;
+}
+
+export interface ShowProject {
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  durationSec: number;
+  settings: ShowSettings;
+  layers: ShowLayer[];
+  tracks: ShowTrack[];
+  cues: ShowCue[];
+  view: TimelineViewState;
+}
+
+export interface BurstPeak {
+  offsetSec: number;
+  amplitude: number;
+}
+
+export interface CueTimingProfile {
+  ascentSec: number;
+  totalDurationSec: number;
+  burstPeaks: BurstPeak[];
+  waveform: Float32Array;
+}
+
+export interface ResolvedCueTiming {
+  hasAscent: boolean;
+  ascentSec: number;
+  defaultAscentSec: number;
+  afterglowSec: number;
+  defaultAfterglowSec: number;
+  totalDurationSec: number;
+  defaultTotalDurationSec: number;
+  particleTimeScale: number;
+  isCustomized: boolean;
+}
+
+/** Stable enum order for binary .fw encoding/decoding */
+export const FIREWORK_TYPE_ORDER: readonly FireworkTypeId[] = [
+  'peony',
+  'chrysanthemum',
+  'willow',
+  'brocade',
+  'palm',
+  'crossette',
+  'pistil',
+  'strobe',
+  'crackling',
+  'kamuro',
+  'falling-leaves',
+  'ring',
+  'heart',
+  'saturn',
+  'multibreak',
+  'timerain',
+  'mine',
+];
+
+/** Stable enum order for binary .fw encoding/decoding */
+export const COLOR_PALETTE_ORDER: readonly ColorPaletteId[] = [
+  'authentic',
+  'gold',
+  'strontium',
+  'barium',
+  'copper',
+  'sodium',
+  'violet',
+  'silver',
+  'multicolor',
+];
+
+export const SHOW_LIMITS = {
+  MIN_DURATION_SEC: 5,
+  MAX_DURATION_SEC: 3600,
+  DEFAULT_DURATION_SEC: 30,
+  MIN_LAYERS: 1,
+  MAX_LAYERS_BINARY: 65535,
+  MIN_TRACKS_PER_LAYER: 1,
+  MIN_TRACKS: 1,
+  MAX_TRACKS_BINARY: 65535,
+  MAX_CUES: 2000,
+  MAX_TITLE_LEN: 120,
+  MAX_LAYER_NAME_LEN: 40,
+  MAX_TRACK_NAME_LEN: 40,
+  MIN_ZOOM_PX_PER_SEC: 16,
+  MAX_ZOOM_PX_PER_SEC: 240,
+  DEFAULT_ZOOM_PX_PER_SEC: 64,
+  MIN_TIMELINE_HEIGHT_PX: 176,
+  MAX_TIMELINE_HEIGHT_PX: 900,
+  DEFAULT_TIMELINE_HEIGHT_PX: 256,
+  MIN_NORM_X: 0.04,
+  MAX_NORM_X: 0.96,
+  MIN_NORM_Y: 0.06,
+  MAX_NORM_Y: 0.82,
+  MIN_ASCENT_SEC: 0.25,
+  MAX_ASCENT_SEC: 29.65,
+  MIN_AFTERGLOW_SEC: 0.35,
+  MAX_AFTERGLOW_SEC: 30.0,
+  MIN_CUE_DURATION_SEC: 0.6,
+  MAX_CUE_DURATION_SEC: 30.0,
+  DEFAULT_CUE_DURATION_FALLBACK: 6.0,
+} as const;

@@ -22,6 +22,11 @@ export interface FireworkEngineOptions {
   forceCpu?: boolean;
 }
 
+export interface CueLaunchTiming {
+  ascentSec?: number;
+  particleTimeScale?: number;
+}
+
 export class FireworkEngine {
   private readonly renderer: SceneRenderer;
   private readonly audio?: FireworkAudioEvents;
@@ -72,8 +77,28 @@ export class FireworkEngine {
       gpuSparks: this.gpuSparks ?? undefined,
       ribbons: this.renderer.ribbons,
       stateless: {
-        spawn: (x, y, z, vx, vy, vz, ml, dk, gs, sz, br, st, cid, r, g, b) =>
-          this.renderer.spawnStateless(x, y, z, vx, vy, vz, ml, dk, gs, sz, br, st, cid, r, g, b),
+        spawn: (x, y, z, vx, vy, vz, ml, dk, gs, sz, br, st, cid, r, g, b) => {
+          const ts = this.sparks.spawnTimeScale;
+          const tsStreak = ts < 0.25 ? 0.25 : ts > 1.4 ? 1.4 : ts;
+          return this.renderer.spawnStateless(
+            x,
+            y,
+            z,
+            vx * ts,
+            vy * ts,
+            vz * ts,
+            ml / ts,
+            dk * ts,
+            gs * ts * ts,
+            sz,
+            br,
+            st * tsStreak,
+            cid,
+            r,
+            g,
+            b
+          );
+        },
       },
       audio: this.audio,
       tmpQuat,
@@ -143,6 +168,61 @@ export class FireworkEngine {
     );
   }
 
+  public launchAtNormalizedPoint(
+    nx: number,
+    ny: number,
+    type: FireworkTypeId,
+    colorPalette: ColorPaletteId,
+    timing?: CueLaunchTiming
+  ): void {
+    const clampedX = THREE.MathUtils.clamp(nx, 0.04, 0.96);
+    const clampedY = THREE.MathUtils.clamp(ny, 0.06, 0.82);
+    const targetZ = rand(-8, 5);
+    const target = this.renderer.normalizedToWorld(clampedX, clampedY, targetZ);
+    const bottomY = this.renderer.getBottomWorldY(targetZ);
+    const pan = THREE.MathUtils.clamp((clampedX * 2 - 1) * 0.8, -0.8, 0.8);
+
+    this.rockets.launch(
+      target.x,
+      target.y,
+      target.z,
+      bottomY,
+      pan,
+      type,
+      colorPalette,
+      this.handleDetonate,
+      this.audio,
+      this.renderer.isWaterEnabled(),
+      WATER_Y,
+      timing?.ascentSec,
+      timing?.particleTimeScale ?? 1.0
+    );
+  }
+
+  public isIdle(): boolean {
+    return (
+      this.rockets.rockets.length === 0 &&
+      this.sparks.count === 0 &&
+      this.smoke.count === 0 &&
+      this.flashes.count === 0 &&
+      this.renderer.ribbons.activeCount === 0 &&
+      this.renderer.getStatelessHighWater() === 0 &&
+      (!this.gpuSparks || this.gpuSparks.isIdle(this.elapsedTime))
+    );
+  }
+
+  public reset(): void {
+    this.rockets.clear();
+    this.sparks.clear();
+    this.smoke.clear();
+    this.flashes.clear();
+    this.lights.clear();
+    this.gpuSparks?.reset();
+    this.renderer.resetStateless();
+    this.renderer.resetAllDynamicLights();
+    this.renderer.commitBuffers(0, 0, 0, this.elapsedTime);
+  }
+
   private readonly handleDetonate = (
     cx: number,
     cy: number,
@@ -150,20 +230,26 @@ export class FireworkEngine {
     type: FireworkTypeId,
     palette: ColorPaletteId,
     pan: number,
-    boomWeight: number
+    boomWeight: number,
+    particleTimeScale = 1.0
   ): void => {
+    const ts = THREE.MathUtils.clamp(particleTimeScale, 0.05, 8.0);
+    const fxTimeScale = THREE.MathUtils.clamp(ts, 0.25, 2.0);
+    const invFxScale = 1.0 / fxTimeScale;
     const { primary, secondary } = resolveShellColors(type, palette);
     if (type !== 'mine') {
       const fc = mixRgb(primary, { r: 1, g: 0.96, b: 0.9 }, 0.35);
       this.flashes.spawn(
         cx, cy, cz, fc.r, fc.g, fc.b,
-        2.6 * boomWeight, 19.5 * boomWeight, 0.24, 1.35 * boomWeight
+        2.6 * boomWeight, 19.5 * boomWeight, 0.24 * invFxScale, 1.35 * boomWeight
       );
-      this.lights.add(cx, cy, cz, primary.r, primary.g, primary.b, 0.0085, 2.8 * boomWeight, 0.32);
+      this.lights.add(cx, cy, cz, primary.r, primary.g, primary.b, 0.0085, 2.8 * boomWeight, 0.32 * invFxScale);
       const sc = mixRgb(primary, secondary, 0.35);
+      const secondaryLightLife =
+        (type === 'kamuro' || type === 'willow' || type === 'brocade' ? 3.2 : 1.85) * invFxScale;
       this.lights.add(
         cx, cy - 1.5, cz, sc.r, sc.g, sc.b, 0.0042, 1.15 * boomWeight,
-        type === 'kamuro' || type === 'willow' || type === 'brocade' ? 3.2 : 1.85
+        secondaryLightLife
       );
     }
 
@@ -178,16 +264,21 @@ export class FireworkEngine {
       const dz = Math.sin(a2) * Math.sin(a1);
       this.smoke.spawn(
         cx + dx * rad, cy + Math.abs(dy) * rad * (type === 'mine' ? 1 : 0) + (type === 'mine' ? 0 : dy * rad), cz + dz * rad,
-        dx * rand(1.2, 3.2) + WIND_X * 0.4,
-        (type === 'mine' ? Math.abs(dy) : dy) * rand(1.0, 2.6) + 0.75,
-        dz * rand(1.0, 2.4),
-        rand(3.0, 4.8), rand(8.5, 14.2) * boomWeight, rand(4.2, 6.8), rand(0.08, 0.13)
+        dx * rand(1.2, 3.2) * fxTimeScale + WIND_X * 0.4,
+        ((type === 'mine' ? Math.abs(dy) : dy) * rand(1.0, 2.6) + 0.75) * fxTimeScale,
+        dz * rand(1.0, 2.4) * fxTimeScale,
+        rand(3.0, 4.8) * invFxScale, rand(8.5, 14.2) * boomWeight, rand(4.2, 6.8), rand(0.08, 0.13)
       );
     }
 
-    BURST_REGISTRY[type](this.burstCtx, {
-      cx, cy, cz, primary, secondary, palette, pan, boomWeight,
-    });
+    this.sparks.spawnTimeScale = ts;
+    try {
+      BURST_REGISTRY[type](this.burstCtx, {
+        cx, cy, cz, primary, secondary, palette, pan, boomWeight,
+      });
+    } finally {
+      this.sparks.spawnTimeScale = 1.0;
+    }
 
     if (type !== 'mine') {
       this.audio?.onBurst(pan, this.burstCtx.computeDist3D(cx, cy, cz), boomWeight, type);
@@ -215,7 +306,9 @@ export class FireworkEngine {
       const i3 = i * 3;
       const i2 = i * 2;
       const lifeRatio = sp.age[i] / sp.maxLife[i];
-      const shutter = sp.streakTime[i] * (1.0 - lifeRatio * 0.25);
+      const ts = sp.timeScale[i];
+      const tsVis = ts < 0.25 ? 0.25 : ts > 1.4 ? 1.4 : ts;
+      const shutter = sp.streakTime[i] * tsVis * (1.0 - lifeRatio * 0.25);
 
       sb.pos[i3] = sp.px[i];
       sb.pos[i3 + 1] = sp.py[i];
