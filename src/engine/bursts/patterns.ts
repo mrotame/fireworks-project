@@ -1,8 +1,48 @@
-import { getComplementary, jitterRgb, pickVivid, rand } from '../presets';
+import { jitterRgb, pickVivid, rand } from '../presets';
 import { BurstContext, BurstParams } from './index';
 
 const HEART_NORM = 17.0;
+const HEART_SAMPLES = 256;
 const TILT_MAX_RAD = 0.55;
+
+// Precomputed arc-length resampled Heart contour (B14 — zero per-frame allocation)
+const HEART_ARC_TABLE_X = new Float32Array(HEART_SAMPLES);
+const HEART_ARC_TABLE_Y = new Float32Array(HEART_SAMPLES);
+
+(function buildHeartArcTable() {
+  const rawX = new Float32Array(HEART_SAMPLES + 1);
+  const rawY = new Float32Array(HEART_SAMPLES + 1);
+  const cumLen = new Float32Array(HEART_SAMPLES + 1);
+
+  for (let i = 0; i <= HEART_SAMPLES; i++) {
+    const t = (i / HEART_SAMPLES) * Math.PI * 2;
+    const x = (16.0 * Math.pow(Math.sin(t), 3)) / HEART_NORM;
+    const y =
+      (13.0 * Math.cos(t) -
+        5.0 * Math.cos(2 * t) -
+        2.0 * Math.cos(3 * t) -
+        Math.cos(4 * t)) /
+      HEART_NORM;
+    rawX[i] = x;
+    rawY[i] = y;
+    if (i > 0) {
+      const dx = x - rawX[i - 1];
+      const dy = y - rawY[i - 1];
+      cumLen[i] = cumLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
+    }
+  }
+
+  const totalLen = cumLen[HEART_SAMPLES];
+  let seg = 0;
+  for (let i = 0; i < HEART_SAMPLES; i++) {
+    const target = (i / HEART_SAMPLES) * totalLen;
+    while (seg < HEART_SAMPLES - 1 && cumLen[seg + 1] < target) seg++;
+    const segLen = Math.max(cumLen[seg + 1] - cumLen[seg], 1e-6);
+    const alpha = (target - cumLen[seg]) / segLen;
+    HEART_ARC_TABLE_X[i] = rawX[seg] + (rawX[seg + 1] - rawX[seg]) * alpha;
+    HEART_ARC_TABLE_Y[i] = rawY[seg] + (rawY[seg + 1] - rawY[seg]) * alpha;
+  }
+})();
 
 export function frontBiasedOrientation(
   ctx: BurstContext,
@@ -66,16 +106,15 @@ export function burstHeart(ctx: BurstContext, p: BurstParams): void {
   const shed = ctx.scaleShedRate(8);
 
   for (let i = 0; i < count; i++) {
-    const t = (i / count) * Math.PI * 2;
-    const hx = 16.0 * Math.pow(Math.sin(t), 3);
-    const hy =
-      13.0 * Math.cos(t) -
-      5.0 * Math.cos(2 * t) -
-      2.0 * Math.cos(3 * t) -
-      Math.cos(4 * t);
+    const fIdx = (i / count) * HEART_SAMPLES;
+    const i0 = Math.floor(fIdx) % HEART_SAMPLES;
+    const i1 = (i0 + 1) % HEART_SAMPLES;
+    const frac = fIdx - Math.floor(fIdx);
+    const hx = HEART_ARC_TABLE_X[i0] + (HEART_ARC_TABLE_X[i1] - HEART_ARC_TABLE_X[i0]) * frac;
+    const hy = HEART_ARC_TABLE_Y[i0] + (HEART_ARC_TABLE_Y[i1] - HEART_ARC_TABLE_Y[i0]) * frac;
 
     ctx.tmpVec
-      .set(hx / HEART_NORM, hy / HEART_NORM, rand(-0.025, 0.025))
+      .set(hx, hy, rand(-0.025, 0.025))
       .applyQuaternion(quat);
     const speed = baseSpeed * rand(0.965, 1.035);
     const col =
@@ -109,9 +148,17 @@ export function burstHeart(ctx: BurstContext, p: BurstParams): void {
 }
 
 export function burstSaturn(ctx: BurstContext, p: BurstParams): void {
-  const ringQuat = frontBiasedOrientation(ctx, 0.48, 0.45);
+  // Guarantee readable ring tilt (>= 0.28 rad so ring never appears edge-on — B17)
+  const tiltSign = Math.random() < 0.5 ? -1 : 1;
+  ctx.tmpEuler.set(
+    tiltSign * rand(0.28, 0.54),
+    rand(-0.42, 0.42),
+    rand(-0.45, 0.45)
+  );
+  const ringQuat = ctx.tmpQuat.setFromEuler(ctx.tmpEuler);
   const ringCount = ctx.scaleCount(120);
   const ringSpeed = 28.0;
+  const ringShed = ctx.scaleShedRate(10);
 
   for (let i = 0; i < ringCount; i++) {
     const t = (i / ringCount) * Math.PI * 2;
@@ -120,53 +167,34 @@ export function burstSaturn(ctx: BurstContext, p: BurstParams): void {
       .applyQuaternion(ringQuat);
     const speed = ringSpeed * rand(0.96, 1.04);
     const col = jitterRgb(p.primary, 0.05);
-    const rvx = ctx.tmpVec.x * speed;
-    const rvy = ctx.tmpVec.y * speed;
-    const rvz = ctx.tmpVec.z * speed;
-    const rLife = rand(1.75, 2.15);
-    const rSize = rand(0.24, 0.31);
-    const rBright = rand(1.25, 1.5);
-    if (
-      !ctx.gpuSparks?.queueSpawn(
-        p.cx, p.cy, p.cz, rvx, rvy, rvz, rLife,
-        col.r, col.g, col.b, 0, rSize, rBright, 0.95, 0.048,
-        0.095, 0.48, 0.62, 0.25, 0, 0
-      )
-    ) {
-      ctx.sparks.spawn(
-        p.cx, p.cy, p.cz, rvx, rvy, rvz, rLife,
-        col.r, col.g, col.b, 0, rSize, rBright, 0.95, 0.048,
-        0.095, 0.48, 0.62, 0.25
-      );
-    }
+    const idx = ctx.sparks.spawn(
+      p.cx, p.cy, p.cz,
+      ctx.tmpVec.x * speed, ctx.tmpVec.y * speed, ctx.tmpVec.z * speed,
+      rand(1.75, 2.15),
+      col.r, col.g, col.b, 0,
+      rand(0.24, 0.31), rand(1.25, 1.5), 0.95, 0.048,
+      0.095, 0.48, 0.62, 0.25
+    );
+    ctx.sparks.setTrail(idx, ringShed, 0.26, 0.085, col.r, col.g, col.b, 0, 0);
   }
 
   const coreQuat = ctx.randomOrientation();
   const coreCount = ctx.scaleCount(110);
-  const coreBase =
-    p.palette === 'authentic' ? getComplementary(p.primary) : p.secondary;
+  const coreShed = ctx.scaleShedRate(8);
+  // Use p.secondary directly so authentic Saturn keeps its sapphire blue core (B3)
+  const coreBase = p.secondary;
   for (let i = 0; i < coreCount; i++) {
     const dir = ctx.fibonacciDirection(i, coreCount, coreQuat, 0.06);
     const speed = 15.0 * rand(0.92, 1.08);
     const col = jitterRgb(coreBase, 0.05);
-    const cvx = dir.x * speed;
-    const cvy = dir.y * speed;
-    const cvz = dir.z * speed;
-    const cLife = rand(1.55, 1.95);
-    const cSize = rand(0.23, 0.3);
-    const cBright = rand(1.3, 1.55);
-    if (
-      !ctx.gpuSparks?.queueSpawn(
-        p.cx, p.cy, p.cz, cvx, cvy, cvz, cLife,
-        col.r, col.g, col.b, 0, cSize, cBright, 1.0, 0.042,
-        0.11, 0.55, 0.65, 0.3, 0, 0
-      )
-    ) {
-      ctx.sparks.spawn(
-        p.cx, p.cy, p.cz, cvx, cvy, cvz, cLife,
-        col.r, col.g, col.b, 0, cSize, cBright, 1.0, 0.042,
-        0.11, 0.55, 0.65, 0.3
-      );
-    }
+    const idx = ctx.sparks.spawn(
+      p.cx, p.cy, p.cz,
+      dir.x * speed, dir.y * speed, dir.z * speed,
+      rand(1.55, 1.95),
+      col.r, col.g, col.b, 0,
+      rand(0.23, 0.3), rand(1.3, 1.55), 1.0, 0.042,
+      0.11, 0.55, 0.65, 0.3
+    );
+    ctx.sparks.setTrail(idx, coreShed, 0.22, 0.08, col.r, col.g, col.b, 0, 0);
   }
 }

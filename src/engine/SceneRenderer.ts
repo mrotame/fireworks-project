@@ -124,6 +124,7 @@ export class SceneRenderer {
   private statelessDirtyStart = -1;
   private statelessDirtyCount = 0;
   private statelessHighWater = 0;
+  private statelessMaxEndTime = 0;
   private lastElapsedTime = 0;
 
   private readonly smokeNoiseTex: THREE.DataTexture;
@@ -450,10 +451,15 @@ export class SceneRenderer {
     if (!sys) return null;
 
     this.gpuSparks = sys;
+    this.gpuSparks.setWaterEnabled(this.waterMesh.visible, WATER_Y, SOFT_PARTICLE_SCALE);
     this.gpuSparkPass = new GpuSparkRenderPass(sys, this.camera);
     // Insert between RenderPass (index 0) and EffectPass (index 1)
     this.composer.addPass(this.gpuSparkPass, 1);
     return sys;
+  }
+
+  public isWaterEnabled(): boolean {
+    return this.waterMesh.visible;
   }
 
   public setWaterEnabled(enabled: boolean): void {
@@ -462,6 +468,8 @@ export class SceneRenderer {
     this.smokeMat.uniforms.uWaterEnabled.value = v;
     this.sparkMat.uniforms.uWaterEnabled.value = v;
     this.statelessMat.uniforms.uWaterEnabled.value = v;
+    this.ribbons.setWaterEnabled(enabled, WATER_Y, SOFT_PARTICLE_SCALE);
+    this.gpuSparks?.setWaterEnabled(enabled, WATER_Y, SOFT_PARTICLE_SCALE);
   }
 
   public spawnStateless(
@@ -497,6 +505,10 @@ export class SceneRenderer {
     }
     if (this.statelessHighWater < MAX_STATELESS) {
       this.statelessHighWater = Math.max(this.statelessHighWater, idx + 1);
+    }
+    const endTime = this.lastElapsedTime + maxLife;
+    if (endTime > this.statelessMaxEndTime) {
+      this.statelessMaxEndTime = endTime;
     }
   }
 
@@ -729,7 +741,15 @@ export class SceneRenderer {
     }
 
     this.ribbons.writeGpuBuffers();
-    this.flushStatelessUploads();
+    if (this.statelessHighWater > 0 && elapsedTime > this.statelessMaxEndTime) {
+      this.statelessHighWater = 0;
+      this.statelessCursor = 0;
+      this.statelessDirtyCount = 0;
+      this.statelessDirtyStart = -1;
+      this.statelessGeo.instanceCount = 0;
+    } else {
+      this.flushStatelessUploads();
+    }
 
     this.sparkMat.uniforms.uTime.value = elapsedTime;
     this.statelessMat.uniforms.uTime.value = elapsedTime;

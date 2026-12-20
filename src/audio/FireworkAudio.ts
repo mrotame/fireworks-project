@@ -508,6 +508,54 @@ export class FireworkAudio implements FireworkAudioEvents {
     sub.stop(t0 + 0.30);
   }
 
+  public onMineLaunch(pan: number, dist3D: number, weight = 1.0): void {
+    if (this.muted) return;
+    this.unlock();
+    if (!this.ctx || !this.pinkNoise || !this.whiteNoise) return;
+
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime + computeDelay(dist3D);
+    const distAtten = Math.max(0.55, Math.min(1.15, 66 / Math.max(dist3D, 35)));
+    const scale = Math.max(0.75, Math.min(1.4, weight)) * distAtten;
+    const dur = 1.08;
+    const out = this.acquirePanSlot(pan, dist3D, 0.55, t0, dur + 0.12, 'long');
+    if (!out) return;
+
+    // 1. Ground mortar thump
+    const thump = ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(140, t0);
+    thump.frequency.exponentialRampToValueAtTime(32, t0 + 0.18);
+    const tg = ctx.createGain();
+    tg.gain.setValueAtTime(0.001, t0);
+    tg.gain.linearRampToValueAtTime(0.62 * scale, t0 + 0.006);
+    tg.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.22);
+    thump.connect(tg);
+    tg.connect(out);
+    thump.start(t0);
+    thump.stop(t0 + 0.24);
+
+    // 2. Continuous conical fountain/ejection roar
+    const jet = ctx.createBufferSource();
+    jet.buffer = this.pinkNoise;
+    jet.loop = true;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 0.75;
+    bp.frequency.setValueAtTime(680, t0);
+    bp.frequency.exponentialRampToValueAtTime(1950, t0 + 0.25);
+    bp.frequency.exponentialRampToValueAtTime(520, t0 + dur);
+    const jg = ctx.createGain();
+    jg.gain.setValueAtTime(0.001, t0);
+    jg.gain.linearRampToValueAtTime(0.42 * scale, t0 + 0.045);
+    jg.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+    jet.connect(bp);
+    bp.connect(jg);
+    jg.connect(out);
+    jet.start(t0, Math.random() * 0.8);
+    jet.stop(t0 + dur + 0.05);
+  }
+
   public onCrossetteSnap(pan: number, dist3D = 66): void {
     if (this.muted || !this.ctx || !this.whiteNoise) return;
     const now = this.ctx.currentTime;

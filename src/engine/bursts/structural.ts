@@ -44,7 +44,7 @@ export function burstPalm(ctx: BurstContext, p: BurstParams): void {
       const speedMul = isLeader ? 1.0 : rand(0.84, 0.97);
       const coneJitter = isLeader ? 0.01 : 0.048;
       const headCol = isLeader ? mixRgb(col, SILVER_BRIGHT, 0.25) : col;
-      const shedRate = ctx.scaleShedRate(isLeader ? 18 : 10); // M4: reduced from 58/30
+      const shedRate = ctx.scaleShedRate(isLeader ? 58 : 30); // Q1=A: dense granular frond trail (no ribbons)
 
       const sx = p.cx + nx * 0.5;
       const sy = p.cy + ny * 0.5;
@@ -70,43 +70,37 @@ export function burstPalm(ctx: BurstContext, p: BurstParams): void {
         isLeader ? 0.2 : 0.14,
         col.r, col.g, col.b, 1, 0.5
       );
-      if (idx >= 0 && ctx.ribbons) {
-        const rId = ctx.ribbons.allocate(
-          sx, sy, sz, headCol.r, headCol.g, headCol.b, isLeader ? 0.30 : 0.20, 1
-        );
-        ctx.sparks.setRibbon(idx, rId);
-      }
     }
   }
 
-  // Small glowing "coconut" crackling center cluster
+  // Small glowing "coconut" crackling center cluster (boosted for visibility past initial flash — B11)
   const coreColor =
     p.palette === 'authentic'
       ? { r: 0.22, g: 1.0, b: 0.5 }
       : getComplementary(p.primary);
-  const coreCount = ctx.scaleCount(36);
+  const coreCount = ctx.scaleCount(40);
   for (let c = 0; c < coreCount; c++) {
     const a1 = rand(0, Math.PI * 2);
     const a2 = Math.acos(rand(-1, 1));
-    const spd = rand(5, 11);
+    const spd = rand(7.5, 13.5);
     const col = jitterRgb(coreColor, 0.07);
     const mvx = Math.sin(a2) * Math.cos(a1) * spd;
     const mvy = Math.cos(a2) * spd;
     const mvz = Math.sin(a2) * Math.sin(a1) * spd;
-    const mLife = rand(0.75, 1.2);
-    const mSize = rand(0.16, 0.24);
+    const mLife = rand(1.4, 1.9);
+    const mSize = rand(0.22, 0.32);
     const fFreq = rand(30, 52);
     if (
       !ctx.gpuSparks?.queueSpawn(
         p.cx, p.cy, p.cz, mvx, mvy, mvz, mLife,
-        col.r, col.g, col.b, 5, mSize, 1.1, 0.85, 0.04,
-        0.14, 0.8, 0.7, 1.6, fFreq, 1.0
+        col.r, col.g, col.b, 0, mSize, 1.55, 0.95, 0.045,
+        0.14, 0.8, 0.62, 1.5, fFreq, 1.0
       )
     ) {
       const idx = ctx.sparks.spawn(
         p.cx, p.cy, p.cz, mvx, mvy, mvz, mLife,
-        col.r, col.g, col.b, 5, mSize, 1.1, 0.85, 0.04,
-        0.14, 0.8, 0.7, 1.6
+        col.r, col.g, col.b, 0, mSize, 1.55, 0.95, 0.045,
+        0.14, 0.8, 0.62, 1.5
       );
       ctx.sparks.setFlicker(idx, fFreq, 1.0);
     }

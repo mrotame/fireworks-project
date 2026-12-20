@@ -107,6 +107,9 @@ export class RibbonRenderer {
         uGradientLUT: { value: lutTex },
         uInvFocal: { value: invFocal },
         uViewportHeight: { value: viewportHeight },
+        uWaterEnabled: { value: 0 },
+        uWaterY: { value: -2.0 },
+        uSoftScale: { value: 0.35 },
       },
       transparent: true,
       depthWrite: false,
@@ -122,6 +125,12 @@ export class RibbonRenderer {
 
   public setViewportHeight(h: number): void {
     this.mat.uniforms.uViewportHeight.value = h;
+  }
+
+  public setWaterEnabled(enabled: boolean, waterY: number, softScale: number): void {
+    this.mat.uniforms.uWaterEnabled.value = enabled ? 1.0 : 0.0;
+    this.mat.uniforms.uWaterY.value = waterY;
+    this.mat.uniforms.uSoftScale.value = softScale;
   }
 
   public allocate(

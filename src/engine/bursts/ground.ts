@@ -29,9 +29,13 @@ export function burstMine(ctx: BurstContext, p: BurstParams): void {
     2.4,
     0.45
   );
-  ctx.audio?.onSalute(p.pan, dist3D, 0.95);
+  if (ctx.audio?.onMineLaunch) {
+    ctx.audio.onMineLaunch(p.pan, dist3D, 1.0);
+  } else {
+    ctx.audio?.onSalute(p.pan, dist3D, 0.95);
+  }
 
-  const shed = ctx.scaleShedRate(24);
+  const shed = ctx.scaleShedRate(26);
   for (let i = 0; i < count; i++) {
     const phi = rand(0, Math.PI * 2);
     const theta = Math.sqrt(Math.random()) * thetaMax;
@@ -39,7 +43,7 @@ export function burstMine(ctx: BurstContext, p: BurstParams): void {
     const dx = sinT * Math.cos(phi);
     const dy = Math.cos(theta);
     const dz = sinT * Math.sin(phi) * 0.6;
-    const speed = rand(28, 42);
+    const speed = rand(40, 58);
     const col =
       p.palette === 'multicolor'
         ? jitterRgb(pickVivid(), 0.05)
@@ -52,18 +56,18 @@ export function burstMine(ctx: BurstContext, p: BurstParams): void {
       dx * speed,
       dy * speed,
       dz * speed,
-      rand(1.6, 2.5),
+      rand(1.85, 2.75),
       col.r,
       col.g,
       col.b,
       5,
-      rand(0.22, 0.32),
-      rand(1.15, 1.55),
+      rand(0.24, 0.34),
+      rand(1.25, 1.65),
       0.95,
+      0.068,
       0.062,
-      0.075,
-      0.38,
-      0.95,
+      0.28,
+      0.78,
       0.8
     );
     ctx.sparks.setFlicker(idx, rand(24, 42), 0.5);

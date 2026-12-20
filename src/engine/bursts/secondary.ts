@@ -12,6 +12,7 @@ import {
   BEHAVIOR_CROSSETTE,
   BEHAVIOR_MULTIBREAK,
   BEHAVIOR_TIMERAIN,
+  decodePaletteId,
 } from '../pools/SparkPool';
 import { BurstContext, BurstParams } from './index';
 
@@ -195,7 +196,9 @@ export function burstMultiBreak(ctx: BurstContext, p: BurstParams): void {
   const count = ctx.scaleCount(remaining === 1 ? 190 : 145);
   const baseSpeed = remaining === 1 ? rand(28, 33) : rand(21, 26);
   const quat = ctx.randomOrientation();
-  const colBase = remaining === 1 ? p.secondary : p.primary;
+  const isFixedPalette = p.palette !== 'authentic' && p.palette !== 'multicolor';
+  // Q3=A: keep fixed palette color on all breaks including final salute break
+  const colBase = isFixedPalette ? p.primary : remaining === 1 ? p.secondary : p.primary;
   const shed = ctx.scaleShedRate(remaining === 1 ? 28 : 16);
 
   for (let i = 0; i < count; i++) {
@@ -214,31 +217,33 @@ export function burstMultiBreak(ctx: BurstContext, p: BurstParams): void {
       dir.z * speed,
       remaining === 1 ? rand(1.8, 2.2) : rand(1.25, 1.65),
       col.r, col.g, col.b,
-      remaining === 1 ? 2 : 5,
+      isFixedPalette ? 0 : remaining === 1 ? 2 : 5,
       rand(0.24, 0.33),
       remaining === 1 ? 1.55 : 1.3,
       0.95,
       0.052,
       0.088, 0.44, 0.78, 0.5
     );
-    ctx.sparks.setTrail(idx, shed, 0.45, 0.12, col.r, col.g, col.b, 1, 0);
+    ctx.sparks.setTrail(idx, shed, 0.45, 0.12, col.r, col.g, col.b, isFixedPalette ? 0 : 1, 0);
   }
 
   if (remaining > 1) {
+    // Higher upward velocity & delay for clear vertical separation (~14-16 units) — B6
     const carrier = ctx.sparks.spawn(
       p.cx, p.cy, p.cz,
-      rand(-1.8, 1.8), 10.5, rand(-1.0, 1.0),
-      0.60,
-      1.0, 0.85, 0.55, 2,
+      rand(-1.8, 1.8), 23.0, rand(-1.0, 1.0),
+      0.75,
+      p.primary.r, p.primary.g, p.primary.b, 2,
       0.34, 1.5, 1.0, 0.055,
-      0.02, 0.15, 0.35, 0.2
+      0.015, 0.08, 0.25, 0.2
     );
     ctx.sparks.setTrail(carrier, 60, 0.28, 0.14, 1.0, 0.8, 0.45, 1, 0.5);
-    ctx.sparks.setBehavior(carrier, BEHAVIOR_MULTIBREAK, 0.52, remaining - 1);
+    ctx.sparks.setBehavior(carrier, BEHAVIOR_MULTIBREAK, 0.68, remaining - 1);
     ctx.sparks.setPan(carrier, p.pan);
+    ctx.sparks.setPaletteId(carrier, p.palette);
   } else {
+    // Final salute audio only (flash already spawned ONCE by triggerNextMultiBreak)
     const dist3D = ctx.computeDist3D(p.cx, p.cy, p.cz);
-    ctx.flashes.spawn(p.cx, p.cy, p.cz, 1.0, 0.95, 0.88, 2.8, 22.0, 0.24, 1.5);
     ctx.audio?.onSalute(p.pan, dist3D, p.boomWeight);
   }
 }
@@ -250,18 +255,32 @@ export function triggerNextMultiBreak(ctx: BurstContext, i: number): void {
   const z = sp.pz[i];
   const nextRem = sp.popsRemaining[i];
   const pan = sp.panAttr[i];
+  const palette = decodePaletteId(sp.paletteId[i]);
+  const isFixedPalette = palette !== 'authentic' && palette !== 'multicolor';
   const dist3D = ctx.computeDist3D(x, y, z);
-  const prim = pickVivid();
-  const sec = nextRem === 1 ? { r: 0.96, g: 0.96, b: 1.0 } : getComplementary(prim);
 
-  ctx.flashes.spawn(x, y, z, prim.r, prim.g, prim.b, 2.0, 15.0, 0.2, 1.15);
+  const prim = isFixedPalette
+    ? { r: sp.cr[i], g: sp.cg[i], b: sp.cb[i] }
+    : pickVivid();
+  const sec = isFixedPalette
+    ? prim
+    : nextRem === 1
+      ? { r: 0.96, g: 0.96, b: 1.0 }
+      : getComplementary(prim);
+
+  // Single brief white-silver flash on final salute break (no double flash — B6, Q3=A)
+  if (nextRem === 1) {
+    ctx.flashes.spawn(x, y, z, 1.0, 0.96, 0.9, 2.4, 18.0, 0.22, 1.4);
+  } else {
+    ctx.flashes.spawn(x, y, z, prim.r, prim.g, prim.b, 2.0, 15.0, 0.2, 1.15);
+  }
   ctx.lights.add(x, y, z, prim.r, prim.g, prim.b, 0.007, 2.2, 0.35);
   if (nextRem > 1) ctx.audio?.onBurst(pan, dist3D, 0.95, 'multibreak');
 
   burstMultiBreak(ctx, {
     cx: x, cy: y, cz: z,
     primary: prim, secondary: sec,
-    palette: 'authentic', pan, boomWeight: 1.15,
+    palette, pan, boomWeight: 1.15,
     breaksRemaining: nextRem,
   });
 }
@@ -269,12 +288,15 @@ export function triggerNextMultiBreak(ctx: BurstContext, i: number): void {
 export function burstTimeRain(ctx: BurstContext, p: BurstParams): void {
   const quat = ctx.randomOrientation();
   const count = ctx.scaleCount(95);
-  const baseSpeed = rand(23, 29);
+  // Q2=A: Time Rain redesigned as delayed descending golden curtain (distinct from Crackling)
+  const baseSpeed = rand(20, 26);
   const shed = ctx.scaleShedRate(22);
 
   for (let i = 0; i < count; i++) {
-    const dir = ctx.fibonacciDirection(i, count, quat, 0.1);
-    const speed = baseSpeed * rand(0.85, 1.12);
+    const dir = ctx.fibonacciDirection(i, count, quat, 0.12);
+    dir.y = dir.y * 0.8 + 0.25;
+    dir.normalize();
+    const speed = baseSpeed * rand(0.84, 1.12);
     const col =
       p.palette === 'multicolor'
         ? jitterRgb(pickVivid(), 0.05)
@@ -284,16 +306,16 @@ export function burstTimeRain(ctx: BurstContext, p: BurstParams): void {
       p.cy + dir.y * 0.4,
       p.cz + dir.z * 0.4,
       dir.x * speed, dir.y * speed, dir.z * speed,
-      rand(2.6, 3.4),
+      rand(3.0, 3.85),
       col.r, col.g, col.b, 1,
-      rand(0.22, 0.30), 1.25, 0.9, 0.062,
-      0.08, 0.42, 0.88, 0.65
+      rand(0.22, 0.30), 1.25, 0.88, 0.068,
+      0.08, 0.4, 1.05, 0.65
     );
-    ctx.sparks.setTrail(idx, shed, 0.42, 0.12, col.r, col.g, col.b, 1, 0);
+    ctx.sparks.setTrail(idx, shed, 0.52, 0.12, col.r, col.g, col.b, 1, 0);
     ctx.sparks.setBehavior(
       idx,
       BEHAVIOR_TIMERAIN,
-      rand(0.65, 1.05),
+      rand(1.15, 1.55),
       Math.random() < 0.5 ? 3 : 4
     );
     ctx.sparks.setPan(idx, p.pan);

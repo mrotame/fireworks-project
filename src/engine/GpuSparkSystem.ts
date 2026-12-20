@@ -102,6 +102,10 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
 
   private readonly curlEncoded: number;
   private readonly curlMaxMag: number;
+  private readonly curlGridSize: number;
+  private waterEnabled = 0;
+  private waterY = -2.0;
+  private softScale = 0.35;
 
   private readonly staging = new Float32Array(SPAWN_STAGING_MAX * STRIDE_FLOATS);
   private pendingCount = 0;
@@ -118,6 +122,7 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
   private readonly uTfCurlFreq: WebGLUniformLocation | null;
   private readonly uTfCurlSpeed: WebGLUniformLocation | null;
   private readonly uTfCurlStrength: WebGLUniformLocation | null;
+  private readonly uTfCurlGridSize: WebGLUniformLocation | null;
   private readonly uTfCurlEncoded: WebGLUniformLocation | null;
   private readonly uTfCurlMaxMag: WebGLUniformLocation | null;
   private readonly uTfCurlTex: WebGLUniformLocation | null;
@@ -128,6 +133,9 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
   private readonly uRdViewportH: WebGLUniformLocation | null;
   private readonly uRdTime: WebGLUniformLocation | null;
   private readonly uRdLut: WebGLUniformLocation | null;
+  private readonly uRdWaterEnabled: WebGLUniformLocation | null;
+  private readonly uRdWaterY: WebGLUniformLocation | null;
+  private readonly uRdSoftScale: WebGLUniformLocation | null;
 
   public static isSupported(renderer: THREE.WebGLRenderer): boolean {
     const ctx = renderer.getContext();
@@ -211,6 +219,7 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     this.curlGlTex = curlRes.tex;
     this.curlEncoded = curlRes.encoded;
     this.curlMaxMag = curlRes.maxMag;
+    this.curlGridSize = curlField.gridSize;
 
     // Upload 256x8 thermal gradient LUT natively
     this.lutGlTex = this.createLutTexture(gl, lutTex);
@@ -225,6 +234,7 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     this.uTfCurlFreq = gl.getUniformLocation(tfProg, 'uCurlSpatialFreq');
     this.uTfCurlSpeed = gl.getUniformLocation(tfProg, 'uCurlTimeSpeed');
     this.uTfCurlStrength = gl.getUniformLocation(tfProg, 'uCurlStrength');
+    this.uTfCurlGridSize = gl.getUniformLocation(tfProg, 'uCurlGridSize');
     this.uTfCurlEncoded = gl.getUniformLocation(tfProg, 'uCurlEncoded');
     this.uTfCurlMaxMag = gl.getUniformLocation(tfProg, 'uCurlMaxMag');
     this.uTfCurlTex = gl.getUniformLocation(tfProg, 'uCurlTex');
@@ -235,6 +245,9 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     this.uRdViewportH = gl.getUniformLocation(rdProg, 'uViewportHeight');
     this.uRdTime = gl.getUniformLocation(rdProg, 'uTime');
     this.uRdLut = gl.getUniformLocation(rdProg, 'uGradientLUT');
+    this.uRdWaterEnabled = gl.getUniformLocation(rdProg, 'uWaterEnabled');
+    this.uRdWaterY = gl.getUniformLocation(rdProg, 'uWaterY');
+    this.uRdSoftScale = gl.getUniformLocation(rdProg, 'uSoftScale');
 
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -366,6 +379,12 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     return tex;
   }
 
+  public setWaterEnabled(enabled: boolean, waterY: number, softScale: number): void {
+    this.waterEnabled = enabled ? 1.0 : 0.0;
+    this.waterY = waterY;
+    this.softScale = softScale;
+  }
+
   public queueSpawn(
     x: number, y: number, z: number,
     vx: number, vy: number, vz: number,
@@ -439,6 +458,7 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     gl.uniform1f(this.uTfCurlFreq, CURL_SPATIAL_FREQ);
     gl.uniform1f(this.uTfCurlSpeed, CURL_TIME_SPEED);
     gl.uniform1f(this.uTfCurlStrength, 0.65);
+    gl.uniform1f(this.uTfCurlGridSize, this.curlGridSize);
     gl.uniform1f(this.uTfCurlEncoded, this.curlEncoded);
     gl.uniform1f(this.uTfCurlMaxMag, this.curlMaxMag);
 
@@ -489,6 +509,9 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     gl.uniform1f(this.uRdInvFocal, invFocal);
     gl.uniform1f(this.uRdViewportH, inputBuffer.height);
     gl.uniform1f(this.uRdTime, this.elapsedTime);
+    gl.uniform1f(this.uRdWaterEnabled, this.waterEnabled);
+    gl.uniform1f(this.uRdWaterY, this.waterY);
+    gl.uniform1f(this.uRdSoftScale, this.softScale);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lutGlTex);

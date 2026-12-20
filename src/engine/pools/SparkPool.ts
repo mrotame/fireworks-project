@@ -1,10 +1,31 @@
-import { ThermalCurveId } from '../../types';
+import { ColorPaletteId, ThermalCurveId } from '../../types';
 
 export const BEHAVIOR_NONE = 0;
 export const BEHAVIOR_CROSSETTE = 1;
 export const BEHAVIOR_CRACKLE = 2;
 export const BEHAVIOR_TIMERAIN = 3;
 export const BEHAVIOR_MULTIBREAK = 4;
+
+const PALETTE_ORDER: readonly ColorPaletteId[] = [
+  'authentic',
+  'gold',
+  'strontium',
+  'barium',
+  'copper',
+  'sodium',
+  'violet',
+  'silver',
+  'multicolor',
+];
+
+export function encodePaletteId(palette: ColorPaletteId): number {
+  const idx = PALETTE_ORDER.indexOf(palette);
+  return idx >= 0 ? idx : 0;
+}
+
+export function decodePaletteId(code: number): ColorPaletteId {
+  return PALETTE_ORDER[code] ?? 'authentic';
+}
 
 export class SparkPool {
   public count = 0;
@@ -62,6 +83,7 @@ export class SparkPool {
   public readonly popsRemaining: Uint8Array;
   public readonly ribbonId: Int16Array;
   public readonly panAttr: Float32Array;
+  public readonly paletteId: Uint8Array;
 
   public onReleaseRibbon?: (ribbonId: number) => void;
 
@@ -114,6 +136,7 @@ export class SparkPool {
     this.ribbonId = new Int16Array(capacity);
     this.ribbonId.fill(-1);
     this.panAttr = new Float32Array(capacity);
+    this.paletteId = new Uint8Array(capacity);
   }
 
   /** Core positional spawn — ZERO heap allocations; returns slot index or -1 if full */
@@ -186,6 +209,7 @@ export class SparkPool {
     this.popsRemaining[i] = 0;
     this.ribbonId[i] = -1;
     this.panAttr[i] = 0;
+    this.paletteId[i] = 0;
 
     return i;
   }
@@ -247,6 +271,11 @@ export class SparkPool {
     this.panAttr[idx] = pan;
   }
 
+  public setPaletteId(idx: number, palette: ColorPaletteId): void {
+    if (idx < 0) return;
+    this.paletteId[idx] = encodePaletteId(palette);
+  }
+
   /** Swap-remove O(1) — reads deadRibbon BEFORE copying [last] -> [i] */
   public remove(i: number): void {
     const deadRibbon = this.ribbonId[i];
@@ -299,6 +328,7 @@ export class SparkPool {
       this.popsRemaining[i] = this.popsRemaining[last];
       this.ribbonId[i] = this.ribbonId[last];
       this.panAttr[i] = this.panAttr[last];
+      this.paletteId[i] = this.paletteId[last];
     }
 
     if (deadRibbon >= 0) {

@@ -63,7 +63,7 @@ export class PhysicsSystem {
           const left = sp.popsRemaining[i];
           if (left > 1) {
             sp.popsRemaining[i] = left - 1;
-            sp.triggerTime[i] = nextAge + 0.22 * rand(0.85, 1.15);
+            sp.triggerTime[i] = nextAge + 0.28 * rand(0.85, 1.15);
           } else {
             sp.behavior[i] = BEHAVIOR_NONE;
           }

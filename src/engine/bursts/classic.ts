@@ -36,7 +36,7 @@ export function burstPeony(ctx: BurstContext, p: BurstParams): void {
       col.r,
       col.g,
       col.b,
-      shiftTips ? 4 : 5,
+      shiftTips ? 4 : 0,
       rand(0.24, 0.34),
       rand(1.1, 1.45),
       0.95,
@@ -94,7 +94,7 @@ export function burstWillow(ctx: BurstContext, p: BurstParams): void {
   const quat = ctx.randomOrientation();
   const count = ctx.scaleCount(155);
   const baseSpeed = rand(21, 26);
-  const shed = ctx.scaleShedRate(10); // M4: reduced from 30 with continuous ribbons
+  const shed = ctx.scaleShedRate(30); // Q1=A: dense granular charcoal trail (no ribbons)
 
   const willowBase =
     p.palette === 'authentic'
@@ -121,16 +121,13 @@ export function burstWillow(ctx: BurstContext, p: BurstParams): void {
     const idx = ctx.sparks.spawn(
       sx, sy, sz,
       dir.x * speed, dir.y * speed, dir.z * speed,
-      rand(3.3, 4.4),
+      rand(3.5, 4.6),
       headCol.r, headCol.g, headCol.b, 1,
-      rand(0.21, 0.29), rand(0.95, 1.25), 0.72, 0.085,
+      rand(0.21, 0.29), rand(0.95, 1.25), 0.65, 0.085,
       0.056, 0.34, 1.05, 1.1
     );
-    ctx.sparks.setTrail(idx, shed, 0.92, 0.13, emberCol.r, emberCol.g, emberCol.b, 1, 0.5);
-    if (idx >= 0 && ctx.ribbons) {
-      const rId = ctx.ribbons.allocate(sx, sy, sz, headCol.r, headCol.g, headCol.b, 0.22, 1);
-      ctx.sparks.setRibbon(idx, rId);
-    }
+    // Q2=A: Willow is dark amber charcoal without crystalline glitter (distinct from Kamuro)
+    ctx.sparks.setTrail(idx, shed, 0.92, 0.13, emberCol.r, emberCol.g, emberCol.b, 1, 0);
   }
 }
 
@@ -174,24 +171,24 @@ export function burstBrocade(ctx: BurstContext, p: BurstParams): void {
 
 export function burstKamuro(ctx: BurstContext, p: BurstParams): void {
   const quat = ctx.randomOrientation();
-  const count = ctx.scaleCount(265);
-  const baseSpeed = rand(32, 38);
-  const shed = ctx.scaleShedRate(14); // M4: reduced from 40 with continuous ribbons
+  const count = ctx.scaleCount(280);
+  const baseSpeed = rand(33, 40);
+  const shed = ctx.scaleShedRate(40); // Q1=A: dense molten champagne-silver trail (no ribbons)
 
   const kamuroGold =
     p.palette === 'authentic' || p.palette === 'multicolor'
-      ? GOLD_WARM
-      : mixRgb(GOLD_WARM, p.primary, 0.42);
+      ? GOLD_CHAMPAGNE
+      : mixRgb(GOLD_CHAMPAGNE, p.primary, 0.42);
 
   for (let i = 0; i < count; i++) {
     const dir = ctx.fibonacciDirection(i, count, quat, 0.08);
     const speed = baseSpeed * rand(0.84, 1.12);
     const starCol =
       p.palette === 'multicolor'
-        ? mixRgb(GOLD_WARM, pickVivid(), 0.32)
+        ? mixRgb(GOLD_CHAMPAGNE, pickVivid(), 0.32)
         : jitterRgb(kamuroGold, 0.05);
-    const hairCol = mixRgb(GOLD_CHAMPAGNE, starCol, 0.35);
-    const headCol = mixRgb(starCol, SILVER_BRIGHT, 0.2);
+    const hairCol = mixRgb(SILVER_BRIGHT, starCol, 0.55);
+    const headCol = mixRgb(starCol, SILVER_BRIGHT, 0.35);
 
     const sx = p.cx + dir.x * 0.4;
     const sy = p.cy + dir.y * 0.4;
@@ -200,15 +197,11 @@ export function burstKamuro(ctx: BurstContext, p: BurstParams): void {
       sx, sy, sz,
       dir.x * speed, dir.y * speed, dir.z * speed,
       rand(3.5, 4.7),
-      headCol.r, headCol.g, headCol.b, 1,
-      rand(0.24, 0.34), rand(1.2, 1.55), 0.95, 0.095,
-      0.118, 0.52, 0.72, 1.55
+      headCol.r, headCol.g, headCol.b, 3,
+      rand(0.24, 0.34), rand(1.25, 1.6), 0.98, 0.095,
+      0.125, 0.54, 0.72, 1.55
     );
     ctx.sparks.setFlicker(idx, rand(24, 46), 0.5);
     ctx.sparks.setTrail(idx, shed, 1.08, 0.145, hairCol.r, hairCol.g, hairCol.b, 3, 0.5);
-    if (idx >= 0 && ctx.ribbons) {
-      const rId = ctx.ribbons.allocate(sx, sy, sz, headCol.r, headCol.g, headCol.b, 0.22, 3);
-      ctx.sparks.setRibbon(idx, rId);
-    }
   }
 }

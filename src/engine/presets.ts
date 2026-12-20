@@ -291,8 +291,8 @@ export function getComplementary(rgb: RGB): RGB {
   if (rgb.b > 0.8 && rgb.r < 0.35) {
     return { r: 1.0, g: 0.76, b: 0.3 }; // Blue -> Gold
   }
-  if (rgb.r > 0.8 && rgb.g > 0.6 && rgb.b < 0.45) {
-    return { r: 0.2, g: 0.58, b: 1.0 }; // Gold/Amber -> Sapphire
+  if (rgb.r > 0.8 && rgb.g > 0.6 && rgb.b < 0.62) {
+    return { r: 0.2, g: 0.58, b: 1.0 }; // Gold/Amber/Champagne -> Sapphire
   }
   if (rgb.r > 0.6 && rgb.b > 0.8) {
     return { r: 0.22, g: 0.98, b: 0.85 }; // Violet -> Aqua

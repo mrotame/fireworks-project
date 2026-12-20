@@ -109,7 +109,7 @@ export const SPARK_FRAGMENT_SHADER = /* glsl */ `
     if (c.r > 0.8 && c.g < 0.35 && c.b < 0.4) return vec3(0.18, 1.0, 0.52);
     if (c.g > 0.8 && c.r < 0.35) return vec3(1.0, 0.22, 0.45);
     if (c.b > 0.8 && c.r < 0.35) return vec3(1.0, 0.76, 0.30);
-    if (c.r > 0.8 && c.g > 0.6 && c.b < 0.45) return vec3(0.20, 0.58, 1.0);
+    if (c.r > 0.8 && c.g > 0.6 && c.b < 0.62) return vec3(0.20, 0.58, 1.0);
     if (c.r > 0.6 && c.b > 0.8) return vec3(0.22, 0.98, 0.85);
     return vec3(1.0, 0.78, 0.36);
   }
@@ -327,6 +327,7 @@ export const FLASH_FRAGMENT_SHADER = /* glsl */ `
 
 export const SPARK_TF_VERTEX_SHADER = /* glsl */ `#version 300 es
 precision highp float;
+precision highp sampler3D;
 
 layout(location = 0) in vec4 aPosLife;
 layout(location = 1) in vec4 aVelMaxLife;
@@ -351,6 +352,7 @@ uniform float uAltShear;
 uniform float uCurlSpatialFreq;
 uniform float uCurlTimeSpeed;
 uniform float uCurlStrength;
+uniform float uCurlGridSize;
 uniform float uCurlEncoded; // 0.0 = raw float RGBA32F, 1.0 = signed RGBA8
 uniform float uCurlMaxMag;
 uniform sampler3D uCurlTex;
@@ -381,7 +383,7 @@ void main() {
   float windScale = clamp(0.4 + uAltShear * pos.y, 0.4, 2.2);
   float turb = aPhysParams.w;
   if (turb > 0.01) {
-    vec3 curlUv = pos * uCurlSpatialFreq + vec3(uTime * uCurlTimeSpeed, 0.0, -uTime * uCurlTimeSpeed * 0.6);
+    vec3 curlUv = (pos * uCurlSpatialFreq + vec3(uTime * uCurlTimeSpeed, 0.0, -uTime * uCurlTimeSpeed * 0.6)) / max(uCurlGridSize, 1.0);
     vec3 raw = texture(uCurlTex, curlUv).xyz;
     vec3 curl = mix(raw, (raw * 2.0 - 1.0) * uCurlMaxMag, uCurlEncoded);
     float turbScale = turb * uCurlStrength * (0.25 + 0.75 * lifeRatio) * uDt;
@@ -423,6 +425,7 @@ out float vAlpha;
 out float vHeat;
 out float vFlickerMod;
 out vec2 vLifeCurve;
+out float vWorldY;
 
 void main() {
   float age = aPosLife.w;
@@ -483,6 +486,7 @@ void main() {
   vHeat = aRenderParams.z * pow(1.0 - lifeRatio, 1.4);
   vFlickerMod = flick;
   vLifeCurve = vec2(lifeRatio, aColorCurve.w);
+  vWorldY = pos.y;
   gl_Position = uProjMatrix * vec4(viewPos, 1.0);
 }
 `;
@@ -491,6 +495,9 @@ export const GPU_SPARK_RENDER_FS = /* glsl */ `#version 300 es
 precision highp float;
 
 uniform sampler2D uGradientLUT;
+uniform float uWaterEnabled;
+uniform float uWaterY;
+uniform float uSoftScale;
 
 in vec2 vLocal;
 in float vSegLenRatio;
@@ -499,6 +506,7 @@ in float vAlpha;
 in float vHeat;
 in float vFlickerMod;
 in vec2 vLifeCurve;
+in float vWorldY;
 
 out vec4 fragColor;
 
@@ -506,7 +514,7 @@ vec3 pyrotechnicComplement(vec3 c) {
   if (c.r > 0.8 && c.g < 0.35 && c.b < 0.4) return vec3(0.18, 1.0, 0.52);
   if (c.g > 0.8 && c.r < 0.35) return vec3(1.0, 0.22, 0.45);
   if (c.b > 0.8 && c.r < 0.35) return vec3(1.0, 0.76, 0.30);
-  if (c.r > 0.8 && c.g > 0.6 && c.b < 0.45) return vec3(0.20, 0.58, 1.0);
+  if (c.r > 0.8 && c.g > 0.6 && c.b < 0.62) return vec3(0.20, 0.58, 1.0);
   if (c.r > 0.6 && c.b > 0.8) return vec3(0.22, 0.98, 0.85);
   return vec3(1.0, 0.78, 0.36);
 }
@@ -531,7 +539,8 @@ void main() {
   vec3 coreColor = mix(shadedColor, vec3(1.0, 0.97, 0.92), clamp((0.32 + 0.42 * vHeat) * (1.0 - along * 0.65), 0.0, 0.78));
   float hdrBoost = mix(1.05, 2.35, vHeat);
   vec3 emission = (coreColor * core * 1.45 + pureColor * (midGlow * 0.95 + softEdge)) * tailFalloff;
-  fragColor = vec4(emission * vAlpha * vFlickerMod * hdrBoost, 1.0);
+  float waterFade = (uWaterEnabled > 0.5) ? smoothstep(0.0, uSoftScale, vWorldY - uWaterY) : 1.0;
+  fragColor = vec4(emission * vAlpha * vFlickerMod * hdrBoost * waterFade, 1.0);
 }
 `;
 
@@ -554,6 +563,7 @@ export const RIBBON_VERTEX_SHADER = /* glsl */ `
   varying float vAgeT;
   varying vec3 vColor;
   varying float vCurveY;
+  varying float vWorldY;
 
   void main() {
     if (aWidthCurve.x <= 0.0001) {
@@ -584,6 +594,7 @@ export const RIBBON_VERTEX_SHADER = /* glsl */ `
     vAgeT = aSideAndAge.y;
     vColor = aColor;
     vCurveY = aWidthCurve.y;
+    vWorldY = worldPos.y;
 
     gl_Position = projectionMatrix * modelViewMatrix * vec4(worldPos, 1.0);
   }
@@ -591,11 +602,15 @@ export const RIBBON_VERTEX_SHADER = /* glsl */ `
 
 export const RIBBON_FRAGMENT_SHADER = /* glsl */ `
   uniform sampler2D uGradientLUT;
+  uniform float uWaterEnabled;
+  uniform float uWaterY;
+  uniform float uSoftScale;
 
   varying float vSide;
   varying float vAgeT;
   varying vec3 vColor;
   varying float vCurveY;
+  varying float vWorldY;
 
   void main() {
     float crossProfile = exp(-vSide * vSide * 6.0);
@@ -606,7 +621,8 @@ export const RIBBON_FRAGMENT_SHADER = /* glsl */ `
     vec3 pureColor = pow(max(shaded, vec3(0.001)), vec3(1.18));
     vec3 coreColor = mix(shaded, vec3(1.0, 0.96, 0.88), (1.0 - vAgeT) * 0.35 * exp(-vSide * vSide * 14.0));
 
-    float intensity = crossProfile * tailFalloff * 0.82;
+    float waterFade = (uWaterEnabled > 0.5) ? smoothstep(0.0, uSoftScale, vWorldY - uWaterY) : 1.0;
+    float intensity = crossProfile * tailFalloff * 0.82 * waterFade;
     if (intensity <= 0.002) discard;
     gl_FragColor = vec4(mix(pureColor, coreColor, 0.45) * intensity, 1.0);
   }
@@ -681,7 +697,9 @@ export const STATELESS_SPARK_VS = /* glsl */ `
 
     float fadeOut = pow(max(0.0, 1.0 - lifeRatio), 1.35);
     float fadeIn = min(1.0, t * 40.0);
-    float flick = 0.6 + 0.75 * abs(sin(uTime * 58.0 + aTiming.x * 13.7));
+    // Independent per-spark phase seed (zero extra buffer bytes — B7)
+    float sparkSeed = fract(sin(dot(aInitVel.xz + aSpawnPos.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    float flick = 0.55 + 0.85 * abs(sin(uTime * 58.0 + sparkSeed * 6.28318));
 
     vLocal = vec2(position.x, s / r);
     vSegLenRatio = L / r;

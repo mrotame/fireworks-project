@@ -92,14 +92,17 @@ export class RocketSystem {
     type: FireworkTypeId,
     colorPalette: ColorPaletteId,
     onDetonate: RocketDetonationCallback,
-    audio?: FireworkAudioEvents
+    audio?: FireworkAudioEvents,
+    waterEnabled = false,
+    waterY = -2.0
   ): void {
     const preset =
       FIREWORK_PRESETS.find((p) => p.id === type) ?? FIREWORK_PRESETS[0];
 
-    // M9 ground-effect bypass ('none' -> Mine fires directly from bottomY)
+    // M9 ground-effect bypass ('none' -> Mine fires directly from base, above waterline if enabled — B4)
     if ((preset.ascentStyle as string) === 'none') {
-      onDetonate(targetX, bottomY, targetZ, type, colorPalette, pan, preset.boomWeight);
+      const launchY = waterEnabled ? Math.max(bottomY, waterY + 0.55) : bottomY;
+      onDetonate(targetX, launchY, targetZ, type, colorPalette, pan, preset.boomWeight);
       return;
     }
 

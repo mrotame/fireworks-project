@@ -6,7 +6,7 @@ import {
   FireworkTypeId,
 } from '../types';
 import { mixRgb, rand, resolveShellColors } from './presets';
-import { MAX_SPARKS, SceneRenderer } from './SceneRenderer';
+import { MAX_SPARKS, SceneRenderer, WATER_Y } from './SceneRenderer';
 import { CurlField3D } from './CurlField3D';
 import { GpuSparkSystem, MAX_MOTHER_STARS } from './GpuSparkSystem';
 import { SparkPool } from './pools/SparkPool';
@@ -137,7 +137,9 @@ export class FireworkEngine {
       type,
       colorPalette,
       this.handleDetonate,
-      this.audio
+      this.audio,
+      this.renderer.isWaterEnabled(),
+      WATER_Y
     );
   }
 
@@ -165,7 +167,8 @@ export class FireworkEngine {
       );
     }
 
-    const smokePuffs = type === 'kamuro' || type === 'brocade' ? 16 : type === 'mine' ? 8 : 12;
+    // Toned-down central smoke puffs so Pistil/Heart/Ring/Brocade stay crisp (B10)
+    const smokePuffs = type === 'kamuro' || type === 'brocade' ? 10 : type === 'mine' ? 6 : 8;
     for (let i = 0; i < smokePuffs; i++) {
       const a1 = rand(0, Math.PI * 2);
       const a2 = Math.acos(rand(-1, 1));
@@ -178,7 +181,7 @@ export class FireworkEngine {
         dx * rand(1.2, 3.2) + WIND_X * 0.4,
         (type === 'mine' ? Math.abs(dy) : dy) * rand(1.0, 2.6) + 0.75,
         dz * rand(1.0, 2.4),
-        rand(3.0, 4.8), rand(8.5, 14.2) * boomWeight, rand(4.2, 6.8), rand(0.15, 0.25)
+        rand(3.0, 4.8), rand(8.5, 14.2) * boomWeight, rand(4.2, 6.8), rand(0.08, 0.13)
       );
     }
 

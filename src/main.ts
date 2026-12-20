@@ -42,7 +42,7 @@ if (showDebug) {
   debugEl = document.createElement('div');
   debugEl.id = 'debug-overlay';
   debugEl.style.cssText =
-    'position:fixed;top:12px;left:12px;z-index:20;pointer-events:none;' +
+    'position:fixed;bottom:12px;right:12px;z-index:20;pointer-events:none;' +
     'font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;' +
     'color:rgba(255,255,255,0.78);background:rgba(0,0,0,0.55);' +
     'border:1px solid rgba(255,255,255,0.12);border-radius:6px;padding:6px 8px;';

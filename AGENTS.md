@@ -94,22 +94,29 @@ Respeite estas decisões arquiteturais ao evoluir ou refatorar o código:
 
 ---
 
-## Os 10 Tipos de Fogos Implementados
+## Os 17 Tipos de Fogos Implementados
 
 | Atalho | ID (`FireworkTypeId`) | Nome | Assinatura Física / Visual |
 | :---: | :--- | :--- | :--- |
-| `1` | `peony` | Peony | Esfera limpa e vibrante, arrasto firme, quase sem rastro secundário |
+| `1` | `peony` | Peony | Esfera limpa e vibrante (`curveId = 0`, ou `4` com troca complementar), quase sem rastro |
 | `2` | `chrysanthemum` | Chrysanthemum | Esfera ampla com cada estrela soltando rastro luminoso contínuo |
-| `3` | `willow` | Willow | Estrelas pesadas de queima longa (`3.3–4.4s`) caindo em arcos dourados |
+| `3` | `willow` | Willow | Estrelas pesadas de carvão âmbar escuro (`3.5–4.6s`), sem cintilação, rastro granulado denso (`shedRate = 30`) |
 | `4` | `brocade` | Brocade Crown | Cúpula ultra-densa de ouro champanhe com *glitter* cintilante |
-| `5` | `palm` | Palm | Subida com tronco dourado espesso + 10 ramos grossos arqueados + núcleo |
+| `5` | `palm` | Palm | Subida com tronco dourado espesso + 10 ramos granulados densos (`shedRate = 58/30`) + núcleo verde ("coco") |
 | `6` | `crossette` | Crossette | 16 cometas que se partem simultaneamente em cruzes `+` de 4 pontas |
 | `7` | `pistil` | Pistil | Dupla esfera concêntrica (anel externo + núcleo interno complementar) |
 | `8` | `strobe` | Strobe | Nuvem flutuante de alto arrasto com piscar intenso de magnésio no shader |
-| `9` | `crackling` | Crackling | Estrelas que explodem assincronamente em 7–9 micro-faíscas estaladas |
-| `0` | `kamuro` | Kamuro | Cúpula japonesa massiva de ouro que freia no ar e cai em cortina densa |
+| `9` | `crackling` | Crackling | Esfera rápida cujas estrelas explodem assincronamente em 7–9 micro-faíscas com fase individual |
+| `0` | `kamuro` | Kamuro | Cúpula champanhe-prata ultra-densa (`280` estrelas) com frenagem brusca, glitter e rastro granulado (`shedRate = 40`) |
+| `Q` | `falling-leaves` | Falling Leaves | Folhas multicoloridas quentes com *flutter* lateral oscilatório em queda lenta |
+| `W` | `ring` | Ring | Aro luminoso orientado para o público |
+| `E` | `heart` | Heart | Silhueta paramétrica frontal reamostrada por comprimento de arco (`256` amostras) |
+| `R` | `saturn` | Saturn | Anel dourado champanhe inclinado (`tiltX >= 0.28 rad`) com núcleo azul complementar e trilha leve |
+| `T` | `multibreak` | Multi-Break | 2–3 estágios verticais bem separados preservando a paleta escolhida + clarão único final |
+| `Y` | `timerain` | Time Rain | Subida apitada + cortina dourada descendente com estalos retardados |
+| `U` | `mine` | Mine | Jato cônico instantâneo a partir da base (elevado acima de `WATER_Y` quando água ligada) + áudio contínuo `onMineLaunch` |
 
-**Outros atalhos e flags:** `Q–U` selecionam os 7 novos efeitos (`falling-leaves`, `ring`, `heart`, `saturn`, `multibreak`, `timerain`, `mine`); `M` alterna mudo; `Tab` recolhe/expande a sidebar. Flags de URL: `?debug=1` exibe telemetria discreta (`EngineStats`) e `?cpu=1` força o fallback CPU + `M14` (sem alocar Transform Feedback). O botão "Reflexo / Horizonte" ativa a camada opcional de água (`M10`), sempre desligada por padrão.
+**Outros atalhos e flags:** `M` alterna mudo; `Tab` recolhe/expande a sidebar. Flags de URL: `?debug=1` exibe telemetria discreta no canto inferior direito (`EngineStats`, incluindo reset de `stl` ao expirar) e `?cpu=1` força o fallback CPU + `M14` (sem alocar Transform Feedback). O botão "Reflexo / Horizonte" ativa a camada opcional de água (`M10`, sempre desligada por padrão, com recorte uniforme em CPU, GPU-TF, fumaça, stateless e ribbons). `RibbonRenderer.ts` permanece disponível/compatível com água, porém dormente (`rib:0`) para *Willow*, *Palm* e *Kamuro* (decisão Q1=A da spec `002-fix-fireworks-realism`).
 
 ---
 

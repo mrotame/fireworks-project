@@ -82,6 +82,7 @@ export interface FireworkAudioEvents {
   onCrossetteSnap(pan: number, dist3D?: number): void;
   onCracklePop(pan: number, dist3D?: number): void;
   onSalute(pan: number, dist3D: number, weight: number): void;
+  onMineLaunch?(pan: number, dist3D: number, weight?: number): void;
 }
 
 export interface EngineStats {
