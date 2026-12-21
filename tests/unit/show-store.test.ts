@@ -26,6 +26,7 @@ describe('ShowStore', () => {
       waterEnabled: false,
       loopShow: false,
       muted: false,
+      scenario: 'black',
     });
     expect(p.view).toEqual({
       playheadSec: 0,

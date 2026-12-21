@@ -1,5 +1,10 @@
 import { ColorPaletteId, FireworkTypeId } from '../types';
+import { CameraPose } from './CameraState';
+import { ScenarioId } from './ScenarioCatalog';
 import { DEFAULT_CUSTOM_COLOR_HEX, SEED_MAX, SEED_MIN } from './SeededRandom';
+
+export type { CameraPose, CameraViewMode, ResolvedCameraView } from './CameraState';
+export type { ScenarioDefinition, ScenarioId } from './ScenarioCatalog';
 
 export type AppMode = 'builder' | 'sandbox' | 'play-show';
 
@@ -15,6 +20,9 @@ export interface ShowSettings {
   waterEnabled: boolean;
   loopShow: boolean;
   muted: boolean;
+  scenario: ScenarioId;
+  /** Optional custom 3D camera pose; undefined = default frontal framing */
+  camera?: CameraPose;
 }
 
 export interface ShowLayer {

@@ -1,4 +1,5 @@
 import { FireworkTypeId } from '../types';
+import { ResolvedCameraView, resolveCameraView } from './CameraState';
 import { resolveCueTiming } from './FireworkTiming';
 import { TrajectoryParamMode, resolveCueTrajectory } from './RocketTrajectory';
 import { ShowCue, ShowProject, ShowSettings } from './ShowTypes';
@@ -127,6 +128,7 @@ export interface ShowInspectionSummary {
   durationSec: number;
   effectiveEndSec: number;
   settings: ShowSettings;
+  cameraView: ResolvedCameraView;
   sourceFilePath?: string | null;
   isDirty: boolean;
   totalCues: number;
@@ -271,7 +273,16 @@ export function inspectShow(
     title: project.title,
     durationSec: project.durationSec,
     effectiveEndSec,
-    settings: { ...project.settings },
+    settings: {
+      ...project.settings,
+      ...(project.settings.camera
+        ? { camera: { ...project.settings.camera } }
+        : {}),
+    },
+    cameraView: resolveCameraView(
+      project.settings.camera,
+      project.settings.scenario
+    ),
     ...(options.sourceFilePath !== undefined
       ? { sourceFilePath: options.sourceFilePath }
       : {}),

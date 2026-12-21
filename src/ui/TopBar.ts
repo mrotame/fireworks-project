@@ -1,4 +1,9 @@
-import { PlaybackState, ShowProject } from '../show/ShowTypes';
+import { PlaybackState, ScenarioId, ShowProject } from '../show/ShowTypes';
+import {
+  DEFAULT_SCENARIO_ID,
+  SCENARIO_CATALOG,
+  getScenarioDefinition,
+} from '../show/ScenarioCatalog';
 import { McpBridgeConnectionState } from './McpBridgeClient';
 
 export interface TopBarCallbacks {
@@ -8,6 +13,9 @@ export interface TopBarCallbacks {
   onPlayShow(): void;
   onToggleLoop(enabled: boolean): void;
   onToggleMute(): boolean;
+  onSelectScenario(scenario: ScenarioId): void;
+  onToggleCameraMode(active: boolean): void;
+  onResetCamera(): void;
   onEnterSandbox(): void;
   onReturnToBuilder(): void;
   onNewShow(): void;
@@ -44,6 +52,18 @@ export class TopBar {
   private loopBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
   private fileInput!: HTMLInputElement;
+
+  private scenarioBtn!: HTMLButtonElement;
+  private scenarioLabelEl!: HTMLSpanElement;
+  private scenarioMenu!: HTMLDivElement;
+  private scenarioOptionButtons = new Map<ScenarioId, HTMLButtonElement>();
+  private currentScenario: ScenarioId = DEFAULT_SCENARIO_ID;
+  private scenarioMenuOpen = false;
+  private scenarioHighlightIdx = 0;
+
+  private cameraBtn!: HTMLButtonElement;
+  private cameraResetBtn!: HTMLButtonElement;
+  private cameraModeActive = false;
 
   private mcpBtn!: HTMLButtonElement;
   private mcpDot!: HTMLSpanElement;
@@ -180,6 +200,88 @@ export class TopBar {
             </svg>
           </button>
         </div>
+
+        <span class="tb-sep" aria-hidden="true"></span>
+
+        <div class="scenario-control-wrap">
+          <button
+            id="tb-scenario-btn"
+            class="tb-btn tb-btn-secondary tb-btn-scenario"
+            type="button"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="scenario-menu"
+            title="Escolher cenário do palco 3D"
+          >
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 17l5-5 4 4 4-6 5 7"/>
+              <circle cx="8" cy="7.5" r="1.5"/>
+              <path d="M2 20h20"/>
+            </svg>
+            <span id="tb-scenario-label" class="scenario-btn-label">Fundo Preto</span>
+            <svg class="tb-ico scenario-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+
+          <div
+            id="scenario-menu"
+            class="scenario-menu"
+            role="listbox"
+            aria-label="Selecionar cenário"
+            hidden
+          >
+            <div class="scenario-menu-header">Cenários do Palco</div>
+            ${SCENARIO_CATALOG.map(
+              (sc, idx) => `
+              <button
+                type="button"
+                class="scenario-option${idx === 0 ? ' active' : ''}"
+                role="option"
+                aria-selected="${idx === 0 ? 'true' : 'false'}"
+                data-scenario-id="${sc.id}"
+              >
+                <span class="scenario-option-main">
+                  <span class="scenario-option-title">${sc.name}</span>
+                  <span class="scenario-option-desc">${sc.shortDescription}</span>
+                </span>
+                <svg class="scenario-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+              </button>
+            `
+            ).join('')}
+          </div>
+        </div>
+
+        <div class="camera-control-wrap">
+          <button
+            id="tb-camera-btn"
+            class="tb-btn tb-btn-secondary tb-btn-camera"
+            type="button"
+            aria-pressed="false"
+            title="Ativar ferramenta de câmera 3D (girar e mover em todas as dimensões)"
+          >
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+            <span>Câmera 3D</span>
+          </button>
+          <button
+            id="tb-camera-reset-btn"
+            class="tb-icon-flat tb-btn-camera-reset"
+            type="button"
+            title="Redefinir câmera para o enquadramento padrão"
+            aria-label="Redefinir câmera"
+            hidden
+          >
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+              <path d="M3 3v5h5"/>
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="tb-group tb-right">
@@ -305,6 +407,20 @@ export class TopBar {
     this.muteBtn = document.getElementById('tb-mute-btn') as HTMLButtonElement;
     this.fileInput = document.getElementById('tb-file-input') as HTMLInputElement;
 
+    this.scenarioBtn = document.getElementById('tb-scenario-btn') as HTMLButtonElement;
+    this.scenarioLabelEl = document.getElementById('tb-scenario-label') as HTMLSpanElement;
+    this.scenarioMenu = document.getElementById('scenario-menu') as HTMLDivElement;
+    this.scenarioOptionButtons.clear();
+    this.scenarioMenu
+      .querySelectorAll<HTMLButtonElement>('[data-scenario-id]')
+      .forEach((btn) => {
+        const id = btn.dataset.scenarioId as ScenarioId | undefined;
+        if (id) this.scenarioOptionButtons.set(id, btn);
+      });
+
+    this.cameraBtn = document.getElementById('tb-camera-btn') as HTMLButtonElement;
+    this.cameraResetBtn = document.getElementById('tb-camera-reset-btn') as HTMLButtonElement;
+
     this.mcpBtn = document.getElementById('tb-mcp-btn') as HTMLButtonElement;
     this.mcpDot = document.getElementById('tb-mcp-dot') as HTMLSpanElement;
     this.mcpPopover = document.getElementById('mcp-popover') as HTMLDivElement;
@@ -355,6 +471,65 @@ export class TopBar {
       this.setMuted(muted);
     });
 
+    this.scenarioBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setScenarioMenuOpen(!this.scenarioMenuOpen);
+    });
+
+    this.scenarioBtn.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!this.scenarioMenuOpen) {
+          this.setScenarioMenuOpen(true);
+        } else {
+          this.moveScenarioHighlight(e.key === 'ArrowDown' ? 1 : -1);
+        }
+      }
+    });
+
+    this.scenarioMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+
+    this.scenarioMenu.addEventListener('keydown', (e) => {
+      if (!this.scenarioMenuOpen) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        this.moveScenarioHighlight(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.moveScenarioHighlight(-1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        this.focusScenarioOptionByIndex(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        this.focusScenarioOptionByIndex(SCENARIO_CATALOG.length - 1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setScenarioMenuOpen(false);
+        this.scenarioBtn.focus();
+      }
+    });
+
+    this.scenarioOptionButtons.forEach((btn, id) => {
+      btn.addEventListener('click', () => {
+        this.setScenarioMenuOpen(false);
+        this.callbacks.onSelectScenario(id);
+      });
+    });
+
+    this.cameraBtn.addEventListener('click', () => {
+      this.setScenarioMenuOpen(false);
+      this.setMcpPopoverOpen(false);
+      this.callbacks.onToggleCameraMode(!this.cameraModeActive);
+    });
+
+    this.cameraResetBtn.addEventListener('click', () => {
+      this.callbacks.onResetCamera();
+    });
+
     this.mcpBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.setMcpPopoverOpen(!this.popoverOpen);
@@ -368,11 +543,19 @@ export class TopBar {
       if (this.popoverOpen) {
         this.setMcpPopoverOpen(false);
       }
+      if (this.scenarioMenuOpen) {
+        this.setScenarioMenuOpen(false);
+      }
     });
 
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.popoverOpen) {
         this.setMcpPopoverOpen(false);
+      }
+      if (e.key === 'Escape' && this.scenarioMenuOpen) {
+        e.stopPropagation();
+        this.setScenarioMenuOpen(false);
+        this.scenarioBtn.focus();
       }
     });
 
@@ -434,7 +617,58 @@ export class TopBar {
       .addEventListener('click', () => this.callbacks.onSaveFile());
   }
 
+  private focusScenarioOptionByIndex(idx: number): void {
+    const count = SCENARIO_CATALOG.length;
+    if (count === 0) return;
+    this.scenarioHighlightIdx = ((idx % count) + count) % count;
+    const sc = SCENARIO_CATALOG[this.scenarioHighlightIdx];
+    this.scenarioOptionButtons.get(sc.id)?.focus();
+  }
+
+  private moveScenarioHighlight(delta: number): void {
+    this.focusScenarioOptionByIndex(this.scenarioHighlightIdx + delta);
+  }
+
+  public setScenarioMenuOpen(open: boolean): void {
+    if (open && this.popoverOpen) {
+      this.setMcpPopoverOpen(false);
+    }
+    this.scenarioMenuOpen = open;
+    this.scenarioMenu.hidden = !open;
+    this.scenarioBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    this.scenarioBtn.classList.toggle('open', open);
+    if (open) {
+      const activeIdx = Math.max(
+        0,
+        SCENARIO_CATALOG.findIndex((s) => s.id === this.currentScenario)
+      );
+      requestAnimationFrame(() => this.focusScenarioOptionByIndex(activeIdx));
+    }
+  }
+
+  public syncScenario(scenario: ScenarioId): void {
+    this.currentScenario = scenario;
+    const def = getScenarioDefinition(scenario);
+    this.scenarioLabelEl.textContent = def.name;
+    this.scenarioBtn.classList.toggle('scenario-rich', scenario !== 'black');
+    this.scenarioOptionButtons.forEach((btn, id) => {
+      const isSelected = id === scenario;
+      btn.classList.toggle('active', isSelected);
+      btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+    });
+  }
+
+  public syncCameraControls(isCameraActive: boolean, isCustomCamera: boolean): void {
+    this.cameraModeActive = isCameraActive;
+    this.cameraBtn.classList.toggle('active', isCameraActive);
+    this.cameraBtn.setAttribute('aria-pressed', isCameraActive ? 'true' : 'false');
+    this.cameraResetBtn.hidden = !isCustomCamera;
+  }
+
   public setMcpPopoverOpen(open: boolean): void {
+    if (open && this.scenarioMenuOpen) {
+      this.setScenarioMenuOpen(false);
+    }
     this.popoverOpen = open;
     this.mcpPopover.hidden = !open;
     this.mcpBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -507,6 +741,8 @@ export class TopBar {
 
     this.loopBtn.classList.toggle('active', project.settings.loopShow);
     this.loopBtn.setAttribute('aria-pressed', project.settings.loopShow ? 'true' : 'false');
+
+    this.syncScenario(project.settings.scenario);
 
     this.updateTimeReadout(project.view.playheadSec);
   }

@@ -231,9 +231,13 @@ describe('LiveBridgeServer (127.0.0.1 loopback HTTP+SSE)', () => {
       expect(synced.synced).toBe(true);
       expect(synced.undoSnapshotSaved).toBe(true);
 
-      // Browser manual edit with fixed trajectory & sway=0 MUST immediately update MCP session (FR-023)
+      // Browser manual edit with fixed trajectory, night-beach scenario & custom 3D camera MUST immediately update MCP session
       const editedStore = new ShowStore();
       editedStore.setTitle('Editado Manualmente');
+      editedStore.updateSettings({
+        scenario: 'night-beach',
+        camera: { x: -16, y: 20, z: 54, yawDeg: 25, pitchDeg: -3 },
+      });
       const trackId = editedStore.getProject().tracks[0].id;
       editedStore.addCue({
         trackId,
@@ -261,6 +265,14 @@ describe('LiveBridgeServer (127.0.0.1 loopback HTTP+SSE)', () => {
       });
       expect(session.getProject().title).toBe('Editado Manualmente');
       expect(session.lastMutationSource).toBe('browser');
+      expect(session.getProject().settings.scenario).toBe('night-beach');
+      expect(session.getProject().settings.camera).toEqual({
+        x: -16,
+        y: 20,
+        z: 54,
+        yawDeg: 25,
+        pitchDeg: -3,
+      });
       expect(session.getProject().cues[0]).toMatchObject({
         launchX: 0.2,
         launchAngleDeg: 38,

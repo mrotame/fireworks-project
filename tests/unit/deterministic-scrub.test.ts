@@ -66,6 +66,7 @@ function createHeadlessMockRenderer(): {
     },
     initGpuSparks: () => null,
     isWaterEnabled: () => false,
+    isSurfaceWaterActive: () => false,
     setElapsedTime: () => {},
     spawnStateless: () => {
       statelessHighWater++;
@@ -79,9 +80,20 @@ function createHeadlessMockRenderer(): {
     resetAllDynamicLights: () => {},
     normalizedToWorld: (nx: number, ny: number, planeZ = 0) =>
       new THREE.Vector3((nx - 0.5) * 70, 5 + (1 - ny) * 42, planeZ),
+    normalizedStageToWorld: (nx: number, ny: number, planeZ = 0) =>
+      new THREE.Vector3((nx - 0.5) * 70, 5 + (1 - ny) * 42, planeZ),
     screenToWorld: (cx: number, cy: number, planeZ = 0) =>
       new THREE.Vector3((cx / 1280 - 0.5) * 70, 5 + (1 - cy / 720) * 42, planeZ),
+    screenToSandboxTarget: (cx: number, cy: number, planeZ = 0) => ({
+      target: new THREE.Vector3(
+        (cx / 1280 - 0.5) * 70,
+        5 + (1 - cy / 720) * 42,
+        planeZ
+      ),
+      bottomY: -6,
+    }),
     getBottomWorldY: () => -6,
+    getStageBottomWorldY: () => -6,
     commitBuffers: (
       sparks: number,
       smoke: number,

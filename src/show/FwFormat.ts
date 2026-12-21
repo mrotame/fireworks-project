@@ -1,4 +1,13 @@
 import {
+  CameraPose,
+  validateCameraPoseValues,
+} from './CameraState';
+import {
+  DEFAULT_SCENARIO_ID,
+  SCENARIO_ORDER,
+  ScenarioId,
+} from './ScenarioCatalog';
+import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
   SHOW_LIMITS,
@@ -20,6 +29,7 @@ const FORMAT_VERSION_V1 = 1;
 const FORMAT_VERSION_V2 = 2;
 const FORMAT_VERSION_V3 = 3;
 const FORMAT_VERSION_V4 = 4;
+const FORMAT_VERSION_V5 = 5;
 const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
 const SENTINEL_SIZE = 4;
@@ -29,6 +39,9 @@ const FLAG_WATER = 0x01;
 const FLAG_LOOP = 0x02;
 const FLAG_MUTED = 0x04;
 const FLAG_SNAP = 0x08;
+const FLAG_CUSTOM_CAMERA = 0x10;
+const FLAGS_V5_MASK =
+  FLAG_WATER | FLAG_LOOP | FLAG_MUTED | FLAG_SNAP | FLAG_CUSTOM_CAMERA;
 
 const LAYER_FLAG_COLLAPSED = 0x01;
 const LAYER_FLAG_VISIBLE = 0x02;
@@ -352,17 +365,35 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   payload.writeString(project.updatedAt);
   payload.writeFloat64(project.durationSec);
 
-  // 2. Settings & Editor View State
+  // 2. Settings & Editor View State (v5)
+  const scenario: ScenarioId = project.settings.scenario ?? DEFAULT_SCENARIO_ID;
+  const scenarioCode = SCENARIO_ORDER.indexOf(scenario);
+  assertData(scenarioCode >= 0);
+
+  const customCamera = project.settings.camera;
+  if (customCamera !== undefined) {
+    assertData(validateCameraPoseValues(customCamera));
+  }
+
   let flags = 0;
   if (project.settings.waterEnabled) flags |= FLAG_WATER;
   if (project.settings.loopShow) flags |= FLAG_LOOP;
   if (project.settings.muted) flags |= FLAG_MUTED;
   if (project.view.snapEnabled) flags |= FLAG_SNAP;
+  if (customCamera !== undefined) flags |= FLAG_CUSTOM_CAMERA;
   payload.writeUint8(flags);
   payload.writeFloat64(project.view.playheadSec);
   payload.writeFloat64(project.view.zoomPxPerSec);
   payload.writeUint16(timelineHeightPx);
   payload.writeString(project.view.selectedCueId ?? '');
+  payload.writeUint8(scenarioCode);
+  if (customCamera !== undefined) {
+    payload.writeFloat64(customCamera.x);
+    payload.writeFloat64(customCamera.y);
+    payload.writeFloat64(customCamera.z);
+    payload.writeFloat64(customCamera.yawDeg);
+    payload.writeFloat64(customCamera.pitchDeg);
+  }
 
   // 3. Layers
   payload.writeUint16(project.layers.length);
@@ -470,7 +501,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   out[3] = MAGIC[3];
 
   // Header metadata bytes 4..11
-  headerView.setUint16(4, FORMAT_VERSION_V4, true);
+  headerView.setUint16(4, FORMAT_VERSION_V5, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -602,6 +633,7 @@ function decodePayloadV1(reader: BinaryReader): ShowProject {
       waterEnabled: (boolFlags & FLAG_WATER) !== 0,
       loopShow: (boolFlags & FLAG_LOOP) !== 0,
       muted: (boolFlags & FLAG_MUTED) !== 0,
+      scenario: DEFAULT_SCENARIO_ID,
     },
     layers: [defaultLayer],
     tracks,
@@ -622,9 +654,11 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V2
     | typeof FORMAT_VERSION_V3
     | typeof FORMAT_VERSION_V4
+    | typeof FORMAT_VERSION_V5
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
   const hasV4Fields = version >= FORMAT_VERSION_V4;
+  const hasV5Fields = version >= FORMAT_VERSION_V5;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -643,6 +677,26 @@ function decodePayloadV2OrHigher(
   const zoomPxPerSec = reader.readFloat64();
   const timelineHeightPx = reader.readUint16();
   const selectedCueRaw = reader.readString();
+
+  let scenario: ScenarioId = DEFAULT_SCENARIO_ID;
+  let camera: CameraPose | undefined;
+  if (hasV5Fields) {
+    assertData((boolFlags & ~FLAGS_V5_MASK) === 0);
+    const scenarioCode = reader.readUint8();
+    assertData(scenarioCode < SCENARIO_ORDER.length);
+    scenario = SCENARIO_ORDER[scenarioCode];
+
+    if ((boolFlags & FLAG_CUSTOM_CAMERA) !== 0) {
+      camera = {
+        x: reader.readFloat64(),
+        y: reader.readFloat64(),
+        z: reader.readFloat64(),
+        yawDeg: reader.readFloat64(),
+        pitchDeg: reader.readFloat64(),
+      };
+      assertData(validateCameraPoseValues(camera));
+    }
+  }
 
   assertData(Number.isFinite(playheadSec) && playheadSec >= 0 && playheadSec <= durationSec);
   assertData(
@@ -822,6 +876,8 @@ function decodePayloadV2OrHigher(
       waterEnabled: (boolFlags & FLAG_WATER) !== 0,
       loopShow: (boolFlags & FLAG_LOOP) !== 0,
       muted: (boolFlags & FLAG_MUTED) !== 0,
+      scenario,
+      ...(camera !== undefined ? { camera } : {}),
     },
     layers,
     tracks,
@@ -863,7 +919,8 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
     version !== FORMAT_VERSION_V1 &&
     version !== FORMAT_VERSION_V2 &&
     version !== FORMAT_VERSION_V3 &&
-    version !== FORMAT_VERSION_V4
+    version !== FORMAT_VERSION_V4 &&
+    version !== FORMAT_VERSION_V5
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',

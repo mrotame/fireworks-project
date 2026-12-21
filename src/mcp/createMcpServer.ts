@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { resolveCameraView } from '../show/CameraState';
 import { getPyroLabCatalog } from '../show/FireworkCatalog';
 import {
   ChoreographyPatternSpec,
@@ -159,7 +160,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Consultar Catálogo do PyroLab',
       description:
-        'Retorna todos os 17 tipos de fogos, 11 paletas de cor, perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites de trajetória/balanço (launchX, launchAngleDeg -60..60, swayIntensity 0..1) e recomendações coreográficas.',
+        'Retorna todos os 17 tipos de fogos, 11 paletas de cor, cenários 3D disponíveis (black, night-beach), limites da câmera 3D (x, y, z, yawDeg, pitchDeg), perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites de trajetória/balanço (launchX, launchAngleDeg -60..60, swayIntensity 0..1) e recomendações coreográficas.',
       inputSchema: {},
     },
     async () => formatMcpJsonResult(getPyroLabCatalog())
@@ -169,12 +170,20 @@ export function createPyroLabMcpServer(
   // Group B — Show Lifecycle & .fw Files
   // =========================================================================
 
+  const cameraPatchSchema = z.object({
+    x: z.number().optional().describe('Posição lateral X (-180..180, padrão 0)'),
+    y: z.number().optional().describe('Altura Y (0.2..110, padrão 17; acima da areia/mar em night-beach)'),
+    z: z.number().optional().describe('Profundidade Z (-140..180, padrão 66; negativo avança sobre o mar)'),
+    yawDeg: z.number().optional().describe('Giro horizontal em graus (-180..180, padrão 0° olhando para o mar)'),
+    pitchDeg: z.number().optional().describe('Inclinação vertical em graus (-82..82, padrão 21°)'),
+  });
+
   server.registerTool(
     'create_show',
     {
       title: 'Criar Novo Show',
       description:
-        'Inicia um novo show em branco no rascunho ativo da sessão MCP, com título, duração (5..3600s), configurações globais e camadas temáticas iniciais opcionais.',
+        'Inicia um novo show em branco no rascunho ativo da sessão MCP, com título, duração (5..3600s), cenário 3D, enquadramento de câmera, configurações globais e camadas temáticas iniciais opcionais.',
       inputSchema: {
         title: z.string().optional().describe('Título do show (1..120 caracteres, padrão "Novo Show")'),
         durationSec: z.number().optional().describe('Duração total do show em segundos (5..3600, padrão 30)'),
@@ -183,9 +192,16 @@ export function createPyroLabMcpServer(
             waterEnabled: z.boolean().optional(),
             loopShow: z.boolean().optional(),
             muted: z.boolean().optional(),
+            scenario: z
+              .string()
+              .optional()
+              .describe('Cenário 3D do show: "black" (padrão) ou "night-beach"'),
+            camera: cameraPatchSchema
+              .optional()
+              .describe('Enquadramento personalizado da câmera 3D (opcional)'),
           })
           .optional()
-          .describe('Configurações de apresentação (água/reflexo, loop, mudo)'),
+          .describe('Configurações de apresentação (cenário, câmera 3D, água/reflexo, loop, mudo)'),
         initialLayers: z
           .array(z.string())
           .optional()
@@ -211,7 +227,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Abrir Show .fw',
       description:
-        'Lê um arquivo .fw (v1, v2, v3 ou v4) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral e retorna o resumo completo.',
+        'Lê um arquivo .fw (v1, v2, v3, v4 ou v5) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D e câmera) e retorna o resumo completo.',
       inputSchema: {
         filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw existente'),
       },
@@ -243,7 +259,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Salvar Show em Arquivo .fw',
       description:
-        'Salva o rascunho ativo em um arquivo nativo .fw v4 (com seeds, cores livres e trajetória/balanço). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
+        'Salva o rascunho ativo em um arquivo nativo .fw v5 (com cenário 3D, câmera, seeds, cores livres e trajetória/balanço). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
       inputSchema: {
         filePath: z
           .string()
@@ -282,24 +298,42 @@ export function createPyroLabMcpServer(
     {
       title: 'Atualizar Configurações do Show',
       description:
-        'Atualiza título, duração total (5..3600s) e configurações globais (água/reflexo, loop, mudo) do show ativo.',
+        'Atualiza título, duração total (5..3600s), cenário 3D ("black" ou "night-beach"), enquadramento de câmera 3D (ou null para redefinir) e configurações globais (água/reflexo, loop, mudo) do show ativo.',
       inputSchema: {
         title: z.string().optional().describe('Novo título do show (1..120 caracteres)'),
         durationSec: z.number().optional().describe('Nova duração total em segundos (5..3600)'),
-        waterEnabled: z.boolean().optional().describe('Ativa ou desativa o reflexo na água/horizonte'),
+        waterEnabled: z.boolean().optional().describe('Ativa ou desativa o reflexo na água/horizonte (usado no cenário "black")'),
         loopShow: z.boolean().optional().describe('Ativa ou desativa o modo loop no Play Show'),
         muted: z.boolean().optional().describe('Ativa ou desativa o áudio mudo'),
+        scenario: z
+          .string()
+          .optional()
+          .describe('Cenário 3D do palco: "black" (Fundo Preto) ou "night-beach" (Praia à Noite)'),
+        camera: cameraPatchSchema
+          .nullable()
+          .optional()
+          .describe('Ajusta parcial ou totalmente a câmera 3D; informe null para restaurar o enquadramento padrão'),
       },
     },
     async (args) => {
       try {
-        const revision = session.updateSettings(args);
+        const { revision, warnings } = session.updateSettings(args);
         const project = session.getProject();
         return formatMcpJsonResult({
           revision,
           title: project.title,
           durationSec: project.durationSec,
-          settings: { ...project.settings },
+          settings: {
+            ...project.settings,
+            ...(project.settings.camera
+              ? { camera: { ...project.settings.camera } }
+              : {}),
+          },
+          cameraView: resolveCameraView(
+            project.settings.camera,
+            project.settings.scenario
+          ),
+          ...(warnings.length > 0 ? { warnings } : {}),
         });
       } catch (err) {
         return formatMcpErrorResult(err);

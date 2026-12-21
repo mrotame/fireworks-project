@@ -13,11 +13,20 @@ import {
 import { SHOW_LIMITS, ShowCue, ShowProject } from '../show/ShowTypes';
 import { ColorPaletteId, FireworkTypeId } from '../types';
 
+export type StageDropPick =
+  | { valid: true; nx: number; ny: number }
+  | { valid: false; reason: 'behind-camera' | 'off-stage' };
+
 export interface SkyStageOverlayCallbacks {
   onSelectCue(cueId: string | null): void;
   onMoveCueTarget(cueId: string, nx: number, ny: number): void;
   onChangeCueLaunchX?(cueId: string, launchX: number): void;
   onChangeCueLaunchAngle?(cueId: string, launchAngleDeg: number): void;
+  projectStageToScreen?(
+    nx: number,
+    ny: number
+  ): { x: number; y: number; visible: boolean };
+  screenToStageNormalized?(clientX: number, clientY: number): StageDropPick;
 }
 
 interface VisibleCueEntry {
@@ -34,9 +43,11 @@ const HUD_BLOCKING_SELECTORS = [
   '#sidebar-toggle',
   '#top-bar',
   '#timeline-dock',
+  '#camera-hud-pill',
   '.cue-context-menu',
   '.toast-modal',
   '.mcp-popover',
+  '.scenario-menu',
 ] as const;
 
 function clamp(v: number, min: number, max: number): number {
@@ -57,6 +68,7 @@ export class SkyStageOverlay {
   private lastProject: ShowProject | null = null;
   private currentPlayheadSec = 0;
   private lastSignature = '';
+  private cameraModeActive = false;
 
   private dropPreviewEl: HTMLDivElement | null = null;
 
@@ -94,26 +106,17 @@ export class SkyStageOverlay {
 
     window.addEventListener('pointermove', (e) => {
       if (!this.draggingCueId || !this.draggingKind) return;
-      const { rect, w, h } = this.getStageDimensions();
+      const picked = this.pickStageNormalized(e.clientX, e.clientY);
+      if (!picked.valid) return;
 
       if (this.draggingKind === 'target') {
-        const nx = clamp(
-          (e.clientX - rect.left) / w,
-          SHOW_LIMITS.MIN_NORM_X,
-          SHOW_LIMITS.MAX_NORM_X
-        );
-        const ny = clamp(
-          (e.clientY - rect.top) / h,
-          SHOW_LIMITS.MIN_NORM_Y,
-          SHOW_LIMITS.MAX_NORM_Y
-        );
-        this.callbacks.onMoveCueTarget(this.draggingCueId, nx, ny);
+        this.callbacks.onMoveCueTarget(this.draggingCueId, picked.nx, picked.ny);
         return;
       }
 
       if (this.draggingKind === 'launchX') {
         const launchX = clamp(
-          (e.clientX - rect.left) / w,
+          picked.nx,
           SHOW_LIMITS.MIN_LAUNCH_X,
           SHOW_LIMITS.MAX_LAUNCH_X
         );
@@ -124,12 +127,13 @@ export class SkyStageOverlay {
       if (this.draggingKind === 'angle') {
         const cue = this.lastProject?.cues.find((c) => c.id === this.draggingCueId);
         if (!cue) return;
+        const { w, h } = this.getStageDimensions();
         const traj = resolveCueTrajectory(cue);
         const x0 = traj.launchX * w;
         const x1 = cue.x * w;
         const burstY = cue.y * h;
         const verticalSpan = Math.max(h - burstY, 24);
-        const draggedX = e.clientX - rect.left;
+        const draggedX = picked.nx * w;
         const angleDeg = solveLaunchAngleFromMidpointX(x0, x1, verticalSpan, draggedX);
         this.callbacks.onChangeCueLaunchAngle?.(this.draggingCueId, angleDeg);
       }
@@ -177,6 +181,46 @@ export class SkyStageOverlay {
     return true;
   }
 
+  public setCameraModeActive(active: boolean): void {
+    if (this.cameraModeActive === active) return;
+    this.cameraModeActive = active;
+    this.container.classList.toggle('camera-mode-active', active);
+    if (active) {
+      this.draggingCueId = null;
+      this.draggingKind = null;
+      this.container.classList.remove('dragging-marker');
+      this.hideDropPreview();
+    } else {
+      this.refreshLayout();
+    }
+  }
+
+  private projectStagePoint(
+    nx: number,
+    ny: number,
+    rect: DOMRect,
+    w: number,
+    h: number
+  ): { x: number; y: number; visible: boolean } {
+    if (this.callbacks.projectStageToScreen) {
+      const p = this.callbacks.projectStageToScreen(nx, ny);
+      return {
+        x: p.x - rect.left,
+        y: p.y - rect.top,
+        visible: p.visible,
+      };
+    }
+    return { x: nx * w, y: ny * h, visible: true };
+  }
+
+  public pickStageNormalized(clientX: number, clientY: number): StageDropPick {
+    if (this.callbacks.screenToStageNormalized) {
+      return this.callbacks.screenToStageNormalized(clientX, clientY);
+    }
+    const { nx, ny } = this.clientToNormalizedSky(clientX, clientY);
+    return { valid: true, nx, ny };
+  }
+
   public clientToNormalizedSky(
     clientX: number,
     clientY: number
@@ -202,9 +246,11 @@ export class SkyStageOverlay {
     type: FireworkTypeId,
     colorPalette: ColorPaletteId,
     startTime: number,
-    customColorHex?: string
+    customColorHex?: string,
+    screenClientX?: number,
+    screenClientY?: number
   ): void {
-    const { w, h } = this.getStageDimensions();
+    const { rect, w, h } = this.getStageDimensions();
     const color = resolveCueColorHex(type, colorPalette, customColorHex);
     const name = PRESET_NAMES.get(type) ?? type;
     const pctX = Math.round(nx * 100);
@@ -217,9 +263,13 @@ export class SkyStageOverlay {
       this.container.appendChild(this.dropPreviewEl);
     }
 
+    const posX = screenClientX !== undefined ? screenClientX - rect.left : nx * w;
+    const posY = screenClientY !== undefined ? screenClientY - rect.top : ny * h;
+
+    this.dropPreviewEl.classList.remove('off-stage');
     this.dropPreviewEl.style.setProperty('--marker-color', color);
-    this.dropPreviewEl.style.left = `${nx * w}px`;
-    this.dropPreviewEl.style.top = `${ny * h}px`;
+    this.dropPreviewEl.style.left = `${posX}px`;
+    this.dropPreviewEl.style.top = `${posY}px`;
     this.dropPreviewEl.hidden = false;
     this.dropPreviewEl.innerHTML = `
       <span class="sky-reticle">
@@ -227,6 +277,27 @@ export class SkyStageOverlay {
         <span class="sky-reticle-core"></span>
       </span>
       <span class="sky-drop-preview-label">Soltar ${name} · ${startTime.toFixed(1)}s · X ${pctX}% · Alt ${pctY}%</span>
+    `;
+  }
+
+  public showOffStageDropPreview(clientX: number, clientY: number): void {
+    const { rect } = this.getStageDimensions();
+    if (!this.dropPreviewEl) {
+      this.dropPreviewEl = document.createElement('div');
+      this.dropPreviewEl.className = 'sky-drop-preview';
+      this.dropPreviewEl.setAttribute('aria-hidden', 'true');
+      this.container.appendChild(this.dropPreviewEl);
+    }
+    this.dropPreviewEl.classList.add('off-stage');
+    this.dropPreviewEl.style.left = `${clientX - rect.left}px`;
+    this.dropPreviewEl.style.top = `${clientY - rect.top}px`;
+    this.dropPreviewEl.hidden = false;
+    this.dropPreviewEl.innerHTML = `
+      <span class="sky-reticle">
+        <span class="sky-reticle-ring"></span>
+        <span class="sky-reticle-core"></span>
+      </span>
+      <span class="sky-drop-preview-label">Fora do palco de fogos · Gire para o mar ou redefina a câmera</span>
     `;
   }
 
@@ -280,22 +351,25 @@ export class SkyStageOverlay {
     }
 
     const selectedId = project.view.selectedCueId;
-    const { w, h } = this.getStageDimensions();
+    const { rect, w, h } = this.getStageDimensions();
     const visibleBaseY = this.getVisibleBaseY(h);
 
     for (const { cue, layerVisible } of entries) {
       const isSelected = cue.id === selectedId;
       if (isSelected && hasRocketAscent(cue.type)) {
-        this.appendTrajectoryOverlay(cue, layerVisible, w, h, visibleBaseY);
+        this.appendTrajectoryOverlay(cue, layerVisible, rect, w, h, visibleBaseY);
       }
-      const el = this.createMarker(cue, isSelected, layerVisible, w, h);
-      this.container.appendChild(el);
+      const el = this.createMarker(cue, isSelected, layerVisible, rect, w, h);
+      if (el) {
+        this.container.appendChild(el);
+      }
     }
   }
 
   private appendTrajectoryOverlay(
     cue: ShowCue,
     layerVisible: boolean,
+    rect: DOMRect,
     w: number,
     h: number,
     visibleBaseY: number
@@ -303,6 +377,7 @@ export class SkyStageOverlay {
     const traj = resolveCueTrajectory(cue);
     const color = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);
 
+    // Compute canonical quadratic Bézier in normalized stage coordinates (aspect-preserving)
     const x0 = traj.launchX * w;
     const y0 = h;
     const x1 = cue.x * w;
@@ -313,12 +388,37 @@ export class SkyStageOverlay {
 
     const midX = computeQuadraticMidpointX(x0, xc, x1);
     const rawMidY = 0.5 * (y0 + y1);
-    const handleMidY = clamp(rawMidY, Math.min(y1 + 28, visibleBaseY - 26), visibleBaseY - 26);
+
+    const projTarget = this.projectStagePoint(cue.x, cue.y, rect, w, h);
+    const projBase = this.projectStagePoint(traj.launchX, 1.0, rect, w, h);
+    const projMid = this.projectStagePoint(midX / w, rawMidY / h, rect, w, h);
+
+    if (!projTarget.visible && !projBase.visible && !projMid.visible) {
+      return;
+    }
+
+    // Sample 20 segments along the canonical 3D curve and project into current camera view
+    const segments = 20;
+    const pathParts: string[] = [];
+    let drawing = false;
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const omt = 1 - t;
+      const px = omt * omt * x0 + 2 * omt * t * xc + t * t * x1;
+      const py = omt * omt * y0 + 2 * omt * t * yc + t * t * y1;
+      const proj = this.projectStagePoint(px / w, py / h, rect, w, h);
+      if (!proj.visible) {
+        drawing = false;
+        continue;
+      }
+      pathParts.push(`${drawing ? 'L' : 'M'} ${proj.x.toFixed(1)} ${proj.y.toFixed(1)}`);
+      drawing = true;
+    }
 
     const isAutoCurve =
       traj.launchXMode === 'auto' && traj.launchAngleMode === 'auto';
 
-    // 1. SVG Quadratic Bézier Guide
+    // 1. Projected 3D Quadratic Bézier Guide
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', `sky-trajectory-svg${layerVisible ? '' : ' hidden-layer'}`);
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
@@ -326,69 +426,79 @@ export class SkyStageOverlay {
     svg.setAttribute('height', String(h));
     svg.style.setProperty('--marker-color', color);
 
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute(
-      'class',
-      `sky-trajectory-path${isAutoCurve ? ' is-auto' : ' is-fixed'}`
-    );
-    path.setAttribute(
-      'd',
-      `M ${x0.toFixed(1)} ${y0.toFixed(1)} Q ${xc.toFixed(1)} ${yc.toFixed(1)} ${x1.toFixed(1)} ${y1.toFixed(1)}`
-    );
-    svg.appendChild(path);
+    if (pathParts.length > 1) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute(
+        'class',
+        `sky-trajectory-path${isAutoCurve ? ' is-auto' : ' is-fixed'}`
+      );
+      path.setAttribute('d', pathParts.join(' '));
+      svg.appendChild(path);
+    }
 
-    // Subtle stem linking the visible base handle above the timeline down to true ground y = h
-    const stem = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    stem.setAttribute('class', 'sky-launch-stem');
-    stem.setAttribute('x1', x0.toFixed(1));
-    stem.setAttribute('y1', visibleBaseY.toFixed(1));
-    stem.setAttribute('x2', x0.toFixed(1));
-    stem.setAttribute('y2', y0.toFixed(1));
-    svg.appendChild(stem);
+    const launchHandleY = Math.min(projBase.y, visibleBaseY);
+    if (projBase.visible && projBase.y > visibleBaseY + 2) {
+      const stem = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      stem.setAttribute('class', 'sky-launch-stem');
+      stem.setAttribute('x1', projBase.x.toFixed(1));
+      stem.setAttribute('y1', launchHandleY.toFixed(1));
+      stem.setAttribute('x2', projBase.x.toFixed(1));
+      stem.setAttribute('y2', projBase.y.toFixed(1));
+      svg.appendChild(stem);
+    }
 
     this.container.appendChild(svg);
 
     // 2. Launch Origin Handle (base X)
-    const launchEl = document.createElement('div');
-    launchEl.className = `sky-launch-handle${traj.launchXMode === 'fixed' ? ' is-fixed' : ' is-auto'}${layerVisible ? '' : ' hidden-layer'}`;
-    launchEl.style.setProperty('--marker-color', color);
-    launchEl.style.left = `${x0}px`;
-    launchEl.style.top = `${visibleBaseY}px`;
-    launchEl.title = 'Arraste horizontalmente para fixar o ponto de partida na base';
-    launchEl.innerHTML = `
-      <span class="sky-launch-dot" aria-hidden="true"></span>
-      <span class="sky-handle-pill">Base ${Math.round(traj.launchX * 100)}% · ${traj.launchXMode === 'fixed' ? 'Fixo' : 'Auto'}</span>
-    `;
-    launchEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      e.stopPropagation();
-      this.callbacks.onSelectCue(cue.id);
-      this.draggingCueId = cue.id;
-      this.draggingKind = 'launchX';
-      this.container.classList.add('dragging-marker');
-    });
-    this.container.appendChild(launchEl);
+    if (projBase.visible) {
+      const launchEl = document.createElement('div');
+      launchEl.className = `sky-launch-handle${traj.launchXMode === 'fixed' ? ' is-fixed' : ' is-auto'}${layerVisible ? '' : ' hidden-layer'}`;
+      launchEl.style.setProperty('--marker-color', color);
+      launchEl.style.left = `${projBase.x}px`;
+      launchEl.style.top = `${clamp(launchHandleY, 64, visibleBaseY)}px`;
+      launchEl.title = 'Arraste horizontalmente para fixar o ponto de partida na base';
+      launchEl.innerHTML = `
+        <span class="sky-launch-dot" aria-hidden="true"></span>
+        <span class="sky-handle-pill">Base ${Math.round(traj.launchX * 100)}% · ${traj.launchXMode === 'fixed' ? 'Fixo' : 'Auto'}</span>
+      `;
+      launchEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        this.callbacks.onSelectCue(cue.id);
+        this.draggingCueId = cue.id;
+        this.draggingKind = 'launchX';
+        this.container.classList.add('dragging-marker');
+      });
+      this.container.appendChild(launchEl);
+    }
 
     // 3. Departure Angle / Curve Midpoint Handle
-    const angleEl = document.createElement('div');
-    angleEl.className = `sky-angle-handle${traj.launchAngleMode === 'fixed' ? ' is-fixed' : ' is-auto'}${layerVisible ? '' : ' hidden-layer'}`;
-    angleEl.style.setProperty('--marker-color', color);
-    angleEl.style.left = `${clamp(midX, 24, w - 24)}px`;
-    angleEl.style.top = `${handleMidY}px`;
-    angleEl.title = 'Arraste para os lados para ajustar o ângulo de disparo (-60° a +60°)';
-    angleEl.innerHTML = `
-      <span class="sky-angle-diamond" aria-hidden="true"></span>
-      <span class="sky-handle-pill">${formatAngle(traj.launchAngleDeg)} · ${traj.launchAngleMode === 'fixed' ? 'Fixo' : 'Auto'}</span>
-    `;
-    angleEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      e.stopPropagation();
-      this.callbacks.onSelectCue(cue.id);
-      this.draggingCueId = cue.id;
-      this.draggingKind = 'angle';
-      this.container.classList.add('dragging-marker');
-    });
-    this.container.appendChild(angleEl);
+    if (projMid.visible) {
+      const handleMidY = clamp(
+        projMid.y,
+        Math.min(projTarget.y + 28, visibleBaseY - 26),
+        visibleBaseY - 26
+      );
+      const angleEl = document.createElement('div');
+      angleEl.className = `sky-angle-handle${traj.launchAngleMode === 'fixed' ? ' is-fixed' : ' is-auto'}${layerVisible ? '' : ' hidden-layer'}`;
+      angleEl.style.setProperty('--marker-color', color);
+      angleEl.style.left = `${clamp(projMid.x, 24, w - 24)}px`;
+      angleEl.style.top = `${handleMidY}px`;
+      angleEl.title = 'Arraste para os lados para ajustar o ângulo de disparo (-60° a +60°)';
+      angleEl.innerHTML = `
+        <span class="sky-angle-diamond" aria-hidden="true"></span>
+        <span class="sky-handle-pill">${formatAngle(traj.launchAngleDeg)} · ${traj.launchAngleMode === 'fixed' ? 'Fixo' : 'Auto'}</span>
+      `;
+      angleEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        this.callbacks.onSelectCue(cue.id);
+        this.draggingCueId = cue.id;
+        this.draggingKind = 'angle';
+        this.container.classList.add('dragging-marker');
+      });
+      this.container.appendChild(angleEl);
+    }
   }
 
   public render(project: ShowProject): void {
@@ -426,17 +536,21 @@ export class SkyStageOverlay {
     cue: ShowCue,
     isSelected: boolean,
     layerVisible: boolean,
+    rect: DOMRect,
     w: number,
     h: number
-  ): HTMLDivElement {
+  ): HTMLDivElement | null {
+    const projected = this.projectStagePoint(cue.x, cue.y, rect, w, h);
+    if (!projected.visible) return null;
+
     const color = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);
     const el = document.createElement('div');
     el.className = isSelected ? 'sky-marker selected' : 'sky-marker';
     if (!layerVisible) el.classList.add('hidden-layer');
     if (cue.colorPalette === 'random') el.classList.add('random-color');
     el.style.setProperty('--marker-color', color);
-    el.style.left = `${cue.x * w}px`;
-    el.style.top = `${cue.y * h}px`;
+    el.style.left = `${projected.x}px`;
+    el.style.top = `${projected.y}px`;
     el.dataset.cueId = cue.id;
 
     if (isSelected) {

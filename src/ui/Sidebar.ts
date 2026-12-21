@@ -107,6 +107,7 @@ export class Sidebar {
   private selectedColor: ColorPaletteId = 'authentic';
   private customColorHex = DEFAULT_CUSTOM_COLOR_HEX;
   private waterEnabled = false;
+  private scenarioWaterIncluded = false;
 
   private readonly sidebarEl: HTMLElement;
   private readonly toggleBtn: HTMLButtonElement;
@@ -175,8 +176,33 @@ export class Sidebar {
 
   public setWaterEnabled(enabled: boolean): void {
     this.waterEnabled = enabled;
-    this.waterBtn.classList.toggle('active', enabled);
-    this.waterBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    this.syncWaterButtonUi();
+  }
+
+  public setScenarioWaterOverride(includedByScenario: boolean): void {
+    this.scenarioWaterIncluded = includedByScenario;
+    this.syncWaterButtonUi();
+  }
+
+  private syncWaterButtonUi(): void {
+    const labelSpan = this.waterBtn.querySelector('span:last-child');
+    if (this.scenarioWaterIncluded) {
+      this.waterBtn.disabled = true;
+      this.waterBtn.classList.remove('active');
+      this.waterBtn.classList.add('scenario-included');
+      this.waterBtn.setAttribute('aria-pressed', 'true');
+      this.waterBtn.title =
+        'O cenário Praia à Noite já inclui oceano 3D e reflexos. Volte para Fundo Preto para controlar Reflexo / Horizonte manualmente.';
+      if (labelSpan) labelSpan.textContent = 'Oceano 3D (no cenário)';
+    } else {
+      this.waterBtn.disabled = false;
+      this.waterBtn.classList.remove('scenario-included');
+      this.waterBtn.classList.toggle('active', this.waterEnabled);
+      this.waterBtn.setAttribute('aria-pressed', this.waterEnabled ? 'true' : 'false');
+      this.waterBtn.title =
+        'Ativar ou desativar o plano de reflexo/horizonte sobre o céu preto';
+      if (labelSpan) labelSpan.textContent = 'Reflexo / Horizonte';
+    }
   }
 
   public setMuted(muted: boolean): void {
@@ -388,9 +414,9 @@ export class Sidebar {
     });
 
     this.waterBtn.addEventListener('click', () => {
+      if (this.scenarioWaterIncluded) return;
       this.waterEnabled = !this.waterEnabled;
-      this.waterBtn.classList.toggle('active', this.waterEnabled);
-      this.waterBtn.setAttribute('aria-pressed', this.waterEnabled ? 'true' : 'false');
+      this.syncWaterButtonUi();
       this.callbacks.onToggleWater(this.waterEnabled);
     });
 

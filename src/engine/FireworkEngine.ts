@@ -221,8 +221,11 @@ export class FireworkEngine {
       targetZ = rand(-8, 5);
     }
 
-    const target = this.renderer.screenToWorld(clientX, clientY, targetZ);
-    const bottomY = this.renderer.getBottomWorldY(targetZ);
+    const { target, bottomY } = this.renderer.screenToSandboxTarget(
+      clientX,
+      clientY,
+      targetZ
+    );
     const pan = THREE.MathUtils.clamp(
       (clientX / Math.max(window.innerWidth, 1)) * 2 - 1,
       -0.8,
@@ -239,7 +242,7 @@ export class FireworkEngine {
       colorPalette,
       this.handleDetonate,
       options?.silent ? undefined : this.audio,
-      this.renderer.isWaterEnabled(),
+      this.renderer.isSurfaceWaterActive(),
       WATER_Y,
       options?.ascentSec,
       options?.particleTimeScale ?? 1.0,
@@ -272,8 +275,8 @@ export class FireworkEngine {
       targetZ = rand(-8, 5);
     }
 
-    const target = this.renderer.normalizedToWorld(clampedX, clampedY, targetZ);
-    const bottomY = this.renderer.getBottomWorldY(targetZ);
+    const target = this.renderer.normalizedStageToWorld(clampedX, clampedY, targetZ);
+    const bottomY = this.renderer.getStageBottomWorldY(targetZ);
     const pan = THREE.MathUtils.clamp((clampedX * 2 - 1) * 0.8, -0.8, 0.8);
 
     const resolvedTraj = resolveCueTrajectory({
@@ -287,7 +290,7 @@ export class FireworkEngine {
     });
 
     const baseWorld = resolvedTraj.hasAscent
-      ? this.renderer.normalizedToWorld(resolvedTraj.launchX, 1.0, targetZ)
+      ? this.renderer.normalizedStageToWorld(resolvedTraj.launchX, 1.0, targetZ)
       : null;
 
     this.rockets.launch(
@@ -300,7 +303,7 @@ export class FireworkEngine {
       colorPalette,
       this.handleDetonate,
       options?.silent ? undefined : this.audio,
-      this.renderer.isWaterEnabled(),
+      this.renderer.isSurfaceWaterActive(),
       WATER_Y,
       options?.ascentSec,
       options?.particleTimeScale ?? 1.0,

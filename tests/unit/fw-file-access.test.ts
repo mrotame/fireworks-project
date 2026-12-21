@@ -74,6 +74,7 @@ describe('FwFileAccess (.fw strict guard and atomic I/O)', () => {
       waterEnabled: true,
       loopShow: true,
       muted: false,
+      scenario: 'black',
     });
     expect(read.project.layers).toHaveLength(2);
     expect(read.project.layers[1].visible).toBe(false);

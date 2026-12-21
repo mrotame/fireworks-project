@@ -478,6 +478,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
       waterEnabled: true,
       loopShow: false,
       muted: true,
+      scenario: 'black',
     });
     const preservedLayer = decoded.layers.find((l) => l.name === 'Preservada')!;
     expect(preservedLayer.visible).toBe(false);
@@ -816,5 +817,101 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(c0After.launchAngleMode).toBe('auto');
     expect(c0After.swayIntensity).toBe(0);
     expect(c0After.swayMode).toBe('fixed');
+  });
+
+  it('Feature 009 (US6): exposes scenarios & 3D camera in catalog, create_show, update_show_settings, inspect_show, and .fw v5 save/open', async () => {
+    const catalog = parseToolJson(
+      await client.callTool({ name: 'get_pyrolab_catalog', arguments: {} })
+    );
+    const scenarios = catalog.scenarios as Array<{ id: string; name: string }>;
+    expect(scenarios.map((s) => s.id)).toEqual(['black', 'night-beach']);
+    expect((catalog.limits as { camera: { defaultPose: { z: number } } }).camera.defaultPose.z).toBe(66);
+
+    // Create show directly on night-beach with custom camera
+    const created = parseToolJson(
+      await client.callTool({
+        name: 'create_show',
+        arguments: {
+          title: 'Show na Praia 3D',
+          durationSec: 40,
+          settings: {
+            scenario: 'night-beach',
+            camera: { x: 18, y: 24, z: 50, yawDeg: -22, pitchDeg: -5 },
+          },
+        },
+      })
+    );
+    const createdShow = created.show as {
+      settings: { scenario: string; camera?: { x: number; yawDeg: number } };
+      cameraView: { mode: string; pose: { x: number; y: number; yawDeg: number } };
+    };
+    expect(createdShow.settings.scenario).toBe('night-beach');
+    expect(createdShow.cameraView.mode).toBe('custom');
+    expect(createdShow.cameraView.pose.x).toBe(18);
+    expect(createdShow.cameraView.pose.yawDeg).toBe(-22);
+
+    // Partial camera merge + non-blocking warning when pairing waterEnabled=true with night-beach
+    const updated = parseToolJson(
+      await client.callTool({
+        name: 'update_show_settings',
+        arguments: {
+          waterEnabled: true,
+          camera: { yawDeg: 40 },
+        },
+      })
+    );
+    const updatedCamView = updated.cameraView as {
+      mode: string;
+      pose: { x: number; yawDeg: number };
+    };
+    expect(updatedCamView.mode).toBe('custom');
+    expect(updatedCamView.pose.x).toBe(18); // preserved from previous pose
+    expect(updatedCamView.pose.yawDeg).toBe(40);
+    expect((updated.warnings as string[])[0]).toContain('night-beach');
+
+    // Invalid scenario & out-of-range camera return actionable errors
+    const badScenario = await client.callTool({
+      name: 'update_show_settings',
+      arguments: { scenario: 'deserto' },
+    });
+    expect(badScenario.isError).toBe(true);
+    expect(parseToolJson(badScenario).code).toBe('INVALID_SCENARIO');
+
+    const badCamera = await client.callTool({
+      name: 'update_show_settings',
+      arguments: { camera: { pitchDeg: 150 } },
+    });
+    expect(badCamera.isError).toBe(true);
+    expect(parseToolJson(badCamera).code).toBe('INVALID_INPUT');
+
+    // Save & reopen .fw v5 preserves scenario + custom camera
+    const outPath = path.join(tmpDir, 'praia-v5.fw');
+    await client.callTool({
+      name: 'save_fw_show',
+      arguments: { filePath: outPath },
+    });
+    await client.callTool({
+      name: 'create_show',
+      arguments: { title: 'Outro' },
+    });
+    const reopened = parseToolJson(
+      await client.callTool({
+        name: 'open_fw_show',
+        arguments: { filePath: outPath },
+      })
+    );
+    const reopenedShow = reopened.show as typeof createdShow;
+    expect(reopenedShow.settings.scenario).toBe('night-beach');
+    expect(reopenedShow.cameraView.mode).toBe('custom');
+    expect(reopenedShow.cameraView.pose.yawDeg).toBe(40);
+
+    // Reset camera to default via null
+    const resetRes = parseToolJson(
+      await client.callTool({
+        name: 'update_show_settings',
+        arguments: { camera: null },
+      })
+    );
+    expect((resetRes.cameraView as { mode: string }).mode).toBe('default');
   });
 });

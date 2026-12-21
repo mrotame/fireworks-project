@@ -85,5 +85,14 @@ describe('FireworkCatalog (Three.js-free pure domain)', () => {
     expect(catalog.limits.launchX).toMatchObject({ min: 0.04, max: 0.96 });
     expect(catalog.limits.launchAngleDeg).toMatchObject({ min: -60, max: 60 });
     expect(catalog.limits.swayIntensity).toMatchObject({ min: 0, max: 1 });
+    expect(catalog.scenarios.map((s) => s.id)).toEqual(['black', 'night-beach']);
+    expect(catalog.limits.camera.defaultPose).toMatchObject({
+      x: 0,
+      y: 17,
+      z: 66,
+      yawDeg: 0,
+    });
+    expect(catalog.limits.camera.x).toEqual({ min: -180, max: 180 });
+    expect(catalog.limits.camera.pitchDeg).toMatchObject({ min: -82, max: 82 });
   });
 });

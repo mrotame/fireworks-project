@@ -80,15 +80,18 @@ export class LightManager {
 
     for (let i = 0; i < rockets.length && lightSlot < MAX_DYNAMIC_LIGHTS; i++) {
       const r = rockets[i];
+      // Do not emit light while rocket is still below the waterline / launch floor before rising into view
+      const emerge = Math.min(1, Math.max(0, (r.prevY - -2.0) / 4.5));
+      if (emerge <= 0.01) continue;
       renderer.setDynamicLight(
         lightSlot++,
         r.prevX,
         r.prevY,
         r.prevZ,
         0.045,
-        r.trailColor.r * 0.7,
-        r.trailColor.g * 0.7,
-        r.trailColor.b * 0.7
+        r.trailColor.r * 0.7 * emerge,
+        r.trailColor.g * 0.7 * emerge,
+        r.trailColor.b * 0.7 * emerge
       );
     }
 

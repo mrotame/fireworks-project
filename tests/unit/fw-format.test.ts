@@ -19,6 +19,7 @@ function makeRichV2Project(): ShowProject {
     waterEnabled: true,
     loopShow: true,
     muted: false,
+    scenario: 'black',
   };
   base.layers = [
     { id: 'layer-1', name: 'minas-start-show', collapsed: true, visible: false },
@@ -166,7 +167,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const headerView = new DataView(buf);
 
     expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('PYFW');
-    expect(headerView.getUint16(4, true)).toBe(4);
+    expect(headerView.getUint16(4, true)).toBe(5);
     const n = bytes.length;
     expect(
       String.fromCharCode(bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1])
@@ -186,6 +187,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       waterEnabled: true,
       loopShow: false,
       muted: true,
+      scenario: 'black',
     });
     expect(decoded.layers).toEqual([
       { id: 'layer-1', name: 'Camada 1', collapsed: false, visible: true },
@@ -215,9 +217,9 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     });
 
-    // Re-saving upgrades cleanly to v4
+    // Re-saving upgrades cleanly to v5
     const reEncoded = encodeFwFile(decoded);
-    expect(new DataView(reEncoded).getUint16(4, true)).toBe(4);
+    expect(new DataView(reEncoded).getUint16(4, true)).toBe(5);
     expect(decodeFwFile(reEncoded)).toEqual(decoded);
   });
 
@@ -305,7 +307,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     p.cues[3].swayIntensity = 1;
 
     const encoded = encodeFwFile(p);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(4);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(5);
     const decoded = decodeFwFile(encoded);
 
     expect(decoded.cues[2].launchX).toBe(0.22);
@@ -334,24 +336,166 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const badSway = makeRichV2Project();
     badSway.cues[2].swayIntensity = 1.5;
     expect(() => encodeFwFile(badSway)).toThrowError(FwFileError);
+  });
 
-    // Backward-compatible decoding of a v3 buffer (same payload without v4 flags)
-    const cleanV3Project = makeRichV2Project();
-    const v4Clean = encodeFwFile(cleanV3Project);
-    const v3Bytes = new Uint8Array(v4Clean.slice(0));
-    const v3View = new DataView(v3Bytes.buffer);
-    v3View.setUint16(4, 3, true); // rewrite header version to 3
-    const payloadLen = v3View.getUint32(8, true);
+  it('round-trips v5 scenario and custom 3D camera, decodes legacy v4 to Fundo Preto, and rejects invalid v5 data', () => {
+    const beachShow = makeRichV2Project();
+    beachShow.settings.scenario = 'night-beach';
+    beachShow.settings.camera = {
+      x: -28.5,
+      y: 22.25,
+      z: 48.0,
+      yawDeg: 36.5,
+      pitchDeg: -6.25,
+    };
+
+    const encodedBeach = encodeFwFile(beachShow);
+    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(5);
+    const decodedBeach = decodeFwFile(encodedBeach);
+    expect(decodedBeach).toEqual(beachShow);
+    expect(decodedBeach.settings.scenario).toBe('night-beach');
+    expect(decodedBeach.settings.camera).toEqual(beachShow.settings.camera);
+
+    // Night-beach without custom camera omits FLAG_CUSTOM_CAMERA cleanly
+    const beachDefaultCam = makeRichV2Project();
+    beachDefaultCam.settings.scenario = 'night-beach';
+    delete beachDefaultCam.settings.camera;
+    const decodedDefaultCam = decodeFwFile(encodeFwFile(beachDefaultCam));
+    expect(decodedDefaultCam.settings.scenario).toBe('night-beach');
+    expect(decodedDefaultCam.settings.camera).toBeUndefined();
+
+    // Rejects out-of-range camera pose values on encode
+    const badCam = makeRichV2Project();
+    badCam.settings.camera = { x: 999, y: 17, z: 66, yawDeg: 0, pitchDeg: 4 };
+    expect(() => encodeFwFile(badCam)).toThrowError(FwFileError);
+
+    // Craft a legacy v4 binary buffer (no scenarioCode byte in section 2) and verify backward compatibility
+    const enc = new TextEncoder();
+    const chunks: number[] = [];
+    const writeU8 = (v: number) => chunks.push(v & 0xff);
+    const writeU16 = (v: number) => chunks.push(v & 0xff, (v >>> 8) & 0xff);
+    const writeU32 = (v: number) =>
+      chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+    const writeF64 = (v: number) => {
+      const tmp = new ArrayBuffer(8);
+      new DataView(tmp).setFloat64(0, v, true);
+      chunks.push(...new Uint8Array(tmp));
+    };
+    const writeStr = (s: string) => {
+      const b = enc.encode(s);
+      writeU16(b.length);
+      chunks.push(...b);
+    };
+
+    writeStr('Legado v4');
+    writeStr('2026-12-20T00:00:00.000Z');
+    writeStr('2026-12-20T00:01:00.000Z');
+    writeF64(30);
+    writeU8(0x09); // water=1, snap=1
+    writeF64(0);
+    writeF64(64);
+    writeU16(256);
+    writeStr('');
+    writeU16(1);
+    writeStr('layer-1');
+    writeStr('Camada 1');
+    writeU8(0x02);
+    writeU16(1);
+    writeStr('track-1');
+    writeU16(0);
+    writeStr('Faixa 1');
+    writeU32(0);
+
+    const payloadBytes = new Uint8Array(chunks);
+    const out = new Uint8Array(16 + payloadBytes.length + 4);
+    out.set([0x50, 0x59, 0x46, 0x57], 0);
+    const hv = new DataView(out.buffer);
+    hv.setUint16(4, 4, true); // version 4
+    hv.setUint16(6, 0, true);
+    hv.setUint32(8, payloadBytes.length, true);
+    out.set(payloadBytes, 16);
     const crc = computeCrc32([
-      v3Bytes.subarray(4, 12),
-      v3Bytes.subarray(16, 16 + payloadLen),
+      out.subarray(4, 12),
+      out.subarray(16, 16 + payloadBytes.length),
     ]);
-    v3View.setUint32(12, crc, true);
-    const decodedV3 = decodeFwFile(v3Bytes.buffer);
-    expect(decodedV3).toEqual(cleanV3Project);
-    expect(decodedV3.cues[2].launchX).toBeUndefined();
-    expect(decodedV3.cues[2].launchAngleDeg).toBeUndefined();
-    expect(decodedV3.cues[2].swayIntensity).toBeUndefined();
+    hv.setUint32(12, crc, true);
+    out.set([0x46, 0x57, 0x45, 0x4e], 16 + payloadBytes.length);
+
+    const decodedV4 = decodeFwFile(out.buffer);
+    expect(decodedV4.title).toBe('Legado v4');
+    expect(decodedV4.settings).toEqual({
+      waterEnabled: true,
+      loopShow: false,
+      muted: false,
+      scenario: 'black',
+    });
+    expect(decodedV4.settings.camera).toBeUndefined();
+
+    // Corrupt v5 scenarioCode to invalid value (99) + update CRC -> rejects with INVALID_DATA
+    const v5Bytes = new Uint8Array(encodeFwFile(beachDefaultCam));
+    const v5View = new DataView(v5Bytes.buffer);
+    const v5PayloadLen = v5View.getUint32(8, true);
+    // Locate scenarioCode byte right after selectedCueId string in section 2
+    // Easiest deterministic test: construct minimal valid v5 payload with scenarioCode=99
+    const badV5Chunks: number[] = [];
+    const pushU8 = (v: number) => badV5Chunks.push(v & 0xff);
+    const pushU16 = (v: number) => badV5Chunks.push(v & 0xff, (v >>> 8) & 0xff);
+    const pushU32 = (v: number) =>
+      badV5Chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+    const pushF64 = (v: number) => {
+      const tmp = new ArrayBuffer(8);
+      new DataView(tmp).setFloat64(0, v, true);
+      badV5Chunks.push(...new Uint8Array(tmp));
+    };
+    const pushStr = (s: string) => {
+      const b = enc.encode(s);
+      pushU16(b.length);
+      badV5Chunks.push(...b);
+    };
+    pushStr('Bad Scenario');
+    pushStr('2026-12-21T00:00:00.000Z');
+    pushStr('2026-12-21T00:00:00.000Z');
+    pushF64(30);
+    pushU8(0x08); // snap=1
+    pushF64(0);
+    pushF64(64);
+    pushU16(256);
+    pushStr('');
+    pushU8(99); // invalid scenarioCode!
+    pushU16(1);
+    pushStr('layer-1');
+    pushStr('Camada 1');
+    pushU8(0x02);
+    pushU16(1);
+    pushStr('track-1');
+    pushU16(0);
+    pushStr('Faixa 1');
+    pushU32(0);
+
+    const badPayload = new Uint8Array(badV5Chunks);
+    const badOut = new Uint8Array(16 + badPayload.length + 4);
+    badOut.set([0x50, 0x59, 0x46, 0x57], 0);
+    const badHv = new DataView(badOut.buffer);
+    badHv.setUint16(4, 5, true);
+    badHv.setUint16(6, 0, true);
+    badHv.setUint32(8, badPayload.length, true);
+    badOut.set(badPayload, 16);
+    badHv.setUint32(
+      12,
+      computeCrc32([
+        badOut.subarray(4, 12),
+        badOut.subarray(16, 16 + badPayload.length),
+      ]),
+      true
+    );
+    badOut.set([0x46, 0x57, 0x45, 0x4e], 16 + badPayload.length);
+    expect(v5PayloadLen).toBeGreaterThan(0);
+    try {
+      decodeFwFile(badOut.buffer);
+      expect.unreachable();
+    } catch (err) {
+      expect((err as FwFileError).code).toBe('INVALID_DATA');
+    }
   });
 
   it('keeps legacy seeds stable across repeated opens', () => {

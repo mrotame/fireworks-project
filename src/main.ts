@@ -9,6 +9,7 @@ import {
 } from './show/SeededRandom';
 import { DoubleEscGuard } from './show/DoubleEscGuard';
 import { estimateTotalDuration, resolveCueTiming } from './show/FireworkTiming';
+import { getScenarioDefinition } from './show/ScenarioCatalog';
 import {
   FwFileError,
   buildFwFilename,
@@ -19,6 +20,7 @@ import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
 import { ShowStore, snapTime } from './show/ShowStore';
 import { SHOW_LIMITS } from './show/ShowTypes';
 import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
+import { CameraController3D } from './ui/CameraController3D';
 import { FileDropOverlay } from './ui/FileDropOverlay';
 import { CueContextMenu } from './ui/CueContextMenu';
 import {
@@ -52,6 +54,12 @@ const initialMcpParams = extractAndStripMcpParamsFromUrl(
 const appEl = document.getElementById('app')!;
 const canvas = document.getElementById('fireworks-canvas') as HTMLCanvasElement;
 const launchHint = document.getElementById('launch-hint');
+const sandboxCameraBtn = document.getElementById(
+  'sandbox-camera-btn'
+) as HTMLButtonElement | null;
+const sandboxCameraResetBtn = document.getElementById(
+  'sandbox-camera-reset-btn'
+) as HTMLButtonElement | null;
 
 const audio = new FireworkAudio();
 const sceneRenderer = new SceneRenderer(canvas, { forceCpu });
@@ -405,6 +413,50 @@ const skyOverlay = new SkyStageOverlay({
   onChangeCueLaunchAngle: (cueId, launchAngleDeg) => {
     store.updateCue(cueId, { launchAngleDeg });
   },
+  projectStageToScreen: (nx, ny) =>
+    sceneRenderer.projectStageNormalizedToScreen(nx, ny, 0),
+  screenToStageNormalized: (clientX, clientY) =>
+    sceneRenderer.screenToStageNormalized(clientX, clientY, 0),
+});
+
+function syncSandboxCameraButtons(active: boolean, isCustom: boolean): void {
+  if (sandboxCameraBtn) {
+    sandboxCameraBtn.classList.toggle('active', active);
+    sandboxCameraBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  if (sandboxCameraResetBtn) {
+    sandboxCameraResetBtn.hidden = !isCustom;
+  }
+}
+
+const cameraController = new CameraController3D(canvas, appEl, {
+  getScenario: () => store.getProject().settings.scenario,
+  isAllowed: () => appMode !== 'play-show',
+  onLivePoseChange: (pose) => {
+    sceneRenderer.applyCameraPose(pose);
+    if (!cameraController.isActive()) {
+      skyOverlay.refreshLayout();
+    }
+  },
+  onCommitPose: (pose) => {
+    store.updateSettings({ camera: pose });
+  },
+  onModeChange: (active, isCustom) => {
+    topBar.syncCameraControls(active, isCustom);
+    syncSandboxCameraButtons(active, isCustom);
+    skyOverlay.setCameraModeActive(active);
+    if (active) {
+      stopHoldBarrage();
+    }
+  },
+});
+
+sandboxCameraBtn?.addEventListener('click', () => {
+  cameraController.toggle();
+});
+
+sandboxCameraResetBtn?.addEventListener('click', () => {
+  cameraController.resetToDefault();
 });
 
 let sidebarDragPayload: { type: FireworkTypeId; color: ColorPaletteId } | null = null;
@@ -426,8 +478,12 @@ function updateSidebarDragPreview(
     return;
   }
   if (skyOverlay.isPointInOpenSky(clientX, clientY)) {
+    const picked = skyOverlay.pickStageNormalized(clientX, clientY);
+    if (!picked.valid) {
+      skyOverlay.showOffStageDropPreview(clientX, clientY);
+      return;
+    }
     const project = store.getProject();
-    const { nx, ny } = skyOverlay.clientToNormalizedSky(clientX, clientY);
     const startTime = snapTime(
       getBuilderPlayheadSec(),
       project.view.snapEnabled,
@@ -435,12 +491,14 @@ function updateSidebarDragPreview(
       altKey
     );
     skyOverlay.showDropPreview(
-      nx,
-      ny,
+      picked.nx,
+      picked.ny,
       sidebarDragPayload.type,
       sidebarDragPayload.color,
       startTime,
-      sidebarDragPayload.color === 'custom' ? activeCustomColorHex : undefined
+      sidebarDragPayload.color === 'custom' ? activeCustomColorHex : undefined,
+      clientX,
+      clientY
     );
   } else {
     skyOverlay.hideDropPreview();
@@ -465,8 +523,9 @@ const sidebar = new Sidebar({
     sceneRenderer.setWaterEnabled(enabled);
     store.updateSettings({ waterEnabled: enabled });
   },
-  isShortcutsDisabled: () => appMode === 'play-show',
-  isDragEnabled: () => appMode === 'builder',
+  isShortcutsDisabled: () =>
+    appMode === 'play-show' || cameraController.isActive(),
+  isDragEnabled: () => appMode === 'builder' && !cameraController.isActive(),
   onDragStart: (type, color, clientX, clientY) => {
     sidebarDragPayload = { type, color };
     timeline.startExternalDrag(type, color);
@@ -481,15 +540,27 @@ const sidebar = new Sidebar({
     skyOverlay.hideDropPreview();
     const droppedOnTimeline = timeline.finishExternalDrag(clientX, clientY, altKey);
     if (!droppedOnTimeline && payload && skyOverlay.isPointInOpenSky(clientX, clientY)) {
+      const picked = skyOverlay.pickStageNormalized(clientX, clientY);
+      if (!picked.valid) {
+        toast.showToast(
+          'Câmera apontada para fora do palco de fogos. Gire para o mar ou redefina a câmera.',
+          'warning',
+          4600,
+          {
+            label: 'Redefinir câmera',
+            onClick: () => cameraController.resetToDefault(),
+          }
+        );
+        return;
+      }
       const project = store.getProject();
-      const { nx, ny } = skyOverlay.clientToNormalizedSky(clientX, clientY);
       const startTime = snapTime(
         getBuilderPlayheadSec(),
         project.view.snapEnabled,
         project.view.zoomPxPerSec,
         altKey
       );
-      const dur = estimateTotalDuration(payload.type, ny);
+      const dur = estimateTotalDuration(payload.type, picked.ny);
       const alloc = store.findTrackForSkyDrop(startTime, dur);
       store.addCue({
         trackId: alloc.trackId,
@@ -498,8 +569,8 @@ const sidebar = new Sidebar({
         customColorHex:
           payload.color === 'custom' ? activeCustomColorHex : undefined,
         startTime,
-        x: nx,
-        y: ny,
+        x: picked.nx,
+        y: picked.ny,
         cueDurationSec: dur,
       });
       if (alloc.fellBackToHiddenLayer) {
@@ -519,19 +590,36 @@ const sidebar = new Sidebar({
 
 function syncEngineAndSidebarFromProject(): void {
   const { settings, view } = store.getProject();
+  sceneRenderer.setScenario(settings.scenario);
   sceneRenderer.setWaterEnabled(settings.waterEnabled);
   sidebar.setWaterEnabled(settings.waterEnabled);
+  sidebar.setScenarioWaterOverride(
+    getScenarioDefinition(settings.scenario).includesWaterSurface
+  );
+  cameraController.syncFromExternalPose(settings.camera);
+  topBar.syncCameraControls(
+    cameraController.isActive(),
+    cameraController.isCustomPose()
+  );
+  syncSandboxCameraButtons(
+    cameraController.isActive(),
+    cameraController.isCustomPose()
+  );
   audio.setMuted(settings.muted);
   sidebar.setMuted(settings.muted);
   topBar.setMuted(settings.muted);
   currentTimelineHeightPx = timeline.applyTimelineHeight(view.timelineHeightPx);
   syncDebugOverlayOffset();
+  skyOverlay.refreshLayout();
 }
 
 function setAppMode(next: AppMode): void {
   appMode = next;
   simAccumulator = 0;
   previewOverrideCueId = null;
+  if (next === 'play-show') {
+    cameraController.setActive(false);
+  }
   engine.setDeterministicMode(next !== 'sandbox');
   appEl.classList.remove('mode-builder', 'mode-sandbox', 'mode-play-show');
   appEl.classList.add(`mode-${next}`);
@@ -997,6 +1085,21 @@ const topBar = new TopBar({
     sidebar.setMuted(muted);
     return muted;
   },
+  onSelectScenario: (scenario) => {
+    store.updateSettings({ scenario });
+    const nextSettings = store.getProject().settings;
+    sceneRenderer.setScenario(nextSettings.scenario);
+    sidebar.setScenarioWaterOverride(
+      getScenarioDefinition(nextSettings.scenario).includesWaterSurface
+    );
+    cameraController.syncFromExternalPose(nextSettings.camera);
+  },
+  onToggleCameraMode: (active) => {
+    cameraController.setActive(active);
+  },
+  onResetCamera: () => {
+    cameraController.resetToDefault();
+  },
   onEnterSandbox: () => {
     if (playback.isRunning()) {
       handleStopPreview();
@@ -1041,7 +1144,19 @@ activeType = sidebar.getSelectedType();
 activeColor = sidebar.getSelectedColor();
 
 store.subscribe((project, isDirty) => {
+  sceneRenderer.setScenario(project.settings.scenario);
+  sidebar.setScenarioWaterOverride(
+    getScenarioDefinition(project.settings.scenario).includesWaterSurface
+  );
   topBar.syncProject(project, isDirty);
+  topBar.syncCameraControls(
+    cameraController.isActive(),
+    cameraController.isCustomPose()
+  );
+  syncSandboxCameraButtons(
+    cameraController.isActive(),
+    cameraController.isCustomPose()
+  );
   timeline.render(project);
   skyOverlay.render(project);
   mcpBridge.notifyManualEdit();
@@ -1111,7 +1226,7 @@ function triggerSandboxLaunch(clientX: number, clientY: number): void {
 }
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (appMode !== 'sandbox' || e.button !== 0) return;
+  if (appMode !== 'sandbox' || cameraController.isActive() || e.button !== 0) return;
   pointerDown = true;
   lastX = e.clientX;
   lastY = e.clientY;
@@ -1199,6 +1314,7 @@ window.addEventListener('keydown', (e) => {
     }
 
     if (e.key === 'Escape') {
+      if (cameraController.isActive()) return;
       store.updateView({ selectedCueId: null });
       return;
     }
@@ -1275,6 +1391,8 @@ function animate(now: number): void {
     }
   }
 
+  cameraController.update(dt);
+  sceneRenderer.updateScenario(dt, engine.getStats().emaDtMs);
   sceneRenderer.render();
 
   if (debugEl && appMode !== 'play-show') {

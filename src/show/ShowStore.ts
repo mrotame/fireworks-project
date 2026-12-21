@@ -21,16 +21,35 @@ import {
   sanitizeSwayIntensity,
 } from './RocketTrajectory';
 import {
+  CameraPose,
+  areCameraPosesEqual,
+  clampCameraPose,
+  isDefaultCameraPose,
+} from './CameraState';
+import {
+  DEFAULT_SCENARIO_ID,
+  ScenarioId,
+  isValidScenarioId,
+} from './ScenarioCatalog';
+import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
   SHOW_LIMITS,
   ShowCue,
   ShowLayer,
   ShowProject,
-  ShowSettings,
   ShowTrack,
   TimelineViewState,
 } from './ShowTypes';
+
+export interface UpdateSettingsPatch {
+  waterEnabled?: boolean;
+  loopShow?: boolean;
+  muted?: boolean;
+  scenario?: ScenarioId;
+  /** Pass CameraPose to set custom framing, or null to reset to default framing */
+  camera?: CameraPose | null;
+}
 
 export type ShowStoreListener = (project: ShowProject, isDirty: boolean) => void;
 
@@ -163,6 +182,7 @@ export function createDefaultShowProject(
       waterEnabled: false,
       loopShow: false,
       muted: false,
+      scenario: DEFAULT_SCENARIO_ID,
     },
     layers: [
       {
@@ -190,7 +210,17 @@ export function cloneShowProject(project: ShowProject): ShowProject {
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
     durationSec: project.durationSec,
-    settings: { ...project.settings },
+    settings: {
+      waterEnabled: project.settings.waterEnabled,
+      loopShow: project.settings.loopShow,
+      muted: project.settings.muted,
+      scenario: isValidScenarioId(project.settings.scenario)
+        ? project.settings.scenario
+        : DEFAULT_SCENARIO_ID,
+      ...(project.settings.camera
+        ? { camera: { ...project.settings.camera } }
+        : {}),
+    },
     layers: project.layers.map((l) => ({ ...l })),
     tracks: project.tracks.map((t) => ({ ...t })),
     cues: project.cues.map((c) => ({ ...c })),
@@ -360,6 +390,20 @@ export class ShowStore {
 
   public loadProject(loaded: ShowProject): void {
     const cloned = cloneShowProject(loaded);
+    if (!isValidScenarioId(cloned.settings.scenario)) {
+      cloned.settings.scenario = DEFAULT_SCENARIO_ID;
+    }
+    if (cloned.settings.camera) {
+      const clampedCam = clampCameraPose(
+        cloned.settings.camera,
+        cloned.settings.scenario
+      );
+      if (isDefaultCameraPose(clampedCam)) {
+        delete cloned.settings.camera;
+      } else {
+        cloned.settings.camera = clampedCam;
+      }
+    }
     cloned.cues.forEach((cue, idx) => {
       cue.seed = sanitizeSeed(cue.seed, deriveLegacyCueSeed(cue.id, idx));
       if (cue.colorPalette === 'custom') {
@@ -395,7 +439,7 @@ export class ShowStore {
     this.emit();
   }
 
-  public updateSettings(patch: Partial<ShowSettings>): void {
+  public updateSettings(patch: UpdateSettingsPatch): void {
     let changed = false;
     if (
       patch.waterEnabled !== undefined &&
@@ -414,6 +458,48 @@ export class ShowStore {
     if (patch.muted !== undefined && patch.muted !== this.project.settings.muted) {
       this.project.settings.muted = patch.muted;
       changed = true;
+    }
+    if (
+      patch.scenario !== undefined &&
+      isValidScenarioId(patch.scenario) &&
+      patch.scenario !== this.project.settings.scenario
+    ) {
+      this.project.settings.scenario = patch.scenario;
+      changed = true;
+      // Ensure any active custom camera satisfies coastal surface clearance when entering night-beach
+      if (this.project.settings.camera && patch.camera === undefined) {
+        const lifted = clampCameraPose(
+          this.project.settings.camera,
+          this.project.settings.scenario
+        );
+        if (isDefaultCameraPose(lifted)) {
+          delete this.project.settings.camera;
+        } else if (!areCameraPosesEqual(this.project.settings.camera, lifted)) {
+          this.project.settings.camera = lifted;
+        }
+      }
+    }
+    if (patch.camera !== undefined) {
+      if (patch.camera === null) {
+        if (this.project.settings.camera !== undefined) {
+          delete this.project.settings.camera;
+          changed = true;
+        }
+      } else {
+        const clamped = clampCameraPose(
+          patch.camera,
+          this.project.settings.scenario
+        );
+        const nextCam = isDefaultCameraPose(clamped) ? undefined : clamped;
+        if (!areCameraPosesEqual(this.project.settings.camera, nextCam)) {
+          if (nextCam === undefined) {
+            delete this.project.settings.camera;
+          } else {
+            this.project.settings.camera = nextCam;
+          }
+          changed = true;
+        }
+      }
     }
     if (!changed) return;
     this.touch();

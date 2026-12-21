@@ -139,5 +139,23 @@ describe('ShowDiagnostics (7 categories & inspectShow)', () => {
     expect(first.launchAngleMode).toBe('fixed');
     expect(first.swayIntensity).toBe(0);
     expect(first.swayMode).toBe('fixed');
+
+    // Verify scenario & cameraView exposure in inspectShow
+    expect(updatedSummary.settings.scenario).toBe('black');
+    expect(updatedSummary.cameraView.mode).toBe('default');
+    store.updateSettings({
+      scenario: 'night-beach',
+      camera: { x: 12, y: 24, z: 52, yawDeg: -15, pitchDeg: -4 },
+    });
+    const beachSummary = inspectShow(store.getProject());
+    expect(beachSummary.settings.scenario).toBe('night-beach');
+    expect(beachSummary.cameraView.mode).toBe('custom');
+    expect(beachSummary.cameraView.pose).toMatchObject({
+      x: 12,
+      y: 24,
+      z: 52,
+      yawDeg: -15,
+      pitchDeg: -4,
+    });
   });
 });

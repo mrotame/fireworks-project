@@ -6,6 +6,12 @@ import {
   FireworkTypeId,
   RGB,
 } from '../types';
+import {
+  CAMERA_LIMITS,
+  CameraPose,
+  DEFAULT_CAMERA_POSE,
+} from './CameraState';
+import { SCENARIO_CATALOG, ScenarioDefinition } from './ScenarioCatalog';
 import { SHOW_LIMITS } from './ShowTypes';
 
 export type FireworkRole =
@@ -54,6 +60,7 @@ export interface ColorCatalogEntry {
 export interface PyroLabCatalog {
   fireworks: readonly FireworkCatalogEntry[];
   colors: readonly ColorCatalogEntry[];
+  scenarios: readonly ScenarioDefinition[];
   limits: {
     minDurationSec: number;
     maxDurationSec: number;
@@ -83,6 +90,14 @@ export interface PyroLabCatalog {
       max: number;
       zeroMeaning: string;
       autoRange: readonly [number, number];
+    };
+    camera: {
+      defaultPose: CameraPose;
+      x: { min: number; max: number };
+      y: { min: number; max: number; surfaceClearance: number };
+      z: { min: number; max: number };
+      yawDeg: { min: number; max: number; zeroMeaning: string };
+      pitchDeg: { min: number; max: number; zeroMeaning: string };
     };
   };
   coordinateGuide: {
@@ -574,6 +589,7 @@ export function getPyroLabCatalog(): PyroLabCatalog {
   cachedCatalog = {
     fireworks,
     colors,
+    scenarios: SCENARIO_CATALOG.map((s) => ({ ...s })),
     limits: {
       minDurationSec: SHOW_LIMITS.MIN_DURATION_SEC,
       maxDurationSec: SHOW_LIMITS.MAX_DURATION_SEC,
@@ -620,6 +636,27 @@ export function getPyroLabCatalog(): PyroLabCatalog {
           SHOW_LIMITS.AUTO_SWAY_MAX,
         ],
       },
+      camera: {
+        defaultPose: { ...DEFAULT_CAMERA_POSE },
+        x: { min: CAMERA_LIMITS.MIN_X, max: CAMERA_LIMITS.MAX_X },
+        y: {
+          min: CAMERA_LIMITS.MIN_Y,
+          max: CAMERA_LIMITS.MAX_Y,
+          surfaceClearance: CAMERA_LIMITS.SURFACE_CLEARANCE,
+        },
+        z: { min: CAMERA_LIMITS.MIN_Z, max: CAMERA_LIMITS.MAX_Z },
+        yawDeg: {
+          min: CAMERA_LIMITS.MIN_YAW_DEG,
+          max: CAMERA_LIMITS.MAX_YAW_DEG,
+          zeroMeaning:
+            '0° olha de frente para o mar/palco (-Z), +90° direita, -90° esquerda, ±180° costas',
+        },
+        pitchDeg: {
+          min: CAMERA_LIMITS.MIN_PITCH_DEG,
+          max: CAMERA_LIMITS.MAX_PITCH_DEG,
+          zeroMeaning: '0° horizontal; positivo olha para cima, negativo olha para baixo',
+        },
+      },
     },
     coordinateGuide: {
       x: '0.04 (extrema esquerda) → 0.50 (centro do céu) → 0.96 (extrema direita)',
@@ -641,6 +678,7 @@ export function getPyroLabCatalog(): PyroLabCatalog {
       'Para efeito dramático em câmera lenta, aumente customAfterglowSec (ex.: 6s–10s em willow, kamuro ou falling-leaves) e opcionalmente customAscentSec (ex.: 2.0s–3.5s).',
       'Antes de finalizar, execute diagnose_show para detectar lacunas longas, acúmulo espacial, desequilíbrio horizontal ou camadas ocultas com fogos.',
       'Para trajetórias coreografadas em foguetes (leques, arcos curvos, disparos retos), informe launchX (0.04..0.96), launchAngleDeg (-60..60, onde 0 = vertical para cima) e swayIntensity (0 = totalmente reto até 1 = balanço máximo). Omitir mantém automático pela seed; em update_cues use null para voltar à seed.',
+      'Use update_show_settings ou create_show com scenario ("black" ou "night-beach") e camera ({ x, y, z, yawDeg, pitchDeg } ou null para redefinir) para escolher o cenário 3D e o enquadramento do palco.',
     ],
   };
 

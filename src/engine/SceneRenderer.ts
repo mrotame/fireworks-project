@@ -24,6 +24,15 @@ import {
 import { CurlField3D } from './CurlField3D';
 import { GpuSparkRenderPass, GpuSparkSystem } from './GpuSparkSystem';
 import { RibbonRenderer } from './RibbonRenderer';
+import { NightBeachScenario } from './scenarios/NightBeachScenario';
+import {
+  CameraPose,
+  DEFAULT_CAMERA_POSE,
+  clampCameraPose,
+  getNightBeachSurfaceY,
+} from '../show/CameraState';
+import { DEFAULT_SCENARIO_ID, ScenarioId } from '../show/ScenarioCatalog';
+import { SHOW_LIMITS } from '../show/ShowTypes';
 
 export const MAX_SPARKS = 55000;
 export const MAX_SMOKE = 480;
@@ -58,11 +67,22 @@ export interface FlashBuffers {
   intensity: Float32Array;
 }
 
+export type StagePickResult =
+  | { valid: true; nx: number; ny: number }
+  | { valid: false; reason: 'behind-camera' | 'off-stage' };
+
 export class SceneRenderer {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
   public readonly composer: EffectComposer;
+
+  private readonly stageRefCamera: THREE.PerspectiveCamera;
+  private currentScenario: ScenarioId = DEFAULT_SCENARIO_ID;
+  private legacyWaterEnabled = false;
+  private currentCameraPose: CameraPose = { ...DEFAULT_CAMERA_POSE };
+  private readonly tmpVec3A = new THREE.Vector3();
+  private readonly tmpVec3B = new THREE.Vector3();
 
   public readonly sparkBuffers: SparkBuffers;
   public readonly smokeBuffers: SmokeBuffers;
@@ -86,6 +106,7 @@ export class SceneRenderer {
   private readonly statelessMat: THREE.ShaderMaterial;
   private readonly waterMat: THREE.ShaderMaterial;
   private readonly waterMesh: THREE.Mesh;
+  private nightBeachScenario: NightBeachScenario | null = null;
 
   private readonly sparkPosAttr: THREE.InstancedBufferAttribute;
   private readonly sparkPrevPosAttr: THREE.InstancedBufferAttribute;
@@ -145,7 +166,7 @@ export class SceneRenderer {
       powerPreference: 'high-performance',
       antialias: false,
       stencil: false,
-      depth: false,
+      depth: true,
       alpha: false,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -157,15 +178,27 @@ export class SceneRenderer {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x000000);
 
-    this.camera = new THREE.PerspectiveCamera(
-      48,
-      window.innerWidth / Math.max(window.innerHeight, 1),
-      0.5,
-      400
+    const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+    // 75° vertical FOV (+25% over 60°) and 16000 far plane for true wide-angle 10km coastal horizons
+    this.camera = new THREE.PerspectiveCamera(75, aspect, 0.8, 16000);
+    this.camera.rotation.order = 'YXZ';
+
+    this.stageRefCamera = new THREE.PerspectiveCamera(75, aspect, 0.8, 16000);
+    this.stageRefCamera.rotation.order = 'YXZ';
+    this.stageRefCamera.position.set(
+      DEFAULT_CAMERA_POSE.x,
+      DEFAULT_CAMERA_POSE.y,
+      DEFAULT_CAMERA_POSE.z
     );
-    this.camera.position.set(0, 17, 66);
-    this.camera.lookAt(0, 22, 0);
-    this.camera.updateMatrixWorld();
+    this.stageRefCamera.rotation.set(
+      THREE.MathUtils.degToRad(DEFAULT_CAMERA_POSE.pitchDeg),
+      THREE.MathUtils.degToRad(-DEFAULT_CAMERA_POSE.yawDeg),
+      0,
+      'YXZ'
+    );
+    this.stageRefCamera.updateMatrixWorld();
+
+    this.applyCameraPose(DEFAULT_CAMERA_POSE);
 
     // HDR EffectComposer -> (optional GpuSparkRenderPass) -> Mipmap Bloom -> AgX
     this.composer = new EffectComposer(this.renderer, {
@@ -451,25 +484,91 @@ export class SceneRenderer {
     if (!sys) return null;
 
     this.gpuSparks = sys;
-    this.gpuSparks.setWaterEnabled(this.waterMesh.visible, WATER_Y, SOFT_PARTICLE_SCALE);
+    this.gpuSparks.setWaterEnabled(
+      this.isSurfaceWaterActive(),
+      WATER_Y,
+      SOFT_PARTICLE_SCALE
+    );
     this.gpuSparkPass = new GpuSparkRenderPass(sys, this.camera);
     // Insert between RenderPass (index 0) and EffectPass (index 1)
     this.composer.addPass(this.gpuSparkPass, 1);
     return sys;
   }
 
+  public isSurfaceWaterActive(): boolean {
+    return this.currentScenario === 'night-beach' || this.legacyWaterEnabled;
+  }
+
   public isWaterEnabled(): boolean {
-    return this.waterMesh.visible;
+    return this.isSurfaceWaterActive();
+  }
+
+  public isLegacyWaterEnabled(): boolean {
+    return this.legacyWaterEnabled;
+  }
+
+  public getScenario(): ScenarioId {
+    return this.currentScenario;
+  }
+
+  public setScenario(scenario: ScenarioId): void {
+    if (this.currentScenario === scenario) return;
+    this.currentScenario = scenario;
+    if (scenario === 'night-beach') {
+      if (!this.nightBeachScenario) {
+        this.nightBeachScenario = new NightBeachScenario(
+          this.lightPosUniform,
+          this.lightColorUniform
+        );
+        this.scene.add(this.nightBeachScenario.getObject3D());
+      }
+      this.nightBeachScenario.setVisible(true);
+      // Enforce coastal floor clearance on active camera immediately
+      this.applyCameraPose(this.currentCameraPose);
+    } else {
+      this.nightBeachScenario?.setVisible(false);
+    }
+    this.syncWaterVisibility();
+  }
+
+  public updateScenario(dt: number, emaDtMs?: number): void {
+    if (this.currentScenario === 'night-beach') {
+      this.nightBeachScenario?.update(dt, emaDtMs);
+    }
+  }
+
+  public applyCameraPose(pose: CameraPose): void {
+    const safe = clampCameraPose(pose, this.currentScenario);
+    this.currentCameraPose = safe;
+    this.camera.position.set(safe.x, safe.y, safe.z);
+    this.camera.rotation.set(
+      THREE.MathUtils.degToRad(safe.pitchDeg),
+      -THREE.MathUtils.degToRad(safe.yawDeg),
+      0,
+      'YXZ'
+    );
+    this.camera.updateMatrixWorld();
+  }
+
+  public getCameraPose(): CameraPose {
+    return { ...this.currentCameraPose };
   }
 
   public setWaterEnabled(enabled: boolean): void {
-    this.waterMesh.visible = enabled;
-    const v = enabled ? 1.0 : 0.0;
+    this.legacyWaterEnabled = enabled;
+    this.syncWaterVisibility();
+  }
+
+  private syncWaterVisibility(): void {
+    this.waterMesh.visible =
+      this.currentScenario === 'black' && this.legacyWaterEnabled;
+    const surfaceActive = this.isSurfaceWaterActive();
+    const v = surfaceActive ? 1.0 : 0.0;
     this.smokeMat.uniforms.uWaterEnabled.value = v;
     this.sparkMat.uniforms.uWaterEnabled.value = v;
     this.statelessMat.uniforms.uWaterEnabled.value = v;
-    this.ribbons.setWaterEnabled(enabled, WATER_Y, SOFT_PARTICLE_SCALE);
-    this.gpuSparks?.setWaterEnabled(enabled, WATER_Y, SOFT_PARTICLE_SCALE);
+    this.ribbons.setWaterEnabled(surfaceActive, WATER_Y, SOFT_PARTICLE_SCALE);
+    this.gpuSparks?.setWaterEnabled(surfaceActive, WATER_Y, SOFT_PARTICLE_SCALE);
   }
 
   public spawnStateless(
@@ -782,13 +881,179 @@ export class SceneRenderer {
     const safeH = Math.max(height, 1);
     const pr = Math.min(window.devicePixelRatio, 2);
     const vh = safeH * pr;
+    const aspect = width / safeH;
     this.renderer.setPixelRatio(pr);
-    this.camera.aspect = width / safeH;
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
+    this.stageRefCamera.aspect = aspect;
+    this.stageRefCamera.updateProjectionMatrix();
+    this.stageRefCamera.updateMatrixWorld();
     this.composer.setSize(width, safeH);
     this.sparkMat.uniforms.uViewportHeight.value = vh;
     this.statelessMat.uniforms.uViewportHeight.value = vh;
     this.ribbons.setViewportHeight(vh);
+  }
+
+  /** Fixed canonical stage mapping (independent of active 3D viewing camera) */
+  public normalizedStageToWorld(
+    nx: number,
+    ny: number,
+    planeZ = 0
+  ): THREE.Vector3 {
+    this.ndc.x = nx * 2 - 1;
+    this.ndc.y = -(ny * 2 - 1);
+
+    this.raycaster.setFromCamera(this.ndc, this.stageRefCamera);
+    this.targetPlane.constant = -planeZ;
+
+    const hit = new THREE.Vector3();
+    this.raycaster.ray.intersectPlane(this.targetPlane, hit);
+    return hit;
+  }
+
+  public getStageBottomWorldY(planeZ = 0): number {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const h = Math.max(rect.height, window.innerHeight, 1);
+    const bottomNy = 1.0 + 24 / h;
+    return this.normalizedStageToWorld(0.5, bottomNy, planeZ).y;
+  }
+
+  public worldToNormalizedStage(world: THREE.Vector3): { nx: number; ny: number } {
+    this.tmpVec3A.copy(world).project(this.stageRefCamera);
+    return {
+      nx: (this.tmpVec3A.x + 1) * 0.5,
+      ny: (1 - this.tmpVec3A.y) * 0.5,
+    };
+  }
+
+  /** Projects a 3D world point to 2D client pixels using the active viewing camera */
+  public worldToScreen(world: THREE.Vector3): {
+    x: number;
+    y: number;
+    visible: boolean;
+  } {
+    this.tmpVec3A.copy(world).applyMatrix4(this.camera.matrixWorldInverse);
+    if (this.tmpVec3A.z >= -0.25) {
+      return { x: -9999, y: -9999, visible: false };
+    }
+    this.tmpVec3B.copy(world).project(this.camera);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const w = Math.max(rect.width, window.innerWidth, 1);
+    const h = Math.max(rect.height, window.innerHeight, 1);
+    const x = rect.left + (this.tmpVec3B.x * 0.5 + 0.5) * w;
+    const y = rect.top + (-this.tmpVec3B.y * 0.5 + 0.5) * h;
+    const visible = this.tmpVec3B.z >= -1 && this.tmpVec3B.z <= 1;
+    return { x, y, visible };
+  }
+
+  /** Projects a canonical stage normalized point (nx, ny) at z=planeZ to 2D client pixels */
+  public projectStageNormalizedToScreen(
+    nx: number,
+    ny: number,
+    planeZ = 0
+  ): { x: number; y: number; visible: boolean } {
+    const world = this.normalizedStageToWorld(nx, ny, planeZ);
+    return this.worldToScreen(world);
+  }
+
+  /** Raycasts from active viewing camera onto the canonical z=planeZ firework stage */
+  public screenToStageNormalized(
+    clientX: number,
+    clientY: number,
+    planeZ = 0
+  ): StagePickResult {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const w = Math.max(rect.width, window.innerWidth, 1);
+    const h = Math.max(rect.height, window.innerHeight, 1);
+    const sx = (clientX - rect.left) / w;
+    const sy = (clientY - rect.top) / h;
+
+    this.ndc.x = sx * 2 - 1;
+    this.ndc.y = -(sy * 2 - 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    this.targetPlane.constant = -planeZ;
+
+    const hit = this.raycaster.ray.intersectPlane(
+      this.targetPlane,
+      this.tmpVec3A
+    );
+    if (!hit) {
+      return { valid: false, reason: 'behind-camera' };
+    }
+
+    const rayDist = this.tmpVec3B
+      .copy(hit)
+      .sub(this.raycaster.ray.origin)
+      .dot(this.raycaster.ray.direction);
+    if (rayDist < 4 || rayDist > 420) {
+      return { valid: false, reason: 'off-stage' };
+    }
+
+    const { nx, ny } = this.worldToNormalizedStage(hit);
+    if (nx < -0.08 || nx > 1.08 || ny < -0.1 || ny > 1.06) {
+      return { valid: false, reason: 'off-stage' };
+    }
+
+    return {
+      valid: true,
+      nx: THREE.MathUtils.clamp(nx, SHOW_LIMITS.MIN_NORM_X, SHOW_LIMITS.MAX_NORM_X),
+      ny: THREE.MathUtils.clamp(ny, SHOW_LIMITS.MIN_NORM_Y, SHOW_LIMITS.MAX_NORM_Y),
+    };
+  }
+
+  /** Computes a natural 3D firework target for Modo Teste from any 360° camera angle */
+  public screenToSandboxTarget(
+    clientX: number,
+    clientY: number,
+    preferredZ = 0
+  ): { target: THREE.Vector3; bottomY: number } {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const w = Math.max(rect.width, window.innerWidth, 1);
+    const h = Math.max(rect.height, window.innerHeight, 1);
+    const sx = (clientX - rect.left) / w;
+    const sy = (clientY - rect.top) / h;
+
+    this.ndc.x = sx * 2 - 1;
+    this.ndc.y = -(sy * 2 - 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    this.targetPlane.constant = -preferredZ;
+
+    const hit = new THREE.Vector3();
+    const intersected = this.raycaster.ray.intersectPlane(this.targetPlane, hit);
+    if (intersected) {
+      const rayDist = this.tmpVec3B
+        .copy(hit)
+        .sub(this.raycaster.ray.origin)
+        .dot(this.raycaster.ray.direction);
+      if (
+        rayDist >= 14 &&
+        rayDist <= 190 &&
+        hit.y >= WATER_Y + 3 &&
+        Math.abs(hit.x) <= 135
+      ) {
+        return {
+          target: hit,
+          bottomY: this.getStageBottomWorldY(preferredZ),
+        };
+      }
+    }
+
+    // Fallback for sideways/reverse 360° sandbox viewing: project cleanly along view ray
+    const scenicDist = 66;
+    const target = this.raycaster.ray.origin
+      .clone()
+      .addScaledVector(this.raycaster.ray.direction, scenicDist);
+    const floorY =
+      this.currentScenario === 'night-beach'
+        ? getNightBeachSurfaceY(target.x, target.z)
+        : WATER_Y;
+    if (target.y < floorY + 14) {
+      target.y = floorY + 14;
+    }
+    return {
+      target,
+      bottomY: Math.max(WATER_Y + 0.5, floorY),
+    };
   }
 
   public screenToWorld(
@@ -799,7 +1064,7 @@ export class SceneRenderer {
     const rect = this.renderer.domElement.getBoundingClientRect();
     const nx = (clientX - rect.left) / Math.max(rect.width, 1);
     const ny = (clientY - rect.top) / Math.max(rect.height, 1);
-    return this.normalizedToWorld(nx, ny, planeZ);
+    return this.normalizedStageToWorld(nx, ny, planeZ);
   }
 
   public normalizedToWorld(
@@ -807,25 +1072,11 @@ export class SceneRenderer {
     ny: number,
     planeZ = 0
   ): THREE.Vector3 {
-    this.ndc.x = nx * 2 - 1;
-    this.ndc.y = -(ny * 2 - 1);
-
-    this.raycaster.setFromCamera(this.ndc, this.camera);
-    this.targetPlane.constant = -planeZ;
-
-    const hit = new THREE.Vector3();
-    this.raycaster.ray.intersectPlane(this.targetPlane, hit);
-    return hit;
+    return this.normalizedStageToWorld(nx, ny, planeZ);
   }
 
   public getBottomWorldY(planeZ = 0): number {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const bottomCenter = this.screenToWorld(
-      rect.left + rect.width * 0.5,
-      rect.bottom + 24,
-      planeZ
-    );
-    return bottomCenter.y;
+    return this.getStageBottomWorldY(planeZ);
   }
 
   public dispose(): void {
@@ -835,6 +1086,8 @@ export class SceneRenderer {
     }
     this.gpuSparks?.dispose();
     this.gpuSparks = null;
+    this.nightBeachScenario?.dispose();
+    this.nightBeachScenario = null;
     this.ribbons.dispose();
     this.smokeNoiseTex.dispose();
     this.gradientLutTex.dispose();

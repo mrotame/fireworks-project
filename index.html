@@ -27,8 +27,9 @@
         background: #000000;
       }
       [hidden],
-      #app.mode-builder #sandbox-return-btn,
-      #app.mode-builder #launch-hint {
+      #app.mode-builder #sandbox-controls,
+      #app.mode-builder #launch-hint,
+      #camera-hud-pill[hidden] {
         display: none !important;
       }
       #sidebar svg,
@@ -63,14 +64,46 @@
 
       <header id="top-bar" class="top-bar" aria-label="Barra de ações do show"></header>
 
-      <button
-        id="sandbox-return-btn"
-        class="sandbox-return-btn"
-        type="button"
-        title="Voltar ao Planejador de Shows"
-      >
-        ← Voltar ao Planejador
-      </button>
+      <div id="sandbox-controls" class="sandbox-controls" aria-label="Controles do Modo Teste">
+        <button
+          id="sandbox-camera-btn"
+          class="sandbox-pill-btn"
+          type="button"
+          aria-pressed="false"
+          title="Ativar ferramenta de câmera 3D para girar e mover em todas as dimensões"
+        >
+          <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+            <circle cx="12" cy="13" r="4"/>
+          </svg>
+          <span>Câmera 3D</span>
+        </button>
+        <button
+          id="sandbox-camera-reset-btn"
+          class="sandbox-pill-btn sandbox-pill-reset"
+          type="button"
+          title="Redefinir câmera para o enquadramento padrão"
+          hidden
+        >
+          Redefinir
+        </button>
+        <button
+          id="sandbox-return-btn"
+          class="sandbox-return-btn"
+          type="button"
+          title="Voltar ao Planejador de Shows"
+        >
+          ← Voltar ao Planejador
+        </button>
+      </div>
+
+      <div
+        id="camera-hud-pill"
+        class="camera-hud-pill"
+        role="region"
+        aria-label="Ferramenta de câmera 3D"
+        hidden
+      ></div>
 
       <aside id="sidebar" class="sidebar" aria-label="Controles de fogos de artifício">
         <header class="sidebar-header">

@@ -11,9 +11,22 @@ import {
   sanitizeLaunchX,
   sanitizeSwayIntensity,
 } from '../show/RocketTrajectory';
+import {
+  CAMERA_LIMITS,
+  CameraPose,
+  DEFAULT_CAMERA_POSE,
+  clampCameraPose,
+  resolveCameraView,
+} from '../show/CameraState';
+import {
+  SCENARIO_ORDER,
+  ScenarioId,
+  isValidScenarioId,
+} from '../show/ScenarioCatalog';
 import { decodeFwFile, encodeFwFile } from '../show/FwFormat';
 import {
   ShowStore,
+  UpdateSettingsPatch,
   cloneShowProject,
   isValidColorPalette,
   isValidFireworkType,
@@ -25,7 +38,6 @@ import {
   ShowCue,
   ShowLayer,
   ShowProject,
-  ShowSettings,
   ShowTrack,
 } from '../show/ShowTypes';
 import { McpDomainError } from './McpError';
@@ -33,10 +45,24 @@ import { DEFAULT_CUSTOM_COLOR_HEX, isValidHexColor, normalizeCustomColorHex } fr
 
 export type MutationSource = 'mcp' | 'browser';
 
+export interface McpCameraPatchInput {
+  x?: number;
+  y?: number;
+  z?: number;
+  yawDeg?: number;
+  pitchDeg?: number;
+}
+
 export interface CreateShowInput {
   title?: string;
   durationSec?: number;
-  settings?: Partial<ShowSettings>;
+  settings?: {
+    waterEnabled?: boolean;
+    loopShow?: boolean;
+    muted?: boolean;
+    scenario?: string;
+    camera?: McpCameraPatchInput;
+  };
   initialLayers?: string[];
 }
 
@@ -46,6 +72,8 @@ export interface UpdateShowSettingsInput {
   waterEnabled?: boolean;
   loopShow?: boolean;
   muted?: boolean;
+  scenario?: string;
+  camera?: McpCameraPatchInput | null;
 }
 
 export type ManageLayerInput =
@@ -194,6 +222,62 @@ export function validateCustomColorOrThrow(hex: string): string {
     );
   }
   return normalizeCustomColorHex(hex);
+}
+
+export function validateScenarioOrThrow(scenario: string): ScenarioId {
+  if (!isValidScenarioId(scenario)) {
+    throw new McpDomainError(
+      'INVALID_SCENARIO',
+      `Cenário inválido: "${scenario}".`,
+      `Use um dos cenários válidos: ${SCENARIO_ORDER.join(', ')}.`,
+      { validScenarios: SCENARIO_ORDER }
+    );
+  }
+  return scenario;
+}
+
+export function validateCameraPatchOrThrow(
+  patch: McpCameraPatchInput,
+  basePose: CameraPose,
+  scenario: ScenarioId
+): CameraPose {
+  const checkRange = (
+    name: keyof CameraPose,
+    val: number | undefined,
+    min: number,
+    max: number
+  ): void => {
+    if (val === undefined) return;
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max) {
+      throw new McpDomainError(
+        'INVALID_INPUT',
+        `Parâmetro de câmera "${name}" inválido (${String(val)}).`,
+        `Informe camera.${name} entre ${min} e ${max}.`
+      );
+    }
+  };
+
+  checkRange('x', patch.x, CAMERA_LIMITS.MIN_X, CAMERA_LIMITS.MAX_X);
+  checkRange('y', patch.y, CAMERA_LIMITS.MIN_Y, CAMERA_LIMITS.MAX_Y);
+  checkRange('z', patch.z, CAMERA_LIMITS.MIN_Z, CAMERA_LIMITS.MAX_Z);
+  checkRange('yawDeg', patch.yawDeg, CAMERA_LIMITS.MIN_YAW_DEG, CAMERA_LIMITS.MAX_YAW_DEG);
+  checkRange(
+    'pitchDeg',
+    patch.pitchDeg,
+    CAMERA_LIMITS.MIN_PITCH_DEG,
+    CAMERA_LIMITS.MAX_PITCH_DEG
+  );
+
+  return clampCameraPose(
+    {
+      x: patch.x ?? basePose.x,
+      y: patch.y ?? basePose.y,
+      z: patch.z ?? basePose.z,
+      yawDeg: patch.yawDeg ?? basePose.yawDeg,
+      pitchDeg: patch.pitchDeg ?? basePose.pitchDeg,
+    },
+    scenario
+  );
 }
 
 export function validateCoordinateOrThrow(
@@ -444,6 +528,19 @@ export class McpShowSession {
       }
     }
 
+    let validatedScenario: ScenarioId | undefined;
+    let validatedCamera: CameraPose | undefined;
+    if (input.settings?.scenario !== undefined) {
+      validatedScenario = validateScenarioOrThrow(input.settings.scenario);
+    }
+    if (input.settings?.camera !== undefined) {
+      validatedCamera = validateCameraPatchOrThrow(
+        input.settings.camera,
+        { ...DEFAULT_CAMERA_POSE },
+        validatedScenario ?? 'black'
+      );
+    }
+
     this.store.resetNew();
     this.lastSavedPath = null;
 
@@ -454,7 +551,25 @@ export class McpShowSession {
       this.store.setDuration(input.durationSec);
     }
     if (input.settings) {
-      this.store.updateSettings(input.settings);
+      const settingsPatch: UpdateSettingsPatch = {};
+      if (input.settings.waterEnabled !== undefined) {
+        settingsPatch.waterEnabled = input.settings.waterEnabled;
+      }
+      if (input.settings.loopShow !== undefined) {
+        settingsPatch.loopShow = input.settings.loopShow;
+      }
+      if (input.settings.muted !== undefined) {
+        settingsPatch.muted = input.settings.muted;
+      }
+      if (validatedScenario !== undefined) {
+        settingsPatch.scenario = validatedScenario;
+      }
+      if (validatedCamera !== undefined) {
+        settingsPatch.camera = validatedCamera;
+      }
+      if (Object.keys(settingsPatch).length > 0) {
+        this.store.updateSettings(settingsPatch);
+      }
     }
 
     if (input.initialLayers && input.initialLayers.length > 0) {
@@ -468,7 +583,10 @@ export class McpShowSession {
     return this.bumpRevision('mcp');
   }
 
-  public updateSettings(input: UpdateShowSettingsInput): number {
+  public updateSettings(input: UpdateShowSettingsInput): {
+    revision: number;
+    warnings: string[];
+  } {
     if (input.title !== undefined) {
       const trimmed = input.title.trim();
       if (trimmed.length === 0 || trimmed.length > SHOW_LIMITS.MAX_TITLE_LEN) {
@@ -495,7 +613,13 @@ export class McpShowSession {
       this.store.setDuration(input.durationSec);
     }
 
-    const settingsPatch: Partial<ShowSettings> = {};
+    const currentSettings = this.store.getProject().settings;
+    const targetScenario =
+      input.scenario !== undefined
+        ? validateScenarioOrThrow(input.scenario)
+        : currentSettings.scenario;
+
+    const settingsPatch: UpdateSettingsPatch = {};
     if (input.waterEnabled !== undefined) {
       settingsPatch.waterEnabled = input.waterEnabled;
     }
@@ -505,11 +629,40 @@ export class McpShowSession {
     if (input.muted !== undefined) {
       settingsPatch.muted = input.muted;
     }
+    if (input.scenario !== undefined) {
+      settingsPatch.scenario = targetScenario;
+    }
+    if (input.camera !== undefined) {
+      if (input.camera === null) {
+        settingsPatch.camera = null;
+      } else {
+        const basePose = resolveCameraView(
+          currentSettings.camera,
+          targetScenario
+        ).pose;
+        settingsPatch.camera = validateCameraPatchOrThrow(
+          input.camera,
+          basePose,
+          targetScenario
+        );
+      }
+    }
+
     if (Object.keys(settingsPatch).length > 0) {
       this.store.updateSettings(settingsPatch);
     }
 
-    return this.bumpRevision('mcp');
+    const warnings: string[] = [];
+    if (input.waterEnabled === true && targetScenario === 'night-beach') {
+      warnings.push(
+        'O cenário "night-beach" já possui oceano 3D e reflexos integrados; waterEnabled foi preservado para uso caso volte ao cenário "black".'
+      );
+    }
+
+    return {
+      revision: this.bumpRevision('mcp'),
+      warnings,
+    };
   }
 
   public manageLayer(input: ManageLayerInput): {
