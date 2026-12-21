@@ -1,4 +1,5 @@
 import { ColorPaletteId, FireworkTypeId } from '../types';
+import { DEFAULT_CUSTOM_COLOR_HEX, SEED_MAX, SEED_MIN } from './SeededRandom';
 
 export type AppMode = 'builder' | 'sandbox' | 'play-show';
 
@@ -36,6 +37,10 @@ export interface ShowCue {
   trackId: string;
   type: FireworkTypeId;
   colorPalette: ColorPaletteId;
+  /** Required lowercase #rrggbb hex when colorPalette === 'custom'; omitted otherwise */
+  customColorHex?: string;
+  /** Deterministic integer seed in [SHOW_LIMITS.MIN_SEED, SHOW_LIMITS.MAX_SEED] */
+  seed: number;
   startTime: number;
   /** Normalized sky X coordinate in [0.04, 0.96] (0 = left, 1 = right) */
   x: number;
@@ -123,6 +128,8 @@ export const COLOR_PALETTE_ORDER: readonly ColorPaletteId[] = [
   'violet',
   'silver',
   'multicolor',
+  'random',
+  'custom',
 ];
 
 export const SHOW_LIMITS = {
@@ -155,4 +162,7 @@ export const SHOW_LIMITS = {
   MIN_CUE_DURATION_SEC: 0.6,
   MAX_CUE_DURATION_SEC: 30.0,
   DEFAULT_CUE_DURATION_FALLBACK: 6.0,
+  MIN_SEED: SEED_MIN,
+  MAX_SEED: SEED_MAX,
+  DEFAULT_CUSTOM_COLOR_HEX,
 } as const;

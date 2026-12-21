@@ -13,10 +13,14 @@ export function burstPalm(ctx: BurstContext, p: BurstParams): void {
   const frondCount = 10;
   const baseAngle = rand(0, Math.PI * 2);
 
+  const isMetallicGold = p.palette === 'authentic' || p.palette === 'gold';
+  const frondCurve = isMetallicGold ? 1 : p.palette === 'silver' ? 6 : 0;
   const frondBaseColor =
-    p.palette === 'authentic' || p.palette === 'multicolor'
+    p.palette === 'authentic'
       ? GOLD_WARM
-      : mixRgb(GOLD_WARM, p.primary, 0.52);
+      : p.palette === 'gold'
+        ? mixRgb(GOLD_WARM, p.primary, 0.52)
+        : mixRgb(p.primary, GOLD_WARM, 0.08);
 
   for (let f = 0; f < frondCount; f++) {
     const azimuth =
@@ -35,7 +39,7 @@ export function burstPalm(ctx: BurstContext, p: BurstParams): void {
     const frondSpeed = rand(23, 28);
     const col =
       p.palette === 'multicolor'
-        ? mixRgb(GOLD_WARM, pickVivid(), 0.5)
+        ? jitterRgb(pickVivid(), 0.05)
         : jitterRgb(frondBaseColor, 0.05);
 
     const bundleSize = 6;
@@ -43,7 +47,9 @@ export function burstPalm(ctx: BurstContext, p: BurstParams): void {
       const isLeader = b === 0;
       const speedMul = isLeader ? 1.0 : rand(0.84, 0.97);
       const coneJitter = isLeader ? 0.01 : 0.048;
-      const headCol = isLeader ? mixRgb(col, SILVER_BRIGHT, 0.25) : col;
+      const headCol = isLeader
+        ? mixRgb(col, SILVER_BRIGHT, isMetallicGold ? 0.25 : 0.12)
+        : col;
       const shedRate = ctx.scaleShedRate(isLeader ? 58 : 30); // Q1=A: dense granular frond trail (no ribbons)
 
       const sx = p.cx + nx * 0.5;
@@ -55,7 +61,7 @@ export function burstPalm(ctx: BurstContext, p: BurstParams): void {
         (ny + rand(-coneJitter, coneJitter)) * frondSpeed * speedMul,
         (nz + rand(-coneJitter, coneJitter)) * frondSpeed * speedMul,
         rand(2.15, 2.75),
-        headCol.r, headCol.g, headCol.b, 1,
+        headCol.r, headCol.g, headCol.b, frondCurve,
         isLeader ? 0.42 : rand(0.24, 0.34),
         isLeader ? 1.65 : 1.15,
         isLeader ? 1.0 : 0.8,
@@ -68,7 +74,7 @@ export function burstPalm(ctx: BurstContext, p: BurstParams): void {
         shedRate,
         rand(0.75, 1.15),
         isLeader ? 0.2 : 0.14,
-        col.r, col.g, col.b, 1, 0.5
+        col.r, col.g, col.b, frondCurve, 0.5
       );
     }
   }
@@ -77,7 +83,9 @@ export function burstPalm(ctx: BurstContext, p: BurstParams): void {
   const coreColor =
     p.palette === 'authentic'
       ? { r: 0.22, g: 1.0, b: 0.5 }
-      : getComplementary(p.primary);
+      : p.palette === 'random'
+        ? p.secondary
+        : getComplementary(p.primary);
   const coreCount = ctx.scaleCount(40);
   for (let c = 0; c < coreCount; c++) {
     const a1 = rand(0, Math.PI * 2);
@@ -112,6 +120,8 @@ export function burstPistil(ctx: BurstContext, p: BurstParams): void {
   const outerCount = ctx.scaleCount(195);
   const outerSpeed = rand(30, 35);
   const outerShed = ctx.scaleShedRate(24);
+  const isClassic = p.palette === 'authentic' || p.palette === 'gold';
+  const outerCurve = isClassic ? 5 : p.palette === 'silver' ? 6 : 0;
 
   for (let i = 0; i < outerCount; i++) {
     const dir = ctx.fibonacciDirection(i, outerCount, quatOuter, 0.07);
@@ -120,7 +130,9 @@ export function burstPistil(ctx: BurstContext, p: BurstParams): void {
       p.palette === 'multicolor'
         ? jitterRgb(pickVivid(), 0.05)
         : jitterRgb(p.primary, 0.06);
-    const tailCol = mixRgb(col, GOLD_WARM, 0.35);
+    const tailCol = isClassic
+      ? mixRgb(col, GOLD_WARM, 0.35)
+      : mixRgb(col, GOLD_WARM, 0.12);
 
     const idx = ctx.sparks.spawn(
       p.cx + dir.x * 0.4,
@@ -128,11 +140,11 @@ export function burstPistil(ctx: BurstContext, p: BurstParams): void {
       p.cz + dir.z * 0.4,
       dir.x * speed, dir.y * speed, dir.z * speed,
       rand(1.9, 2.35),
-      col.r, col.g, col.b, 5,
+      col.r, col.g, col.b, outerCurve,
       rand(0.24, 0.32), rand(1.15, 1.45), 0.95, 0.058,
       0.082, 0.42, 0.78, 0.45
     );
-    ctx.sparks.setTrail(idx, outerShed, 0.42, 0.12, tailCol.r, tailCol.g, tailCol.b, 5, 0);
+    ctx.sparks.setTrail(idx, outerShed, 0.42, 0.12, tailCol.r, tailCol.g, tailCol.b, outerCurve, 0);
   }
 
   const quatInner = ctx.randomOrientation();
@@ -176,13 +188,14 @@ export function burstStrobe(ctx: BurstContext, p: BurstParams): void {
   const baseSpeed = rand(23, 29);
   const shed = ctx.scaleShedRate(5);
 
+  const silverTint = p.palette === 'authentic' ? 0.25 : 0.08;
   for (let i = 0; i < count; i++) {
     const dir = ctx.fibonacciDirection(i, count, quat, 0.15);
     const speed = baseSpeed * rand(0.65, 1.12);
     const starCol =
       p.palette === 'multicolor'
-        ? mixRgb(pickVivid(), SILVER_BRIGHT, 0.38)
-        : mixRgb(jitterRgb(p.primary, 0.06), SILVER_BRIGHT, 0.25);
+        ? mixRgb(pickVivid(), SILVER_BRIGHT, 0.14)
+        : mixRgb(jitterRgb(p.primary, 0.05), SILVER_BRIGHT, silverTint);
 
     const idx = ctx.sparks.spawn(
       p.cx + dir.x * 0.4,

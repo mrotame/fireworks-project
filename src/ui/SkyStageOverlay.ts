@@ -131,9 +131,10 @@ export class SkyStageOverlay {
     w: number,
     h: number
   ): HTMLDivElement {
-    const color = resolveCueColorHex(cue.type, cue.colorPalette);
+    const color = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);
     const el = document.createElement('div');
     el.className = isSelected ? 'sky-marker selected' : 'sky-marker';
+    if (cue.colorPalette === 'random') el.classList.add('random-color');
     el.style.setProperty('--marker-color', color);
     el.style.left = `${cue.x * w}px`;
     el.style.top = `${cue.y * h}px`;

@@ -1,10 +1,11 @@
 import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../engine/presets';
 import { AppMode, ColorPaletteId, FireworkTypeId } from '../types';
 import { resolveCueColorHex } from '../show/FireworkTiming';
+import { DEFAULT_CUSTOM_COLOR_HEX, normalizeCustomColorHex } from '../show/SeededRandom';
 
 export interface SidebarCallbacks {
   onSelectType(id: FireworkTypeId): void;
-  onSelectColor(id: ColorPaletteId): void;
+  onSelectColor(id: ColorPaletteId, customColorHex?: string): void;
   onToggleMute(): boolean;
   onToggleWater(enabled: boolean): void;
   isShortcutsDisabled?(): boolean;
@@ -104,6 +105,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export class Sidebar {
   private selectedType: FireworkTypeId = 'chrysanthemum';
   private selectedColor: ColorPaletteId = 'authentic';
+  private customColorHex = DEFAULT_CUSTOM_COLOR_HEX;
   private waterEnabled = false;
 
   private readonly sidebarEl: HTMLElement;
@@ -161,6 +163,10 @@ export class Sidebar {
 
   public getSelectedColor(): ColorPaletteId {
     return this.selectedColor;
+  }
+
+  public getSelectedCustomColorHex(): string {
+    return this.customColorHex;
   }
 
   public setWaterEnabled(enabled: boolean): void {
@@ -245,14 +251,19 @@ export class Sidebar {
   private renderColorPalette(): void {
     this.paletteEl.innerHTML = '';
     for (const opt of COLOR_OPTIONS) {
+      if (opt.id === 'custom') continue;
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'color-swatch';
+      btn.className =
+        opt.id === 'random' ? 'color-swatch color-swatch-random' : 'color-swatch';
       btn.title = `${opt.label} — ${opt.chemical}`;
       btn.setAttribute('aria-label', `${opt.label} (${opt.chemical})`);
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', 'false');
       btn.style.setProperty('--swatch', opt.swatchCss);
+      if (opt.id === 'random') {
+        btn.textContent = '?';
+      }
 
       btn.addEventListener('click', () => {
         this.selectColor(opt.id);
@@ -261,6 +272,43 @@ export class Sidebar {
       this.paletteEl.appendChild(btn);
       this.colorButtons.set(opt.id, btn);
     }
+
+    // Free Color Picker swatch (custom)
+    const customBtn = document.createElement('button');
+    customBtn.type = 'button';
+    customBtn.className = 'color-swatch color-swatch-custom';
+    customBtn.title = 'Cor livre — escolher qualquer cor';
+    customBtn.setAttribute('aria-label', 'Cor livre (color picker)');
+    customBtn.setAttribute('role', 'radio');
+    customBtn.setAttribute('aria-checked', 'false');
+    customBtn.style.setProperty('--swatch', this.customColorHex);
+    const picker = document.createElement('input');
+    picker.type = 'color';
+    picker.className = 'color-picker-input';
+    picker.value = this.customColorHex;
+    picker.setAttribute('aria-label', 'Selecionar cor livre');
+    picker.addEventListener('input', () => {
+      this.customColorHex = normalizeCustomColorHex(picker.value);
+      customBtn.style.setProperty('--swatch', this.customColorHex);
+      this.selectColor('custom');
+    });
+    picker.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.selectColor('custom');
+    });
+    customBtn.addEventListener('click', () => {
+      this.selectColor('custom');
+      picker.click();
+    });
+    // Purely visual affordance: marks the free-color swatch (pointer-events: none).
+    const pickerGlyph = document.createElement('span');
+    pickerGlyph.className = 'color-picker-glyph';
+    pickerGlyph.setAttribute('aria-hidden', 'true');
+    pickerGlyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+    customBtn.appendChild(pickerGlyph);
+    customBtn.appendChild(picker);
+    this.paletteEl.appendChild(customBtn);
+    this.colorButtons.set('custom', customBtn);
 
     const caption = document.createElement('div');
     caption.className = 'color-caption';
@@ -271,7 +319,11 @@ export class Sidebar {
 
   private createDragGhost(type: FireworkTypeId, clientX: number, clientY: number): void {
     const preset = FIREWORK_PRESETS.find((p) => p.id === type);
-    const hex = resolveCueColorHex(type, this.selectedColor);
+    const hex = resolveCueColorHex(
+      type,
+      this.selectedColor,
+      this.customColorHex
+    );
     const ghost = document.createElement('div');
     ghost.className = 'fw-drag-ghost';
     ghost.style.setProperty('--ghost-color', hex);
@@ -405,10 +457,14 @@ export class Sidebar {
     const opt = COLOR_OPTIONS.find((c) => c.id === id);
     if (opt) {
       this.colorCaptionLabel.textContent = opt.label;
-      this.colorCaptionChem.textContent = opt.chemical;
+      this.colorCaptionChem.textContent =
+        id === 'custom' ? this.customColorHex : opt.chemical;
     }
 
-    this.callbacks.onSelectColor(id);
+    this.callbacks.onSelectColor(
+      id,
+      id === 'custom' ? this.customColorHex : undefined
+    );
   }
 
   private updateMuteUi(isMuted: boolean): void {

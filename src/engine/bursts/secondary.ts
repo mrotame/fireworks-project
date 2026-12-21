@@ -6,6 +6,7 @@ import {
   mixRgb,
   pickVivid,
   rand,
+  rngNext,
 } from '../presets';
 import {
   BEHAVIOR_CRACKLE,
@@ -111,6 +112,9 @@ export function burstCrackling(ctx: BurstContext, p: BurstParams): void {
   const baseSpeed = rand(25, 31);
   const shed = ctx.scaleShedRate(24);
 
+  const isMetallicGold = p.palette === 'authentic' || p.palette === 'gold';
+  const crackleCurve = isMetallicGold ? 3 : p.palette === 'silver' ? 6 : 0;
+
   for (let i = 0; i < count; i++) {
     const dir = ctx.fibonacciDirection(i, count, quat, 0.1);
     const speed = baseSpeed * rand(0.86, 1.14);
@@ -118,7 +122,9 @@ export function burstCrackling(ctx: BurstContext, p: BurstParams): void {
       p.palette === 'multicolor'
         ? jitterRgb(pickVivid(), 0.05)
         : jitterRgb(p.primary, 0.06);
-    const tailCol = mixRgb(GOLD_WARM, col, 0.4);
+    const tailCol = isMetallicGold
+      ? mixRgb(GOLD_WARM, col, 0.4)
+      : mixRgb(col, GOLD_WARM, 0.15);
     const trigger = rand(0.75, 1.3);
 
     const idx = ctx.sparks.spawn(
@@ -127,11 +133,11 @@ export function burstCrackling(ctx: BurstContext, p: BurstParams): void {
       p.cz + dir.z * 0.4,
       dir.x * speed, dir.y * speed, dir.z * speed,
       trigger + 0.08,
-      col.r, col.g, col.b, 3,
+      col.r, col.g, col.b, crackleCurve,
       rand(0.24, 0.32), 1.3, 0.9, 0.06,
       0.088, 0.45, 0.8, 0.7
     );
-    ctx.sparks.setTrail(idx, shed, 0.38, 0.12, tailCol.r, tailCol.g, tailCol.b, 5, 0);
+    ctx.sparks.setTrail(idx, shed, 0.38, 0.12, tailCol.r, tailCol.g, tailCol.b, isMetallicGold ? 5 : crackleCurve, 0);
     ctx.sparks.setBehavior(idx, BEHAVIOR_CRACKLE, trigger);
     ctx.sparks.setPan(idx, p.pan);
   }
@@ -160,7 +166,7 @@ export function triggerCrackleBurst(ctx: BurstContext, index: number): void {
   );
 
   // 7-9 chaotic darting titanium dragon-egg micro-sparks
-  const microCount = 7 + Math.floor(Math.random() * 3);
+  const microCount = 7 + Math.floor(rngNext() * 3);
   for (let m = 0; m < microCount; m++) {
     const a1 = rand(0, Math.PI * 2);
     const a2 = Math.acos(rand(-1, 1));
@@ -192,7 +198,7 @@ export function triggerCrackleBurst(ctx: BurstContext, index: number): void {
 }
 
 export function burstMultiBreak(ctx: BurstContext, p: BurstParams): void {
-  const remaining = p.breaksRemaining ?? (Math.random() < 0.5 ? 2 : 3);
+  const remaining = p.breaksRemaining ?? (rngNext() < 0.5 ? 2 : 3);
   const count = ctx.scaleCount(remaining === 1 ? 190 : 145);
   const baseSpeed = remaining === 1 ? rand(28, 33) : rand(21, 26);
   const quat = ctx.randomOrientation();
@@ -291,6 +297,8 @@ export function burstTimeRain(ctx: BurstContext, p: BurstParams): void {
   // Q2=A: Time Rain redesigned as delayed descending golden curtain (distinct from Crackling)
   const baseSpeed = rand(20, 26);
   const shed = ctx.scaleShedRate(22);
+  const isMetallicGold = p.palette === 'authentic' || p.palette === 'gold';
+  const rainCurve = isMetallicGold ? 1 : p.palette === 'silver' ? 6 : 0;
 
   for (let i = 0; i < count; i++) {
     const dir = ctx.fibonacciDirection(i, count, quat, 0.12);
@@ -307,16 +315,16 @@ export function burstTimeRain(ctx: BurstContext, p: BurstParams): void {
       p.cz + dir.z * 0.4,
       dir.x * speed, dir.y * speed, dir.z * speed,
       rand(3.0, 3.85),
-      col.r, col.g, col.b, 1,
+      col.r, col.g, col.b, rainCurve,
       rand(0.22, 0.30), 1.25, 0.88, 0.068,
       0.08, 0.4, 1.05, 0.65
     );
-    ctx.sparks.setTrail(idx, shed, 0.52, 0.12, col.r, col.g, col.b, 1, 0);
+    ctx.sparks.setTrail(idx, shed, 0.52, 0.12, col.r, col.g, col.b, rainCurve, 0);
     ctx.sparks.setBehavior(
       idx,
       BEHAVIOR_TIMERAIN,
       rand(1.15, 1.55),
-      Math.random() < 0.5 ? 3 : 4
+      rngNext() < 0.5 ? 3 : 4
     );
     ctx.sparks.setPan(idx, p.pan);
   }

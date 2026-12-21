@@ -1,7 +1,13 @@
 import './style.css';
 import { FireworkAudio } from './audio/FireworkAudio';
-import { FireworkEngine } from './engine/FireworkEngine';
+import { FIXED_SIM_DT, FireworkEngine } from './engine/FireworkEngine';
 import { SceneRenderer } from './engine/SceneRenderer';
+import { FULL_SPECTRUM_COLORS } from './engine/presets';
+import {
+  DEFAULT_CUSTOM_COLOR_HEX,
+  RandomColorDeck,
+  generateRandomSeed,
+} from './show/SeededRandom';
 import { DoubleEscGuard } from './show/DoubleEscGuard';
 import { resolveCueTiming } from './show/FireworkTiming';
 import {
@@ -10,10 +16,18 @@ import {
   decodeFwFile,
   encodeFwFile,
 } from './show/FwFormat';
-import { ShowPlayback } from './show/ShowPlayback';
+import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
 import { ShowStore } from './show/ShowStore';
 import { SHOW_LIMITS } from './show/ShowTypes';
 import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
+import { FileDropOverlay } from './ui/FileDropOverlay';
+import { CueContextMenu } from './ui/CueContextMenu';
+import {
+  McpBridgeClient,
+  PreviewCommandAction,
+  PreviewCommandOutcome,
+  extractAndStripMcpParamsFromUrl,
+} from './ui/McpBridgeClient';
 import { Sidebar } from './ui/Sidebar';
 import { SkyStageOverlay } from './ui/SkyStageOverlay';
 import { TimelineView } from './ui/TimelineView';
@@ -25,6 +39,16 @@ const TIMELINE_HEIGHT_STORAGE_KEY = 'pyrolab.timelineHeightPx';
 const params = new URLSearchParams(window.location.search);
 const forceCpu = params.get('cpu') === '1';
 const showDebug = params.get('debug') === '1';
+const initialMcpParams = extractAndStripMcpParamsFromUrl(
+  window.location.href,
+  (cleanUrl) => {
+    try {
+      window.history.replaceState(null, '', cleanUrl);
+    } catch {
+      // Ignore history restrictions
+    }
+  }
+);
 
 const appEl = document.getElementById('app')!;
 const canvas = document.getElementById('fireworks-canvas') as HTMLCanvasElement;
@@ -37,9 +61,25 @@ const store = new ShowStore();
 const toast = new ToastOverlay();
 const escGuard = new DoubleEscGuard();
 
+new FileDropOverlay({
+  isDropEnabled: () => appMode === 'builder',
+  onDropFwFile: (file) => {
+    void handleOpenFile(file);
+  },
+  onRejectInvalidFile: (filename) => {
+    toast.showToast(
+      `Formato inválido ("${filename}"): arraste um arquivo de show ".fw" do PyroLab.`,
+      'error',
+      4200
+    );
+  },
+});
+
 let appMode: AppMode = 'builder';
 let activeType: FireworkTypeId = 'chrysanthemum';
 let activeColor: ColorPaletteId = 'authentic';
+let activeCustomColorHex: string = DEFAULT_CUSTOM_COLOR_HEX;
+const sandboxRandomColorDeck = new RandomColorDeck(FULL_SPECTRUM_COLORS.length);
 let hasLaunchedSandboxOnce = false;
 let preShowPlayheadSec = 0;
 let exitingFullscreenProgrammatically = false;
@@ -48,6 +88,29 @@ let lastX = 0;
 let lastY = 0;
 let holdTimer: number | null = null;
 let currentTimelineHeightPx: number = SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX;
+let simAccumulator = 0;
+let previewOverrideCueId: string | null = null;
+
+function syncBuilderSkyToPlayhead(forceRebuild = false): void {
+  if (appMode !== 'builder') return;
+  if (playback.getState() === 'playing') return;
+
+  const project = store.getProject();
+  if (previewOverrideCueId) {
+    const cue = project.cues.find((c) => c.id === previewOverrideCueId);
+    if (cue) {
+      engine.previewSingleCue(cue);
+      return;
+    }
+    previewOverrideCueId = null;
+  }
+
+  const targetSec =
+    playback.getMode() === 'preview'
+      ? playback.getCurrentTime()
+      : project.view.playheadSec;
+  engine.seekShowToTime(getVisibleShowCues(project), targetSec, forceRebuild);
+}
 
 function readStoredTimelineHeight(): number | null {
   try {
@@ -106,6 +169,8 @@ const playback = new ShowPlayback({
     engine.launchAtNormalizedPoint(cue.x, cue.y, cue.type, cue.colorPalette, {
       ascentSec: timing.hasAscent ? timing.ascentSec : undefined,
       particleTimeScale: timing.particleTimeScale,
+      seed: cue.seed,
+      customColorHex: cue.customColorHex,
     });
   },
   onTimeUpdate: (timeSec) => {
@@ -119,13 +184,20 @@ const playback = new ShowPlayback({
     if (appMode === 'builder') {
       topBar.syncPlaybackState(state);
     }
+    mcpBridge.notifyStatusChange();
   },
   onPreviewEnded: (resetPlayheadSec) => {
+    simAccumulator = 0;
     store.updateView({ playheadSec: resetPlayheadSec });
     timeline.setPlayheadFast(resetPlayheadSec);
     topBar.updateTimeReadout(resetPlayheadSec);
     topBar.syncPlaybackState('stopped');
     skyOverlay.updatePlayhead(resetPlayheadSec);
+    syncBuilderSkyToPlayhead(true);
+  },
+  onLoopRestart: () => {
+    simAccumulator = 0;
+    engine.reset(0);
   },
 });
 
@@ -139,6 +211,7 @@ const timeline = new TimelineView({
       trackId,
       type,
       colorPalette,
+      customColorHex: colorPalette === 'custom' ? activeCustomColorHex : undefined,
       startTime,
       cueDurationSec,
     });
@@ -149,11 +222,28 @@ const timeline = new TimelineView({
   onChangeCuePeak: (cueId, nextAscentSec) => {
     store.updateCuePeak(cueId, nextAscentSec);
   },
-  onResizeCueDuration: (cueId, nextTotalSec) => {
-    store.resizeCueDuration(cueId, nextTotalSec);
+  onResizeCueDuration: (cueId, nextTotalSec, peakRatio) => {
+    store.resizeCueDuration(cueId, nextTotalSec, peakRatio);
   },
-  onChangeCueColor: (cueId, colorPalette) => {
-    store.updateCue(cueId, { colorPalette });
+  onCueStartRejected: () => {
+    toast.showToast('Horário ocupado por outro bloco nesta faixa.');
+  },
+  onChangeCueColor: (cueId, colorPalette, customColorHex) => {
+    store.updateCue(cueId, { colorPalette, customColorHex });
+  },
+  onOpenCueContextMenu: (cueId, clientX, clientY) => {
+    if (appMode !== 'builder') return;
+    const cue = store.getProject().cues.find((c) => c.id === cueId);
+    if (!cue) return;
+    const playhead =
+      playback.getState() === 'stopped'
+        ? store.getProject().view.playheadSec
+        : playback.getCurrentTime();
+    const windowEnd = cue.startTime + resolveCueTiming(cue).totalDurationSec + 2;
+    previewOverrideCueId =
+      playhead >= cue.startTime - 1e-6 && playhead <= windowEnd ? null : cueId;
+    cueContextMenu.open(cueId, clientX, clientY);
+    syncBuilderSkyToPlayhead(true);
   },
   onDuplicateCue: (cueId, cueDurationSec) => {
     store.duplicateCue(cueId, cueDurationSec);
@@ -162,11 +252,15 @@ const timeline = new TimelineView({
     store.removeCue(cueId);
   },
   onScrubPlayhead: (timeSec) => {
+    previewOverrideCueId = null;
+    simAccumulator = 0;
+    const project = store.getProject();
     store.updateView({ playheadSec: timeSec });
     skyOverlay.updatePlayhead(timeSec);
     if (playback.getMode() === 'preview') {
-      playback.seekPreview(timeSec);
+      playback.seekPreview(timeSec, project);
     }
+    engine.seekShowToTime(getVisibleShowCues(project), timeSec);
   },
   onChangeZoom: (zoomPxPerSec) => {
     store.updateView({ zoomPxPerSec });
@@ -245,6 +339,39 @@ const timeline = new TimelineView({
   },
 });
 
+const cueContextMenu = new CueContextMenu({
+  getCue: (cueId) => store.getProject().cues.find((c) => c.id === cueId) ?? null,
+  onChangeType: (cueId, nextType) => {
+    const res = store.updateCue(cueId, { type: nextType });
+    if (!res) {
+      toast.showToast(
+        'Sem espaço livre na faixa para este tipo de fogo. Mova o próximo bloco ou escolha outro tipo.',
+        'warning',
+        3600
+      );
+      return false;
+    }
+    return res.type === nextType;
+  },
+  onChangeSeed: (cueId, seed) => {
+    store.updateCue(cueId, { seed });
+  },
+  onChangeColor: (cueId, palette, customColorHex) => {
+    store.updateCue(cueId, { colorPalette: palette, customColorHex });
+  },
+  onDuplicate: (cueId) => {
+    const cue = store.getProject().cues.find((c) => c.id === cueId);
+    if (cue) store.duplicateCue(cueId, resolveCueTiming(cue).totalDurationSec);
+  },
+  onDelete: (cueId) => {
+    store.removeCue(cueId);
+  },
+  onClose: () => {
+    previewOverrideCueId = null;
+    syncBuilderSkyToPlayhead(true);
+  },
+});
+
 const skyOverlay = new SkyStageOverlay({
   onSelectCue: (cueId) => {
     store.updateView({ selectedCueId: cueId });
@@ -258,8 +385,9 @@ const sidebar = new Sidebar({
   onSelectType: (id) => {
     activeType = id;
   },
-  onSelectColor: (id) => {
+  onSelectColor: (id, customColorHex) => {
     activeColor = id;
+    if (customColorHex) activeCustomColorHex = customColorHex;
   },
   onToggleMute: () => {
     const muted = audio.toggleMute();
@@ -299,6 +427,9 @@ function syncEngineAndSidebarFromProject(): void {
 
 function setAppMode(next: AppMode): void {
   appMode = next;
+  simAccumulator = 0;
+  previewOverrideCueId = null;
+  engine.setDeterministicMode(next !== 'sandbox');
   appEl.classList.remove('mode-builder', 'mode-sandbox', 'mode-play-show');
   appEl.classList.add(`mode-${next}`);
   sidebar.setMode(next);
@@ -309,22 +440,31 @@ function setAppMode(next: AppMode): void {
       currentTimelineHeightPx = timeline.reclampTimelineHeight();
       syncDebugOverlayOffset();
       skyOverlay.refreshLayout();
+      syncBuilderSkyToPlayhead(true);
     });
   } else {
     syncDebugOverlayOffset();
   }
+  mcpBridge.notifyStatusChange();
 }
 
 function handlePlayPreviewToggle(): void {
   if (appMode !== 'builder') return;
+  previewOverrideCueId = null;
   const st = playback.getState();
   if (st === 'playing') {
     playback.pause();
+    simAccumulator = 0;
+    store.updateView({ playheadSec: playback.getCurrentTime() });
     return;
   }
   if (st === 'paused') {
     audio.unlock();
-    playback.resume(store.getProject());
+    simAccumulator = 0;
+    const project = store.getProject();
+    // Ensure deterministic engine matches current playhead before resuming
+    engine.seekShowToTime(getVisibleShowCues(project), playback.getCurrentTime());
+    playback.resume(project);
     return;
   }
 
@@ -338,24 +478,40 @@ function handlePlayPreviewToggle(): void {
   }
 
   audio.unlock();
-  const started = playback.startPreview(project, project.view.playheadSec);
+  simAccumulator = 0;
+  const startAt =
+    project.view.playheadSec >= project.durationSec ? 0 : project.view.playheadSec;
+  const visibleCues = getVisibleShowCues(project);
+  // Pre-reconstruct cues that started strictly before startAt silently;
+  // cues starting exactly at startAt will fire with audio via startPreview()
+  const priorCues = visibleCues.filter((c) => c.startTime < startAt - 1e-6);
+  if (priorCues.length > 0) {
+    engine.seekShowToTime(priorCues, startAt, true);
+  } else {
+    engine.reset(Math.round(startAt / FIXED_SIM_DT) * FIXED_SIM_DT);
+  }
+
+  const started = playback.startPreview(project, startAt);
   if (!started) {
     toast.showToast(
       'Todos os fogos estão em camadas desativadas. Ative o ícone de olho de pelo menos uma camada.',
       'warning'
     );
+    syncBuilderSkyToPlayhead(true);
   }
 }
 
 function handleStopPreview(): void {
   if (playback.getMode() !== 'preview') return;
+  simAccumulator = 0;
+  previewOverrideCueId = null;
   const origin = playback.stop();
-  engine.reset();
   store.updateView({ playheadSec: origin });
   timeline.setPlayheadFast(origin);
   topBar.updateTimeReadout(origin);
   topBar.syncPlaybackState('stopped');
   skyOverlay.updatePlayhead(origin);
+  syncBuilderSkyToPlayhead(true);
 }
 
 function startPlayShow(): void {
@@ -517,6 +673,215 @@ async function handleNewShow(): Promise<void> {
   toast.showToast('Novo show criado.', 'info', 2200);
 }
 
+function handleUndoAiUpdate(): void {
+  const snapshot = mcpBridge.popUndoSnapshot();
+  if (!snapshot) return;
+  if (playback.isRunning()) {
+    playback.stop();
+  }
+  engine.reset();
+  store.loadProject(snapshot.previousProject);
+  if (snapshot.previousDirty) {
+    // Re-mark dirty subtly without losing edits
+    store.updateView({ playheadSec: snapshot.previousProject.view.playheadSec }, true);
+  }
+  syncEngineAndSidebarFromProject();
+  topBar.syncPlaybackState('stopped');
+  mcpBridge.notifyManualEdit();
+  toast.showToast('Alteração da IA desfeita.', 'info', 2600);
+}
+
+function handleMcpPreviewCommand(
+  action: PreviewCommandAction,
+  timeSec?: number
+): PreviewCommandOutcome {
+  if (appMode === 'play-show') {
+    return {
+      applied: false,
+      reason: 'play-show-active',
+      playheadSec: store.getProject().view.playheadSec,
+      playbackState: playback.getState(),
+    };
+  }
+  if (appMode !== 'builder') {
+    return {
+      applied: false,
+      reason: 'not-in-builder-mode',
+      playheadSec: store.getProject().view.playheadSec,
+      playbackState: playback.getState(),
+    };
+  }
+
+  const project = store.getProject();
+
+  if (action === 'seek') {
+    const target = Math.max(
+      0,
+      Math.min(project.durationSec, Number.isFinite(timeSec) ? timeSec! : 0)
+    );
+    previewOverrideCueId = null;
+    simAccumulator = 0;
+    store.updateView({ playheadSec: target });
+    timeline.setPlayheadFast(target);
+    topBar.updateTimeReadout(target);
+    skyOverlay.updatePlayhead(target);
+    if (playback.getMode() === 'preview') {
+      playback.seekPreview(target, project);
+    }
+    engine.seekShowToTime(getVisibleShowCues(project), target);
+    return {
+      applied: true,
+      playheadSec: target,
+      playbackState: playback.getState(),
+    };
+  }
+
+  if (action === 'pause_preview') {
+    if (playback.getState() === 'playing') {
+      playback.pause();
+    }
+    return {
+      applied: true,
+      playheadSec: playback.getCurrentTime(),
+      playbackState: playback.getState(),
+    };
+  }
+
+  if (action === 'stop_preview') {
+    handleStopPreview();
+    return {
+      applied: true,
+      playheadSec: store.getProject().view.playheadSec,
+      playbackState: playback.getState(),
+    };
+  }
+
+  // play_preview
+  if (project.cues.length === 0) {
+    return {
+      applied: false,
+      reason: 'empty-show',
+      playheadSec: project.view.playheadSec,
+      playbackState: playback.getState(),
+    };
+  }
+
+  const startAt =
+    timeSec !== undefined && Number.isFinite(timeSec)
+      ? Math.max(0, Math.min(project.durationSec, timeSec))
+      : project.view.playheadSec;
+
+  if (playback.isRunning()) {
+    playback.stop();
+  }
+  simAccumulator = 0;
+  previewOverrideCueId = null;
+  store.updateView({ playheadSec: startAt });
+  timeline.setPlayheadFast(startAt);
+  topBar.updateTimeReadout(startAt);
+  skyOverlay.updatePlayhead(startAt);
+
+  const visibleCues = getVisibleShowCues(project);
+  const priorCues = visibleCues.filter((c) => c.startTime < startAt - 1e-6);
+  if (priorCues.length > 0) {
+    engine.seekShowToTime(priorCues, startAt, true);
+  } else {
+    engine.reset(Math.round(startAt / FIXED_SIM_DT) * FIXED_SIM_DT);
+  }
+
+  audio.unlock();
+  const audioNeedsGesture = !audio.isUnlocked();
+  const started = playback.startPreview(project, startAt);
+  if (!started) {
+    return {
+      applied: false,
+      reason: 'no-visible-cues',
+      playheadSec: startAt,
+      playbackState: playback.getState(),
+    };
+  }
+  if (audioNeedsGesture) {
+    toast.showToast(
+      'Prévia iniciada pela IA — clique na tela para liberar o áudio.',
+      'info',
+      4200
+    );
+  }
+  return {
+    applied: true,
+    playheadSec: startAt,
+    playbackState: playback.getState(),
+    audioNeedsGesture,
+  };
+}
+
+function buildAiInstallPrompt(pageHref: string): string {
+  const guideUrl = new URL('mcp/install.md', pageHref).href;
+  const bundleUrl = new URL('mcp/pyrolab-mcp.mjs', pageHref).href;
+  return [
+    `Instale e configure o servidor MCP do PyroLab seguindo exatamente as instruções em ${guideUrl}.`,
+    `Pacote autossuficiente (zero npm install): ${bundleUrl}`,
+    'Depois de configurar, valide a instalação chamando a ferramenta get_pyrolab_catalog e me avise quando estiver pronto para criarmos shows de fogos personalizados.',
+  ].join('\n');
+}
+
+async function handleCopyAiInstallPrompt(): Promise<void> {
+  const prompt = buildAiInstallPrompt(window.location.href);
+  try {
+    await navigator.clipboard.writeText(prompt);
+    toast.showToast(
+      'Prompt de instalação copiado! Cole no seu agente de IA local.',
+      'success',
+      3800
+    );
+  } catch {
+    toast.showToast(
+      'Não foi possível copiar automaticamente. Abra o link "Guia de instalação (.md)".',
+      'warning',
+      4200
+    );
+  }
+}
+
+const mcpBridge = new McpBridgeClient({
+  getProject: () => store.getProject(),
+  isDirty: () => store.isDirty(),
+  getMode: () => appMode,
+  getPlaybackState: () => playback.getState(),
+  getPlayheadSec: () =>
+    playback.isRunning() ? playback.getCurrentTime() : store.getProject().view.playheadSec,
+  isAudioUnlocked: () => audio.isUnlocked(),
+  onApplyRemoteProject: (nextProject, summaryLabel) => {
+    if (playback.isRunning()) {
+      playback.stop();
+    }
+    engine.reset();
+    store.loadProject(nextProject);
+    syncEngineAndSidebarFromProject();
+    topBar.syncPlaybackState('stopped');
+    toast.showToast(`IA: ${summaryLabel}`, 'info', 6000, {
+      label: 'Desfazer',
+      onClick: handleUndoAiUpdate,
+    });
+  },
+  onPreviewCommand: handleMcpPreviewCommand,
+  onConnectionStateChange: (state, message) => {
+    topBar.syncMcpState(state);
+    if (message) {
+      const variant =
+        state === 'connected'
+          ? 'success'
+          : message.includes('inválido') || message.includes('não encontrado')
+            ? 'warning'
+            : 'info';
+      toast.showToast(message, variant, 4200);
+    }
+  },
+  onUndoStackChange: (count, latestLabel) => {
+    topBar.syncMcpUndoState(count, latestLabel);
+  },
+});
+
 const topBar = new TopBar({
   onTitleChange: (title) => store.setTitle(title),
   onPlayPreviewToggle: handlePlayPreviewToggle,
@@ -544,6 +909,16 @@ const topBar = new TopBar({
     void handleOpenFile(file);
   },
   onSaveFile: handleSaveFile,
+  onMcpConnect: (port, pairingCode) => {
+    void mcpBridge.connect(port, pairingCode);
+  },
+  onMcpDisconnect: () => {
+    mcpBridge.disconnect(false);
+  },
+  onMcpUndoAiUpdate: handleUndoAiUpdate,
+  onCopyAiInstallPrompt: () => {
+    void handleCopyAiInstallPrompt();
+  },
 });
 
 // Restore user's preferred timeline dock height without marking show dirty
@@ -560,6 +935,10 @@ store.subscribe((project, isDirty) => {
   topBar.syncProject(project, isDirty);
   timeline.render(project);
   skyOverlay.render(project);
+  mcpBridge.notifyManualEdit();
+  if (appMode === 'builder' && playback.getState() !== 'playing') {
+    syncBuilderSkyToPlayhead(false);
+  }
 });
 
 // Discreet ?debug=1 telemetry overlay (hidden during Play Show)
@@ -571,18 +950,27 @@ if (showDebug) {
   debugEl.style.cssText =
     'position:fixed;bottom:276px;right:12px;z-index:20;pointer-events:none;' +
     'font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;' +
-    'color:rgba(242,244,248,0.88);background:rgba(24,24,31,0.9);' +
-    'border:1px solid #323242;border-radius:6px;padding:6px 8px;';
+    'color:rgba(242,243,245,0.9);background:rgba(28,30,36,0.78);' +
+    'backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.15);' +
+    'border-radius:7px;padding:6px 8px;';
   appEl.appendChild(debugEl);
 }
 
 // Initial render
 topBar.syncProject(store.getProject(), store.isDirty());
+topBar.syncMcpState(mcpBridge.getState());
+topBar.syncMcpUndoState(0, null);
 timeline.render(store.getProject());
 skyOverlay.render(store.getProject());
 syncEngineAndSidebarFromProject();
 setAppMode('builder');
 topBar.syncMeasuredHeight();
+
+// If opened via AI pairing link (?mcpPort=...&mcpToken=...), prefill and open popover
+// without auto-connecting (user must explicitly click "Conectar" per FR-014)
+if (initialMcpParams) {
+  topBar.prefillAndOpenMcpPopover(initialMcpParams.port, initialMcpParams.token);
+}
 
 // =========================================================================
 // Sandbox (Modo Teste) Free Click-to-Launch & Hold Barrage (identical to MVP)
@@ -604,7 +992,13 @@ function triggerSandboxLaunch(clientX: number, clientY: number): void {
     launchHint?.classList.add('hidden');
   }
   spawnClickRipple(clientX, clientY);
-  engine.launchAtScreenPoint(clientX, clientY, activeType, activeColor);
+  const forcedSpectrumIndex =
+    activeColor === 'random' ? sandboxRandomColorDeck.nextIndex() : undefined;
+  engine.launchAtScreenPoint(clientX, clientY, activeType, activeColor, {
+    seed: generateRandomSeed(),
+    customColorHex: activeColor === 'custom' ? activeCustomColorHex : undefined,
+    forcedSpectrumIndex,
+  });
 }
 
 canvas.addEventListener('pointerdown', (e) => {
@@ -711,6 +1105,7 @@ window.addEventListener('resize', () => {
 });
 
 window.addEventListener('beforeunload', () => {
+  mcpBridge.disconnect(true);
   sceneRenderer.dispose();
   audio.dispose();
 });
@@ -729,11 +1124,48 @@ function animate(now: number): void {
     toast.setEscConfirmationVisible(false);
   }
 
-  if (playback.isRunning()) {
-    playback.step(dt, () => engine.isIdle());
+  if (appMode === 'sandbox') {
+    engine.update(dt);
+  } else if (appMode === 'play-show') {
+    // Fixed-timestep deterministic lockstep for 100% reproducible Play Show
+    simAccumulator += dt;
+    let stepped = false;
+    let guard = 0;
+    while (simAccumulator >= FIXED_SIM_DT && guard < 6) {
+      simAccumulator -= FIXED_SIM_DT;
+      engine.stepSimulation(FIXED_SIM_DT, false);
+      if (playback.isRunning()) {
+        playback.step(FIXED_SIM_DT, () => engine.isIdle());
+      }
+      stepped = true;
+      guard++;
+    }
+    if (stepped) {
+      engine.commitToRenderer();
+    }
+  } else {
+    // Builder mode: advance simulation ONLY while Play Preview is actively playing.
+    // When paused or stopped (editing), engine & uTime stay completely frozen!
+    if (playback.getState() === 'playing') {
+      simAccumulator += dt;
+      let stepped = false;
+      let guard = 0;
+      while (simAccumulator >= FIXED_SIM_DT && guard < 6) {
+        simAccumulator -= FIXED_SIM_DT;
+        engine.stepSimulation(FIXED_SIM_DT, false);
+        playback.step(FIXED_SIM_DT, () => engine.isIdle());
+        stepped = true;
+        if (playback.getState() !== 'playing') {
+          break;
+        }
+        guard++;
+      }
+      if (stepped) {
+        engine.commitToRenderer();
+      }
+    }
   }
 
-  engine.update(dt);
   sceneRenderer.render();
 
   if (debugEl && appMode !== 'play-show') {

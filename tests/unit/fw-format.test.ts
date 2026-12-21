@@ -6,6 +6,7 @@ import {
   decodeFwFile,
   encodeFwFile,
 } from '../../src/show/FwFormat';
+import { deriveLegacyCueSeed } from '../../src/show/SeededRandom';
 import { createDefaultShowProject } from '../../src/show/ShowStore';
 import { SHOW_LIMITS, ShowProject } from '../../src/show/ShowTypes';
 
@@ -35,6 +36,7 @@ function makeRichV2Project(): ShowProject {
       trackId: 'track-1',
       type: 'mine',
       colorPalette: 'copper',
+      seed: 1001,
       startTime: 0.5,
       x: 0.25123456789,
       y: 0.78,
@@ -45,7 +47,9 @@ function makeRichV2Project(): ShowProject {
       id: 'cue-2',
       trackId: 'track-2',
       type: 'mine',
-      colorPalette: 'gold',
+      colorPalette: 'custom',
+      customColorHex: '#00f5d4',
+      seed: 999999,
       startTime: 0.5,
       x: 0.7487654321,
       y: 0.78,
@@ -55,6 +59,7 @@ function makeRichV2Project(): ShowProject {
       trackId: 'track-3',
       type: 'heart',
       colorPalette: 'strontium',
+      seed: 42019,
       startTime: 12.75,
       x: 0.5,
       y: 0.22,
@@ -65,7 +70,8 @@ function makeRichV2Project(): ShowProject {
       id: 'cue-4',
       trackId: 'track-4',
       type: 'multibreak',
-      colorPalette: 'multicolor',
+      colorPalette: 'random',
+      seed: 1,
       startTime: 88.25,
       x: 0.42,
       y: 0.18,
@@ -160,7 +166,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const headerView = new DataView(buf);
 
     expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('PYFW');
-    expect(headerView.getUint16(4, true)).toBe(2);
+    expect(headerView.getUint16(4, true)).toBe(3);
     const n = bytes.length;
     expect(
       String.fromCharCode(bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1])
@@ -194,6 +200,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       trackId: 'track-b',
       type: 'chrysanthemum',
       colorPalette: 'gold',
+      seed: deriveLegacyCueSeed('cue-v1-1', 0),
       startTime: 2.5,
       x: 0.45,
       y: 0.28,
@@ -208,9 +215,9 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     });
 
-    // Re-saving upgrades cleanly to v2
+    // Re-saving upgrades cleanly to v3
     const reEncoded = encodeFwFile(decoded);
-    expect(new DataView(reEncoded).getUint16(4, true)).toBe(2);
+    expect(new DataView(reEncoded).getUint16(4, true)).toBe(3);
     expect(decodeFwFile(reEncoded)).toEqual(decoded);
   });
 
@@ -268,6 +275,29 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     } catch (err) {
       expect((err as FwFileError).code).toBe('CHECKSUM_MISMATCH');
     }
+  });
+
+  it('round-trips v3 seed, random and custom colors and rejects invalid seed/custom hex', () => {
+    const p = makeRichV2Project();
+    const decoded = decodeFwFile(encodeFwFile(p));
+    expect(decoded.cues.map((c) => c.seed)).toEqual([1001, 999999, 42019, 1]);
+    expect(decoded.cues[1].customColorHex).toBe('#00f5d4');
+    expect(decoded.cues[3].colorPalette).toBe('random');
+    expect(decoded.cues[3].customColorHex).toBeUndefined();
+
+    const badSeed = makeRichV2Project();
+    badSeed.cues[0].seed = 0;
+    expect(() => encodeFwFile(badSeed)).toThrowError(FwFileError);
+
+    const badHex = makeRichV2Project();
+    badHex.cues[1].customColorHex = 'nope';
+    expect(() => encodeFwFile(badHex)).toThrowError(FwFileError);
+  });
+
+  it('keeps legacy seeds stable across repeated opens', () => {
+    const a = decodeFwFile(buildLegacyV1Buffer());
+    const b = decodeFwFile(buildLegacyV1Buffer());
+    expect(a.cues[0].seed).toBe(b.cues[0].seed);
   });
 
   it('sanitizes Portuguese show titles into clean .fw filenames', () => {

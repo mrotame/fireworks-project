@@ -3,17 +3,25 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "bin": {
+    "pyrolab-mcp": "./dist-mcp/index.mjs"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "typecheck:mcp": "tsc -p tsconfig.mcp.json --noEmit",
+    "build:mcp": "tsc -p tsconfig.mcp.json --noEmit && esbuild src/mcp/index.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist-mcp/index.mjs --banner:js=\"import { createRequire as __pyroCreateRequire } from 'node:module'; const require = __pyroCreateRequire(import.meta.url);\" && mkdir -p public/mcp && cp dist-mcp/index.mjs public/mcp/pyrolab-mcp.mjs && chmod +x dist-mcp/index.mjs public/mcp/pyrolab-mcp.mjs"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "postprocessing": "^6.39.0",
-    "three": "^0.175.0"
+    "three": "^0.175.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
     "@types/three": "^0.175.0",
     "typescript": "^5.8.0",
     "vite": "^6.2.0",

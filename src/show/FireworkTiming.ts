@@ -1,6 +1,11 @@
-import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../engine/presets';
-import { estimateRocketFlightTime } from '../engine/systems/RocketSystem';
+import {
+  COLOR_OPTIONS,
+  FIREWORK_PRESETS,
+  POST_BURST_SPECS,
+  estimateRocketFlightTime,
+} from './FireworkCatalog';
 import { ColorPaletteId, FireworkTypeId } from '../types';
+import { normalizeCustomColorHex } from './SeededRandom';
 import {
   BurstPeak,
   CueTimingProfile,
@@ -20,73 +25,6 @@ export interface CustomCueTimingInput {
   customAscentSec?: number;
   customAfterglowSec?: number;
 }
-
-interface PostBurstSpec {
-  afterglowSec: number;
-  secondaryPeaks: ReadonlyArray<{ delaySec: number; amplitude: number }>;
-}
-
-const POST_BURST_SPECS: Record<FireworkTypeId, PostBurstSpec> = {
-  peony: { afterglowSec: 2.1, secondaryPeaks: [] },
-  chrysanthemum: { afterglowSec: 2.9, secondaryPeaks: [] },
-  willow: { afterglowSec: 4.5, secondaryPeaks: [] },
-  brocade: {
-    afterglowSec: 3.8,
-    secondaryPeaks: [{ delaySec: 0.42, amplitude: 0.48 }],
-  },
-  palm: { afterglowSec: 3.5, secondaryPeaks: [] },
-  crossette: {
-    afterglowSec: 2.5,
-    secondaryPeaks: [{ delaySec: 0.85, amplitude: 0.82 }],
-  },
-  pistil: {
-    afterglowSec: 2.4,
-    secondaryPeaks: [{ delaySec: 0.09, amplitude: 0.72 }],
-  },
-  strobe: {
-    afterglowSec: 3.6,
-    secondaryPeaks: [
-      { delaySec: 0.85, amplitude: 0.38 },
-      { delaySec: 1.55, amplitude: 0.34 },
-      { delaySec: 2.25, amplitude: 0.28 },
-    ],
-  },
-  crackling: {
-    afterglowSec: 2.5,
-    secondaryPeaks: [
-      { delaySec: 0.78, amplitude: 0.64 },
-      { delaySec: 1.08, amplitude: 0.76 },
-      { delaySec: 1.38, amplitude: 0.58 },
-    ],
-  },
-  kamuro: {
-    afterglowSec: 4.4,
-    secondaryPeaks: [{ delaySec: 0.5, amplitude: 0.44 }],
-  },
-  'falling-leaves': { afterglowSec: 4.2, secondaryPeaks: [] },
-  ring: { afterglowSec: 2.2, secondaryPeaks: [] },
-  heart: { afterglowSec: 2.4, secondaryPeaks: [] },
-  saturn: { afterglowSec: 2.8, secondaryPeaks: [] },
-  multibreak: {
-    afterglowSec: 3.8,
-    secondaryPeaks: [
-      { delaySec: 0.58, amplitude: 0.86 },
-      { delaySec: 1.16, amplitude: 1.0 },
-    ],
-  },
-  timerain: {
-    afterglowSec: 3.7,
-    secondaryPeaks: [
-      { delaySec: 1.2, amplitude: 0.58 },
-      { delaySec: 1.72, amplitude: 0.7 },
-      { delaySec: 2.22, amplitude: 0.52 },
-    ],
-  },
-  mine: {
-    afterglowSec: 2.5,
-    secondaryPeaks: [{ delaySec: 0.26, amplitude: 0.72 }],
-  },
-};
 
 const PRESET_MAP = new Map(FIREWORK_PRESETS.map((p) => [p.id, p]));
 const COLOR_MAP = new Map(COLOR_OPTIONS.map((c) => [c.id, c]));
@@ -308,8 +246,15 @@ export function getCueTimingProfile(
 
 export function resolveCueColorHex(
   type: FireworkTypeId,
-  colorPalette: ColorPaletteId
+  colorPalette: ColorPaletteId,
+  customColorHex?: string
 ): string {
+  if (colorPalette === 'custom') {
+    return normalizeCustomColorHex(customColorHex);
+  }
+  if (colorPalette === 'random') {
+    return '#ffffff';
+  }
   if (colorPalette === 'authentic') {
     return PRESET_MAP.get(type)?.accentHex ?? '#ffbe55';
   }
@@ -332,8 +277,15 @@ export function resolveCueColorHex(
 
 export function resolveCueSwatchCss(
   type: FireworkTypeId,
-  colorPalette: ColorPaletteId
+  colorPalette: ColorPaletteId,
+  customColorHex?: string
 ): string {
+  if (colorPalette === 'custom') {
+    return normalizeCustomColorHex(customColorHex);
+  }
+  if (colorPalette === 'random') {
+    return '#ffffff';
+  }
   if (colorPalette === 'authentic') {
     return resolveCueColorHex(type, 'authentic');
   }

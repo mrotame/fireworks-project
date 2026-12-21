@@ -172,6 +172,30 @@ describe('ShowStore', () => {
     expect(mineCue.customAfterglowSec).toBeCloseTo(10.0, 2);
   });
 
+  it('restores ascent/afterglow proportion when stretching back using initial peakRatio', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const cue = store.addCue({
+      trackId: t1,
+      type: 'chrysanthemum',
+      colorPalette: 'gold',
+      startTime: 0,
+      customAscentSec: 2.0,
+      customAfterglowSec: 4.0,
+    })!;
+    const ratio = 2.0 / 6.0;
+
+    store.resizeCueDuration(cue.id, 0.6, ratio);
+    store.resizeCueDuration(cue.id, 6.0, ratio);
+    expect(cue.customAscentSec).toBeCloseTo(2.0, 1);
+    expect(cue.customAfterglowSec).toBeCloseTo(4.0, 1);
+
+    // Without peakRatio the legacy behavior is unchanged
+    store.resizeCueDuration(cue.id, 12.0);
+    expect(cue.customAscentSec).toBeCloseTo(4.0, 1);
+    expect(cue.customAfterglowSec).toBeCloseTo(8.0, 1);
+  });
+
   it('guards last layer / last track deletion and clears selection on force delete', () => {
     const store = new ShowStore();
     const layer1Id = store.getProject().layers[0].id;
@@ -250,5 +274,63 @@ describe('ShowStore', () => {
     store.loadProject(other);
     expect(store.isDirty()).toBe(false);
     expect(store.getProject().title).toBe('Outro Show');
+  });
+});
+
+describe('ShowStore seeds, custom colors and type switching (US3/US4)', () => {
+  it('auto-generates valid seeds, sanitizes patches and manages customColorHex', () => {
+    const store = new ShowStore();
+    const cue = store.addCue({ trackId: 'track-1', type: 'peony', colorPalette: 'authentic', startTime: 0 })!;
+    expect(cue.seed).toBeGreaterThanOrEqual(1);
+    expect(cue.seed).toBeLessThanOrEqual(999999);
+    expect(cue.customColorHex).toBeUndefined();
+
+    store.updateCue(cue.id, { seed: 5_000_000 });
+    expect(cue.seed).toBe(999999);
+    store.updateCue(cue.id, { seed: 42019 });
+    expect(cue.seed).toBe(42019);
+
+    store.updateCue(cue.id, { colorPalette: 'custom', customColorHex: '#FF1493' });
+    expect(cue.customColorHex).toBe('#ff1493');
+    store.updateCue(cue.id, { customColorHex: '#0FA' });
+    expect(cue.customColorHex).toBe('#00ffaa');
+    store.updateCue(cue.id, { colorPalette: 'random' });
+    expect(cue.customColorHex).toBeUndefined();
+  });
+
+  it('assigns a fresh distinct seed on duplicateCue', () => {
+    const store = new ShowStore();
+    const cue = store.addCue({
+      trackId: 'track-1', type: 'heart', colorPalette: 'custom', customColorHex: '#00f5d4', seed: 777, startTime: 0,
+    })!;
+    const dup = store.duplicateCue(cue.id)!;
+    expect(dup.seed).not.toBe(777);
+    expect(dup.customColorHex).toBe('#00f5d4');
+    expect(dup.colorPalette).toBe('custom');
+  });
+
+  it('switches type with Mine ascent rules and rejects when the track gap is too small', () => {
+    const store = new ShowStore();
+    const a = store.addCue({
+      trackId: 'track-1', type: 'peony', colorPalette: 'authentic', startTime: 0, customAscentSec: 1.5,
+    })!;
+    store.updateCue(a.id, { type: 'mine' });
+    expect(a.type).toBe('mine');
+    expect(a.customAscentSec).toBeUndefined();
+    store.updateCue(a.id, { type: 'willow' });
+    expect(a.type).toBe('willow');
+    expect(a.customAscentSec).toBeUndefined();
+
+    // Neighbor very close -> willow gets clamped; neighbor closer than min -> rejected
+    const b = store.addCue({ trackId: 'track-1', type: 'mine', colorPalette: 'gold', startTime: 3.0 })!;
+    store.updateCue(a.id, { type: 'kamuro' });
+    expect(resolveCueTiming(a).totalDurationSec).toBeLessThanOrEqual(3.0 + 1e-6);
+    store.moveCueNonOverlapping(b.id, 'track-1', 0.3 + 0);
+    expect(b.startTime).toBeGreaterThanOrEqual(0);
+    const tight = new ShowStore();
+    const t1 = tight.addCue({ trackId: 'track-1', type: 'mine', colorPalette: 'gold', startTime: 0, customAfterglowSec: 0.35 })!;
+    tight.addCue({ trackId: 'track-1', type: 'mine', colorPalette: 'gold', startTime: 0.4 });
+    expect(tight.updateCue(t1.id, { type: 'peony' })).toBeNull();
+    expect(t1.type).toBe('mine');
   });
 });

@@ -34,8 +34,10 @@ export interface TimelineViewCallbacks {
   ): void;
   onMoveCue(cueId: string, trackId: string, startTime: number): void;
   onChangeCuePeak(cueId: string, nextAscentSec: number): void;
-  onResizeCueDuration(cueId: string, nextTotalSec: number): void;
-  onChangeCueColor(cueId: string, colorPalette: ColorPaletteId): void;
+  onResizeCueDuration(cueId: string, nextTotalSec: number, peakRatio?: number): void;
+  onCueStartRejected?(cueId: string): void;
+  onChangeCueColor(cueId: string, colorPalette: ColorPaletteId, customColorHex?: string): void;
+  onOpenCueContextMenu?(cueId: string, clientX: number, clientY: number): void;
   onDuplicateCue(cueId: string, cueDurationSec: number): void;
   onDeleteCue(cueId: string): void;
   onScrubPlayhead(timeSec: number): void;
@@ -133,6 +135,7 @@ export class TimelineView {
   private stretchDrag: {
     cueId: string;
     startTime: number;
+    initialPeakRatio?: number;
   } | null = null;
 
   // Dock vertical resize drag state
@@ -453,7 +456,8 @@ export class TimelineView {
     if (!this.currentProject) return null;
     const row = this.hitTestRow(clientY);
     if (!row) return this.currentProject.tracks[0]?.id ?? null;
-    if (row.kind === 'track') return row.track.id;
+    if (row.kind === 'track') return row.layer.collapsed ? null : row.track.id;
+    if (row.layer.collapsed) return null;
     const firstInLayer = this.currentProject.tracks.find(
       (t) => t.layerId === row.layer.id
     );
@@ -497,9 +501,11 @@ export class TimelineView {
       this.currentProject.view.zoomPxPerSec,
       altKey
     );
-    const trackId = this.resolveTargetTrackFromY(clientY);
+    const dragCueId = this.clipDrag.cueId;
+    const movingCue = this.currentProject.cues.find((c) => c.id === dragCueId);
+    const trackId = this.resolveTargetTrackFromY(clientY) ?? movingCue?.trackId;
     if (!trackId) return;
-    this.callbacks.onMoveCue(this.clipDrag.cueId, trackId, time);
+    this.callbacks.onMoveCue(dragCueId, trackId, time);
   }
 
   private handlePeakDragMove(clientX: number, clientY: number): void {
@@ -538,7 +544,11 @@ export class TimelineView {
         : Math.round(pointerTime * 100) / 100;
 
     const desiredTotal = Math.max(0.1, effectiveEnd - this.stretchDrag.startTime);
-    this.callbacks.onResizeCueDuration(this.stretchDrag.cueId, desiredTotal);
+    this.callbacks.onResizeCueDuration(
+      this.stretchDrag.cueId,
+      desiredTotal,
+      this.stretchDrag.initialPeakRatio
+    );
 
     const updated = this.currentProject.cues.find(
       (c) => c.id === this.stretchDrag?.cueId
@@ -721,24 +731,31 @@ export class TimelineView {
 
     const preset = PRESET_MAP.get(cue.type);
     const timing = resolveCueTiming(cue);
-    const colorHex = resolveCueColorHex(cue.type, cue.colorPalette);
+    const colorHex = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);
 
     const timingSummary = timing.hasAscent
       ? `Subida ${timing.ascentSec.toFixed(1)}s · Total ${timing.totalDurationSec.toFixed(1)}s`
       : `Total ${timing.totalDurationSec.toFixed(1)}s`;
 
-    const swatchesHtml = COLOR_OPTIONS.map(
-      (opt) => `
+    const swatchesHtml = COLOR_OPTIONS.filter((opt) => opt.id !== 'custom')
+      .map(
+        (opt) => `
         <button
           type="button"
-          class="tl-mini-swatch ${opt.id === cue.colorPalette ? 'active' : ''}"
+          class="tl-mini-swatch ${opt.id === 'random' ? 'tl-mini-swatch-random' : ''} ${opt.id === cue.colorPalette ? 'active' : ''}"
           data-color="${opt.id}"
           style="--swatch:${opt.swatchCss}"
           title="${opt.label} (${opt.chemical})"
           aria-label="${opt.label}"
-        ></button>
+        >${opt.id === 'random' ? '?' : ''}</button>
       `
-    ).join('');
+      )
+      .join('');
+    const customHex = cue.customColorHex ?? '#00f5d4';
+    const customSwatchHtml = `
+        <label class="tl-mini-swatch tl-mini-swatch-custom ${cue.colorPalette === 'custom' ? 'active' : ''}" style="--swatch:${customHex}" title="Cor livre (color picker)">
+          <input id="tl-cue-custom-color" class="color-picker-input" type="color" value="${customHex}" aria-label="Cor livre" />
+        </label>`;
 
     this.inspectorEl.innerHTML = `
       <span class="tl-insp-badge" style="--clip-color:${colorHex}">
@@ -753,7 +770,7 @@ export class TimelineView {
         <span class="tl-unit">s</span>
       </label>
 
-      <div class="tl-insp-swatches" role="group" aria-label="Cor do evento">${swatchesHtml}</div>
+      <div class="tl-insp-swatches" role="group" aria-label="Cor do evento">${swatchesHtml}${customSwatchHtml}</div>
 
       <button id="tl-cue-dup" class="tl-btn" type="button" title="Duplicar evento na mesma camada (Ctrl+D)">Duplicar</button>
       <button id="tl-cue-del" class="tl-btn tl-btn-danger" type="button" title="Excluir evento (Delete)">Excluir</button>
@@ -763,15 +780,35 @@ export class TimelineView {
     startInput.addEventListener('change', () => {
       const next = Number(startInput.value);
       if (Number.isFinite(next)) {
-        this.callbacks.onMoveCue(cue.id, cue.trackId, Math.max(0, next));
+        const requested = Math.max(0, next);
+        this.callbacks.onMoveCue(cue.id, cue.trackId, requested);
+        const latest = this.currentProject?.cues.find((c) => c.id === cue.id);
+        if (latest) {
+          startInput.value = latest.startTime.toFixed(2);
+          if (Math.abs(latest.startTime - requested) > 0.005) {
+            this.callbacks.onCueStartRejected?.(cue.id);
+          }
+        }
+      } else {
+        startInput.value = cue.startTime.toFixed(2);
       }
     });
 
+    const customInput = document.getElementById('tl-cue-custom-color') as HTMLInputElement | null;
+    customInput?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.callbacks.onChangeCueColor(cue.id, 'custom', customInput.value);
+    });
+    customInput?.addEventListener('input', () => {
+      this.callbacks.onChangeCueColor(cue.id, 'custom', customInput.value);
+    });
+
     this.inspectorEl
-      .querySelectorAll<HTMLButtonElement>('.tl-mini-swatch')
+      .querySelectorAll<HTMLButtonElement>('.tl-mini-swatch[data-color]')
       .forEach((btn) => {
         btn.addEventListener('click', () => {
-          const nextColor = btn.dataset.color as ColorPaletteId;
+          const nextColor = btn.dataset.color as ColorPaletteId | undefined;
+          if (!nextColor) return;
           this.callbacks.onChangeCueColor(cue.id, nextColor);
         });
       });
@@ -1063,8 +1100,8 @@ export class TimelineView {
     const widthPx = Math.max(36, profile.totalDurationSec * zoom);
     const leftPx = cue.startTime * zoom;
 
-    const colorHex = resolveCueColorHex(cue.type, cue.colorPalette);
-    const swatchCss = resolveCueSwatchCss(cue.type, cue.colorPalette);
+    const colorHex = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);
+    const swatchCss = resolveCueSwatchCss(cue.type, cue.colorPalette, cue.customColorHex);
     const isMulticolor = cue.colorPalette === 'multicolor';
 
     const clip = document.createElement('div');
@@ -1075,6 +1112,13 @@ export class TimelineView {
     clip.style.setProperty('--clip-color', colorHex);
     clip.style.setProperty('--clip-swatch', swatchCss);
     clip.dataset.cueId = cue.id;
+    if (cue.colorPalette === 'random') clip.classList.add('random-color');
+    clip.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onSelectCue(cue.id);
+      this.callbacks.onOpenCueContextMenu?.(cue.id, e.clientX, e.clientY);
+    });
     clip.title = resolved.hasAscent
       ? `${preset?.name ?? cue.type} · Início: ${cue.startTime.toFixed(2)}s · Subida: ${resolved.ascentSec.toFixed(2)}s · Partículas: ${resolved.afterglowSec.toFixed(2)}s · Total: ${resolved.totalDurationSec.toFixed(1)}s`
       : `${preset?.name ?? cue.type} · Início: ${cue.startTime.toFixed(2)}s · Total: ${resolved.totalDurationSec.toFixed(1)}s`;
@@ -1142,6 +1186,9 @@ export class TimelineView {
       this.stretchDrag = {
         cueId: cue.id,
         startTime: cue.startTime,
+        initialPeakRatio: resolved.hasAscent
+          ? resolved.ascentSec / Math.max(0.1, resolved.totalDurationSec)
+          : undefined,
       };
       this.showDragTooltip(
         `Total ${resolved.totalDurationSec.toFixed(1)}s`,

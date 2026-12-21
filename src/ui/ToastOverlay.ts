@@ -1,5 +1,10 @@
 export type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
+export interface ToastAction {
+  label: string;
+  onClick(): void;
+}
+
 export class ToastOverlay {
   private readonly toastContainer: HTMLElement;
   private readonly escPill: HTMLElement;
@@ -12,19 +17,43 @@ export class ToastOverlay {
   public showToast(
     message: string,
     variant: ToastVariant = 'info',
-    durationMs = 3400
+    durationMs = 3400,
+    action?: ToastAction
   ): void {
     const el = document.createElement('div');
     el.className = `toast toast-${variant}`;
-    el.textContent = message;
+
+    const text = document.createElement('span');
+    text.className = 'toast-text';
+    text.textContent = message;
+    el.appendChild(text);
+
+    let removed = false;
+    const dismiss = (): void => {
+      if (removed) return;
+      removed = true;
+      el.classList.remove('visible');
+      window.setTimeout(() => el.remove(), 260);
+    };
+
+    if (action) {
+      el.classList.add('toast-has-action');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action-btn';
+      btn.textContent = action.label;
+      btn.addEventListener('click', () => {
+        action.onClick();
+        dismiss();
+      });
+      el.appendChild(btn);
+    }
+
     this.toastContainer.appendChild(el);
 
     requestAnimationFrame(() => el.classList.add('visible'));
 
-    window.setTimeout(() => {
-      el.classList.remove('visible');
-      window.setTimeout(() => el.remove(), 260);
-    }, durationMs);
+    window.setTimeout(dismiss, durationMs);
   }
 
   public setEscConfirmationVisible(visible: boolean): void {

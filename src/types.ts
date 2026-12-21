@@ -34,7 +34,9 @@ export type ColorPaletteId =
   | 'sodium'
   | 'violet'
   | 'silver'
-  | 'multicolor';
+  | 'multicolor'
+  | 'random'
+  | 'custom';
 
 export type ThermalCurveId =
   | 0 // Pure chemical color (no thermal drift)

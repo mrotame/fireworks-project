@@ -1,5 +1,11 @@
 import { ThermalCurveId } from '../../types';
-import { rand } from '../presets';
+import {
+  enterMulberryState,
+  exitMulberryState,
+  rand,
+  rngNext,
+  rngUint32,
+} from '../presets';
 import {
   BEHAVIOR_CRACKLE,
   BEHAVIOR_CROSSETTE,
@@ -47,36 +53,38 @@ export class PhysicsSystem {
       if (beh !== BEHAVIOR_NONE && nextAge >= sp.triggerTime[i]) {
         const prevSpawnScale = sp.spawnTimeScale;
         sp.spawnTimeScale = ts;
-        if (beh === BEHAVIOR_CROSSETTE) {
-          sp.behavior[i] = BEHAVIOR_NONE;
-          triggerCrossetteSplit(ctx, i);
-          sp.spawnTimeScale = prevSpawnScale;
-          sp.remove(i);
-          continue;
-        } else if (beh === BEHAVIOR_CRACKLE) {
-          sp.behavior[i] = BEHAVIOR_NONE;
-          triggerCrackleBurst(ctx, i);
-          sp.spawnTimeScale = prevSpawnScale;
-          sp.remove(i);
-          continue;
-        } else if (beh === BEHAVIOR_MULTIBREAK) {
-          sp.behavior[i] = BEHAVIOR_NONE;
-          triggerNextMultiBreak(ctx, i);
-          sp.spawnTimeScale = prevSpawnScale;
-          sp.remove(i);
-          continue;
-        } else if (beh === BEHAVIOR_TIMERAIN) {
-          triggerTimeRainPop(ctx, i);
-          sp.spawnTimeScale = prevSpawnScale;
-          const left = sp.popsRemaining[i];
-          if (left > 1) {
-            sp.popsRemaining[i] = left - 1;
-            sp.triggerTime[i] = nextAge + 0.28 * rand(0.85, 1.15);
-          } else {
+        enterMulberryState(sp.rngState[i]);
+        let shouldRemove = false;
+        try {
+          if (beh === BEHAVIOR_CROSSETTE) {
             sp.behavior[i] = BEHAVIOR_NONE;
+            triggerCrossetteSplit(ctx, i);
+            shouldRemove = true;
+          } else if (beh === BEHAVIOR_CRACKLE) {
+            sp.behavior[i] = BEHAVIOR_NONE;
+            triggerCrackleBurst(ctx, i);
+            shouldRemove = true;
+          } else if (beh === BEHAVIOR_MULTIBREAK) {
+            sp.behavior[i] = BEHAVIOR_NONE;
+            triggerNextMultiBreak(ctx, i);
+            shouldRemove = true;
+          } else if (beh === BEHAVIOR_TIMERAIN) {
+            triggerTimeRainPop(ctx, i);
+            const left = sp.popsRemaining[i];
+            if (left > 1) {
+              sp.popsRemaining[i] = left - 1;
+              sp.triggerTime[i] = nextAge + 0.28 * rand(0.85, 1.15);
+            } else {
+              sp.behavior[i] = BEHAVIOR_NONE;
+            }
           }
-        } else {
+        } finally {
+          sp.rngState[i] = exitMulberryState();
           sp.spawnTimeScale = prevSpawnScale;
+        }
+        if (shouldRemove) {
+          sp.remove(i);
+          continue;
         }
       }
 
@@ -177,43 +185,52 @@ export class PhysicsSystem {
           const tsStreak = ts < 0.25 ? 0.25 : ts > 1.4 ? 1.4 : ts;
           const prevSpawnScale = sp.spawnTimeScale;
           sp.spawnTimeScale = ts;
+          const cullCutoff =
+            sp.replayTargetTime >= 0 ? sp.replayTargetTime - 0.02 : -1;
+          enterMulberryState(sp.rngState[i]);
+          try {
+            for (let e = 0; e < emitCount; e++) {
+              const frac = (e + rngNext()) / emitCount;
+              const ex = oldX + (newX - oldX) * frac;
+              const ey = oldY + (newY - oldY) * frac;
+              const ez = oldZ + (newZ - oldZ) * frac;
+              const evx = vxi * 0.14 + rand(-0.95, 0.95);
+              const evy = vyi * 0.14 + rand(-0.95, 0.75);
+              const evz = vzi * 0.14 + rand(-0.95, 0.95);
+              const eLife =
+                sLifeBase * rand(0.68, 1.25) * (1.0 - lifeRatio * 0.35);
+              const eSize = sSizeBase * rand(0.75, 1.18);
+              const eBright = rand(0.52, 0.88) * (1.0 - lifeRatio * 0.4);
+              const eHeat = 0.35 * (1.0 - lifeRatio * 0.5);
+              const fFreq = sFlick > 0 ? rand(24, 48) : 0;
 
-          for (let e = 0; e < emitCount; e++) {
-            const frac = (e + Math.random()) / emitCount;
-            const ex = oldX + (newX - oldX) * frac;
-            const ey = oldY + (newY - oldY) * frac;
-            const ez = oldZ + (newZ - oldZ) * frac;
-            const evx = vxi * 0.14 + rand(-0.95, 0.95);
-            const evy = vyi * 0.14 + rand(-0.95, 0.75);
-            const evz = vzi * 0.14 + rand(-0.95, 0.95);
-            const eLife =
-              sLifeBase * rand(0.68, 1.25) * (1.0 - lifeRatio * 0.35);
-            const eSize = sSizeBase * rand(0.75, 1.18);
-            const eBright = rand(0.52, 0.88) * (1.0 - lifeRatio * 0.4);
-            const eHeat = 0.35 * (1.0 - lifeRatio * 0.5);
-            const fFreq = sFlick > 0 ? rand(24, 48) : 0;
-
-            if (
-              !ctx.gpuSparks?.queueSpawn(
-                ex, ey, ez,
-                evx * ts, evy * ts, evz * ts,
-                eLife / ts,
-                sr, sg, sb, sCurve,
-                eSize, eBright, eHeat, 0.036 * tsStreak,
-                0.32, 2.2 * ts, 0.38 * ts2, 2.2 * ts2, fFreq, sFlick
-              )
-            ) {
-              const sIdx = sp.spawn(
-                ex, ey, ez, evx, evy, evz, eLife,
-                sr, sg, sb, sCurve,
-                eSize, eBright, eHeat, 0.036,
-                0.32, 2.2, 0.38, 2.2
-              );
-              if (fFreq > 0) sp.setFlicker(sIdx, fFreq, sFlick);
+              if (cullCutoff >= 0 && elapsedTime + eLife / ts < cullCutoff) {
+                // Leaf trail spark dies before targetTime: keep parent RNG parity
+                rngNext();
+                rngUint32();
+              } else if (
+                !ctx.gpuSparks?.queueSpawn(
+                  ex, ey, ez,
+                  evx * ts, evy * ts, evz * ts,
+                  eLife / ts,
+                  sr, sg, sb, sCurve,
+                  eSize, eBright, eHeat, 0.036 * tsStreak,
+                  0.32, 2.2 * ts, 0.38 * ts2, 2.2 * ts2, fFreq, sFlick
+                )
+              ) {
+                const sIdx = sp.spawn(
+                  ex, ey, ez, evx, evy, evz, eLife,
+                  sr, sg, sb, sCurve,
+                  eSize, eBright, eHeat, 0.036,
+                  0.32, 2.2, 0.38, 2.2
+                );
+                if (fFreq > 0) sp.setFlicker(sIdx, fFreq, sFlick);
+              }
             }
+          } finally {
+            sp.rngState[i] = exitMulberryState();
+            sp.spawnTimeScale = prevSpawnScale;
           }
-
-          sp.spawnTimeScale = prevSpawnScale;
         }
       }
 

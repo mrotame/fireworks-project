@@ -1,4 +1,5 @@
 import { PlaybackState, ShowProject } from '../show/ShowTypes';
+import { McpBridgeConnectionState } from './McpBridgeClient';
 
 export interface TopBarCallbacks {
   onTitleChange(title: string): void;
@@ -11,6 +12,10 @@ export interface TopBarCallbacks {
   onNewShow(): void;
   onOpenFile(file: File): void;
   onSaveFile(): void;
+  onMcpConnect(port: number, pairingCode: string): void;
+  onMcpDisconnect(): void;
+  onMcpUndoAiUpdate(): void;
+  onCopyAiInstallPrompt?: () => void;
 }
 
 export function formatTimeDisplay(sec: number): string {
@@ -36,8 +41,23 @@ export class TopBar {
   private loopBtn!: HTMLButtonElement;
   private fileInput!: HTMLInputElement;
 
+  private mcpBtn!: HTMLButtonElement;
+  private mcpDot!: HTMLSpanElement;
+  private mcpPopover!: HTMLDivElement;
+  private mcpStatusBadge!: HTMLSpanElement;
+  private mcpPortInput!: HTMLInputElement;
+  private mcpTokenInput!: HTMLInputElement;
+  private mcpConnectBtn!: HTMLButtonElement;
+  private mcpDisconnectBtn!: HTMLButtonElement;
+  private mcpUndoWrap!: HTMLDivElement;
+  private mcpUndoBtn!: HTMLButtonElement;
+  private mcpUndoLabel!: HTMLSpanElement;
+  private mcpCopyPromptBtn!: HTMLButtonElement;
+
   private currentTitle = 'Novo Show';
   private currentDuration = 30;
+  private mcpState: McpBridgeConnectionState = 'disconnected';
+  private popoverOpen = false;
 
   constructor(callbacks: TopBarCallbacks) {
     this.container = document.getElementById('top-bar')!;
@@ -99,6 +119,99 @@ export class TopBar {
       </div>
 
       <div class="tb-group tb-right">
+        <div class="mcp-control-wrap">
+          <button
+            id="tb-mcp-btn"
+            class="tb-btn tb-btn-secondary tb-btn-mcp"
+            type="button"
+            aria-expanded="false"
+            aria-haspopup="dialog"
+            title="Integração MCP com assistente de IA (opcional, 100% local)"
+          >
+            <span id="tb-mcp-dot" class="mcp-dot disconnected" aria-hidden="true"></span>
+            <span>MCP</span>
+          </button>
+
+          <div
+            id="mcp-popover"
+            class="mcp-popover"
+            role="dialog"
+            aria-label="Integração MCP do PyroLab"
+            hidden
+          >
+            <div class="mcp-pop-header">
+              <span class="mcp-pop-title">PyroLab MCP</span>
+              <span id="mcp-status-badge" class="mcp-status-badge disconnected">Desconectado</span>
+            </div>
+
+            <div class="mcp-pop-section">
+              <div class="mcp-section-title">Sincronização ao vivo (127.0.0.1)</div>
+              <p class="mcp-pop-desc">
+                Opcional e desligada por padrão. Conecte com o código gerado pelo seu agente de IA local ou arraste arquivos <code>.fw</code> offline.
+              </p>
+
+              <div class="mcp-form-row">
+                <label class="mcp-field mcp-field-code">
+                  <span>Código de pareamento</span>
+                  <input
+                    id="mcp-token-input"
+                    class="mcp-input mcp-input-code"
+                    type="text"
+                    maxlength="12"
+                    placeholder="EX: K7M9P2"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                </label>
+                <label class="mcp-field mcp-field-port">
+                  <span>Porta</span>
+                  <input
+                    id="mcp-port-input"
+                    class="mcp-input"
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value="47821"
+                  />
+                </label>
+              </div>
+
+              <div class="mcp-actions-row">
+                <button id="mcp-connect-btn" class="tb-btn tb-btn-primary mcp-action-main" type="button">
+                  Conectar
+                </button>
+                <button id="mcp-disconnect-btn" class="tb-btn tb-btn-secondary mcp-action-main" type="button" hidden>
+                  Desconectar
+                </button>
+              </div>
+
+              <div id="mcp-undo-wrap" class="mcp-undo-wrap" hidden>
+                <span id="mcp-undo-label" class="mcp-undo-label"></span>
+                <button id="mcp-undo-btn" class="tb-btn tb-btn-secondary mcp-undo-btn" type="button">
+                  Desfazer alteração da IA
+                </button>
+              </div>
+            </div>
+
+            <div class="mcp-pop-divider"></div>
+
+            <div class="mcp-pop-section">
+              <div class="mcp-section-title">Instalar via IA</div>
+              <p class="mcp-pop-desc">
+                Copie o prompt pronto e cole no seu agente de IA local para baixar e configurar o MCP automaticamente (100% estático).
+              </p>
+              <button id="mcp-copy-prompt-btn" class="tb-btn tb-btn-secondary mcp-copy-btn" type="button">
+                Copiar prompt para IA
+              </button>
+              <div class="mcp-static-links">
+                <a href="./mcp/install.md" target="_blank" rel="noopener noreferrer">Guia de instalação (.md)</a>
+                <span aria-hidden="true">•</span>
+                <a href="./mcp/pyrolab-mcp.mjs" download="pyrolab-mcp.mjs">Baixar pacote (.mjs)</a>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <button id="tb-sandbox-btn" class="tb-btn tb-btn-secondary" type="button" title="Alternar para Modo Teste livre (idêntico ao MVP)">
           <span>Modo Teste</span>
         </button>
@@ -120,6 +233,19 @@ export class TopBar {
     this.playShowBtn = document.getElementById('tb-playshow-btn') as HTMLButtonElement;
     this.loopBtn = document.getElementById('tb-loop-btn') as HTMLButtonElement;
     this.fileInput = document.getElementById('tb-file-input') as HTMLInputElement;
+
+    this.mcpBtn = document.getElementById('tb-mcp-btn') as HTMLButtonElement;
+    this.mcpDot = document.getElementById('tb-mcp-dot') as HTMLSpanElement;
+    this.mcpPopover = document.getElementById('mcp-popover') as HTMLDivElement;
+    this.mcpStatusBadge = document.getElementById('mcp-status-badge') as HTMLSpanElement;
+    this.mcpPortInput = document.getElementById('mcp-port-input') as HTMLInputElement;
+    this.mcpTokenInput = document.getElementById('mcp-token-input') as HTMLInputElement;
+    this.mcpConnectBtn = document.getElementById('mcp-connect-btn') as HTMLButtonElement;
+    this.mcpDisconnectBtn = document.getElementById('mcp-disconnect-btn') as HTMLButtonElement;
+    this.mcpUndoWrap = document.getElementById('mcp-undo-wrap') as HTMLDivElement;
+    this.mcpUndoBtn = document.getElementById('mcp-undo-btn') as HTMLButtonElement;
+    this.mcpUndoLabel = document.getElementById('mcp-undo-label') as HTMLSpanElement;
+    this.mcpCopyPromptBtn = document.getElementById('mcp-copy-prompt-btn') as HTMLButtonElement;
   }
 
   private bindEvents(): void {
@@ -153,6 +279,54 @@ export class TopBar {
       this.callbacks.onToggleLoop(next);
     });
 
+    this.mcpBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setMcpPopoverOpen(!this.popoverOpen);
+    });
+
+    this.mcpPopover.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+
+    document.addEventListener('click', () => {
+      if (this.popoverOpen) {
+        this.setMcpPopoverOpen(false);
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.popoverOpen) {
+        this.setMcpPopoverOpen(false);
+      }
+    });
+
+    const submitConnect = (): void => {
+      const port = Number(this.mcpPortInput.value);
+      const token = this.mcpTokenInput.value.trim().toUpperCase();
+      this.mcpTokenInput.value = token;
+      this.callbacks.onMcpConnect(port, token);
+    };
+
+    this.mcpConnectBtn.addEventListener('click', submitConnect);
+    this.mcpTokenInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitConnect();
+      }
+    });
+
+    this.mcpDisconnectBtn.addEventListener('click', () => {
+      this.callbacks.onMcpDisconnect();
+    });
+
+    this.mcpUndoBtn.addEventListener('click', () => {
+      this.callbacks.onMcpUndoAiUpdate();
+    });
+
+    this.mcpCopyPromptBtn.addEventListener('click', () => {
+      this.callbacks.onCopyAiInstallPrompt?.();
+    });
+
     document
       .getElementById('tb-sandbox-btn')!
       .addEventListener('click', () => this.callbacks.onEnterSandbox());
@@ -182,6 +356,60 @@ export class TopBar {
     document
       .getElementById('tb-save-btn')!
       .addEventListener('click', () => this.callbacks.onSaveFile());
+  }
+
+  public setMcpPopoverOpen(open: boolean): void {
+    this.popoverOpen = open;
+    this.mcpPopover.hidden = !open;
+    this.mcpBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open && this.mcpState === 'disconnected') {
+      requestAnimationFrame(() => this.mcpTokenInput.focus());
+    }
+  }
+
+  public prefillAndOpenMcpPopover(port: number, token: string): void {
+    this.mcpPortInput.value = String(port);
+    this.mcpTokenInput.value = token.toUpperCase();
+    this.setMcpPopoverOpen(true);
+    requestAnimationFrame(() => this.mcpConnectBtn.focus());
+  }
+
+  public syncMcpState(state: McpBridgeConnectionState): void {
+    this.mcpState = state;
+    this.mcpDot.className = `mcp-dot ${state}`;
+    this.mcpStatusBadge.className = `mcp-status-badge ${state}`;
+    this.mcpBtn.classList.toggle('active', state === 'connected');
+
+    if (state === 'connected') {
+      this.mcpStatusBadge.textContent = 'Conectado';
+      this.mcpConnectBtn.hidden = true;
+      this.mcpDisconnectBtn.hidden = false;
+      this.mcpPortInput.disabled = true;
+      this.mcpTokenInput.disabled = true;
+    } else if (state === 'connecting') {
+      this.mcpStatusBadge.textContent = 'Conectando…';
+      this.mcpConnectBtn.hidden = false;
+      this.mcpConnectBtn.disabled = true;
+      this.mcpDisconnectBtn.hidden = true;
+      this.mcpPortInput.disabled = true;
+      this.mcpTokenInput.disabled = true;
+    } else {
+      this.mcpStatusBadge.textContent = 'Desconectado';
+      this.mcpConnectBtn.hidden = false;
+      this.mcpConnectBtn.disabled = false;
+      this.mcpDisconnectBtn.hidden = true;
+      this.mcpPortInput.disabled = false;
+      this.mcpTokenInput.disabled = false;
+    }
+  }
+
+  public syncMcpUndoState(count: number, latestLabel: string | null): void {
+    this.mcpUndoWrap.hidden = count === 0;
+    if (count > 0) {
+      this.mcpUndoLabel.textContent = latestLabel
+        ? `Última alteração da IA: ${latestLabel} (${count})`
+        : `${count} alteração(ões) da IA disponível(is) para desfazer`;
+    }
   }
 
   public syncProject(project: ShowProject, isDirty: boolean): void {

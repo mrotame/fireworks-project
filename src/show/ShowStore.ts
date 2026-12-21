@@ -3,9 +3,18 @@ import {
   MAX_CUE_DURATION_SEC,
   MIN_AFTERGLOW_SEC,
   MIN_ASCENT_SEC,
+  MIN_CUE_DURATION_SEC,
   getMinCueDuration,
+  hasRocketAscent,
   resolveCueTiming,
 } from './FireworkTiming';
+import {
+  DEFAULT_CUSTOM_COLOR_HEX,
+  deriveLegacyCueSeed,
+  generateRandomSeed,
+  normalizeCustomColorHex,
+  sanitizeSeed,
+} from './SeededRandom';
 import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
@@ -30,6 +39,8 @@ export interface AddCueInput {
   trackId: string;
   type: FireworkTypeId;
   colorPalette: ColorPaletteId;
+  customColorHex?: string;
+  seed?: number;
   startTime: number;
   x?: number;
   y?: number;
@@ -42,6 +53,8 @@ export interface UpdateCuePatch {
   trackId?: string;
   type?: FireworkTypeId;
   colorPalette?: ColorPaletteId;
+  customColorHex?: string;
+  seed?: number;
   startTime?: number;
   x?: number;
   y?: number;
@@ -328,9 +341,18 @@ export class ShowStore {
   }
 
   public loadProject(loaded: ShowProject): void {
-    this.project = cloneShowProject(loaded);
+    const cloned = cloneShowProject(loaded);
+    cloned.cues.forEach((cue, idx) => {
+      cue.seed = sanitizeSeed(cue.seed, deriveLegacyCueSeed(cue.id, idx));
+      if (cue.colorPalette === 'custom') {
+        cue.customColorHex = normalizeCustomColorHex(cue.customColorHex);
+      } else {
+        delete cue.customColorHex;
+      }
+    });
+    this.project = cloned;
     this.dirty = false;
-    this.dropSpawnIndex = loaded.cues.length;
+    this.dropSpawnIndex = cloned.cues.length;
     this.emit();
   }
 
@@ -775,10 +797,18 @@ export class ShowStore {
       trackId: input.trackId,
       type: input.type,
       colorPalette: input.colorPalette,
+      seed:
+        input.seed !== undefined
+          ? sanitizeSeed(input.seed, generateRandomSeed())
+          : generateRandomSeed(),
       startTime,
       x: clamp(input.x ?? defaults.x, SHOW_LIMITS.MIN_NORM_X, SHOW_LIMITS.MAX_NORM_X),
       y: clamp(input.y ?? defaults.y, SHOW_LIMITS.MIN_NORM_Y, SHOW_LIMITS.MAX_NORM_Y),
     };
+
+    if (cue.colorPalette === 'custom') {
+      cue.customColorHex = normalizeCustomColorHex(input.customColorHex);
+    }
 
     if (input.customAscentSec !== undefined && Number.isFinite(input.customAscentSec)) {
       cue.customAscentSec =
@@ -829,19 +859,114 @@ export class ShowStore {
       patch.type !== cue.type &&
       isValidFireworkType(patch.type)
     ) {
-      cue.type = patch.type;
-      if (patch.type === 'mine' && cue.customAscentSec !== undefined) {
-        cue.customAscentSec = 0;
+      const nextType = patch.type;
+      const switchingMine = nextType === 'mine' || cue.type === 'mine';
+      let nextAscent = switchingMine ? undefined : cue.customAscentSec;
+      let nextAfterglow = cue.customAfterglowSec;
+      const targetY =
+        patch.y !== undefined
+          ? clamp(patch.y, SHOW_LIMITS.MIN_NORM_Y, SHOW_LIMITS.MAX_NORM_Y)
+          : cue.y;
+
+      const nextNeighbor = this.findNextCueOnTrack(
+        cue.trackId,
+        cue.startTime + OVERLAP_EPS,
+        cue.id
+      );
+      if (nextNeighbor) {
+        const availableGap = round2(nextNeighbor.startTime - cue.startTime);
+        if (availableGap < MIN_CUE_DURATION_SEC - OVERLAP_EPS) {
+          return null;
+        }
+        const candTiming = resolveCueTiming({
+          type: nextType,
+          y: targetY,
+          customAscentSec: nextAscent,
+          customAfterglowSec: nextAfterglow,
+        });
+        if (candTiming.totalDurationSec > availableGap + OVERLAP_EPS) {
+          if (hasRocketAscent(nextType)) {
+            const maxAscent = Math.max(
+              MIN_ASCENT_SEC,
+              round2(availableGap - MIN_AFTERGLOW_SEC)
+            );
+            const fittedAscent = round2(
+              clamp(candTiming.ascentSec, MIN_ASCENT_SEC, maxAscent)
+            );
+            const fittedAfterglow = Math.max(
+              MIN_AFTERGLOW_SEC,
+              round2(availableGap - fittedAscent)
+            );
+            if (fittedAscent + fittedAfterglow > availableGap + OVERLAP_EPS) {
+              return null;
+            }
+            nextAscent = fittedAscent;
+            nextAfterglow = fittedAfterglow;
+          } else {
+            const fittedAfterglow = round2(
+              clamp(availableGap, MIN_AFTERGLOW_SEC, SHOW_LIMITS.MAX_AFTERGLOW_SEC)
+            );
+            if (fittedAfterglow > availableGap + OVERLAP_EPS) {
+              return null;
+            }
+            nextAscent = undefined;
+            nextAfterglow = fittedAfterglow;
+          }
+        }
       }
+
+      cue.type = nextType;
+      if (nextAscent === undefined) {
+        delete cue.customAscentSec;
+      } else {
+        cue.customAscentSec = nextAscent;
+      }
+      if (nextAfterglow === undefined) {
+        delete cue.customAfterglowSec;
+      } else {
+        cue.customAfterglowSec = nextAfterglow;
+      }
+      this.ensureDurationFits(cue.startTime, resolveCueTiming(cue).totalDurationSec);
       changed = true;
     }
+
     if (
       patch.colorPalette !== undefined &&
-      patch.colorPalette !== cue.colorPalette &&
       isValidColorPalette(patch.colorPalette)
     ) {
-      cue.colorPalette = patch.colorPalette;
-      changed = true;
+      if (patch.colorPalette !== cue.colorPalette) {
+        cue.colorPalette = patch.colorPalette;
+        changed = true;
+      }
+      if (cue.colorPalette === 'custom') {
+        const nextHex = normalizeCustomColorHex(
+          patch.customColorHex ?? cue.customColorHex ?? DEFAULT_CUSTOM_COLOR_HEX
+        );
+        if (cue.customColorHex !== nextHex) {
+          cue.customColorHex = nextHex;
+          changed = true;
+        }
+      } else if (cue.customColorHex !== undefined) {
+        delete cue.customColorHex;
+        changed = true;
+      }
+    } else if (patch.customColorHex !== undefined && cue.colorPalette === 'custom') {
+      const nextHex = normalizeCustomColorHex(
+        patch.customColorHex,
+        cue.customColorHex ?? DEFAULT_CUSTOM_COLOR_HEX
+      );
+      if (cue.customColorHex !== nextHex) {
+        cue.customColorHex = nextHex;
+        changed = true;
+      }
+    }
+
+    if (patch.seed !== undefined) {
+      const nextSeed = sanitizeSeed(patch.seed, cue.seed);
+      if (nextSeed !== cue.seed) {
+        cue.seed = nextSeed;
+        changed = true;
+      }
     }
     if (patch.x !== undefined) {
       const nextX = clamp(patch.x, SHOW_LIMITS.MIN_NORM_X, SHOW_LIMITS.MAX_NORM_X);
@@ -909,7 +1034,11 @@ export class ShowStore {
     return cue;
   }
 
-  public resizeCueDuration(cueId: string, nextTotalSec: number): ShowCue | null {
+  public resizeCueDuration(
+    cueId: string,
+    nextTotalSec: number,
+    peakRatio?: number
+  ): ShowCue | null {
     const cue = this.project.cues.find((c) => c.id === cueId);
     if (!cue) return null;
 
@@ -932,9 +1061,12 @@ export class ShowStore {
     let nextAfterglow: number;
 
     if (resolved.hasAscent) {
-      const k = targetTotal / Math.max(0.1, resolved.totalDurationSec);
+      const ratio =
+        peakRatio !== undefined && Number.isFinite(peakRatio)
+          ? clamp(peakRatio, 0.05, 0.95)
+          : resolved.ascentSec / Math.max(0.1, resolved.totalDurationSec);
       const maxAscent = Math.max(MIN_ASCENT_SEC, round2(targetTotal - MIN_AFTERGLOW_SEC));
-      nextAscent = round2(clamp(resolved.ascentSec * k, MIN_ASCENT_SEC, maxAscent));
+      nextAscent = round2(clamp(targetTotal * ratio, MIN_ASCENT_SEC, maxAscent));
       nextAfterglow = Math.max(MIN_AFTERGLOW_SEC, round2(targetTotal - nextAscent));
     } else {
       nextAscent = 0;
@@ -972,6 +1104,8 @@ export class ShowStore {
       trackId: targetTrackId,
       type: src.type,
       colorPalette: src.colorPalette,
+      customColorHex: src.customColorHex,
+      seed: generateRandomSeed(src.seed),
       startTime: nextStart,
       x: clamp(src.x + 0.05, SHOW_LIMITS.MIN_NORM_X, SHOW_LIMITS.MAX_NORM_X),
       y: src.y,

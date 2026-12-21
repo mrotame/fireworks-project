@@ -8,11 +8,18 @@ import {
   ShowTrack,
 } from './ShowTypes';
 import { hasRocketAscent } from './FireworkTiming';
+import {
+  deriveLegacyCueSeed,
+  isValidHexColor,
+  normalizeCustomColorHex,
+} from './SeededRandom';
 
 const MAGIC = [0x50, 0x59, 0x46, 0x57] as const; // "PYFW"
 const SENTINEL = [0x46, 0x57, 0x45, 0x4e] as const; // "FWEN"
 const FORMAT_VERSION_V1 = 1;
 const FORMAT_VERSION_V2 = 2;
+const FORMAT_VERSION_V3 = 3;
+const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
 const SENTINEL_SIZE = 4;
 const MIN_FILE_SIZE = HEADER_SIZE + SENTINEL_SIZE;
@@ -27,6 +34,9 @@ const LAYER_FLAG_VISIBLE = 0x02;
 
 const CUE_FLAG_CUSTOM_ASCENT = 0x01;
 const CUE_FLAG_CUSTOM_AFTERGLOW = 0x02;
+const CUE_FLAG_CUSTOM_COLOR = 0x04;
+const CUE_FLAGS_KNOWN_MASK =
+  CUE_FLAG_CUSTOM_ASCENT | CUE_FLAG_CUSTOM_AFTERGLOW | CUE_FLAG_CUSTOM_COLOR;
 
 export type FwFileErrorCode =
   | 'INVALID_SIZE'
@@ -332,7 +342,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     payload.writeString(track.name);
   }
 
-  // 5. Cues
+  // 5. Cues (v3)
   payload.writeUint32(project.cues.length);
   const seenCueIds = new Set<string>();
   for (const cue of project.cues) {
@@ -346,6 +356,17 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     const colorCode = COLOR_PALETTE_ORDER.indexOf(cue.colorPalette);
     assertData(typeCode >= 0 && colorCode >= 0);
 
+    assertData(
+      Number.isInteger(cue.seed) &&
+        cue.seed >= SHOW_LIMITS.MIN_SEED &&
+        cue.seed <= SHOW_LIMITS.MAX_SEED
+    );
+
+    const isCustomColor = cue.colorPalette === 'custom';
+    if (isCustomColor) {
+      assertData(isValidHexColor(cue.customColorHex));
+    }
+
     validateCustomCueTiming(cue.type, cue.customAscentSec, cue.customAfterglowSec);
 
     payload.writeString(cue.id);
@@ -355,10 +376,12 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     payload.writeFloat64(cue.startTime);
     payload.writeFloat64(cue.x);
     payload.writeFloat64(cue.y);
+    payload.writeUint32(cue.seed);
 
     let cueFlags = 0;
     if (cue.customAscentSec !== undefined) cueFlags |= CUE_FLAG_CUSTOM_ASCENT;
     if (cue.customAfterglowSec !== undefined) cueFlags |= CUE_FLAG_CUSTOM_AFTERGLOW;
+    if (isCustomColor) cueFlags |= CUE_FLAG_CUSTOM_COLOR;
     payload.writeUint8(cueFlags);
 
     if (cue.customAscentSec !== undefined) {
@@ -366,6 +389,12 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     }
     if (cue.customAfterglowSec !== undefined) {
       payload.writeFloat64(cue.customAfterglowSec);
+    }
+    if (isCustomColor) {
+      const normalized = normalizeCustomColorHex(cue.customColorHex);
+      payload.writeUint8(parseInt(normalized.slice(1, 3), 16));
+      payload.writeUint8(parseInt(normalized.slice(3, 5), 16));
+      payload.writeUint8(parseInt(normalized.slice(5, 7), 16));
     }
   }
 
@@ -381,7 +410,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   out[3] = MAGIC[3];
 
   // Header metadata bytes 4..11
-  headerView.setUint16(4, FORMAT_VERSION_V2, true);
+  headerView.setUint16(4, FORMAT_VERSION_V3, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -471,7 +500,7 @@ function decodePayloadV1(reader: BinaryReader): ShowProject {
     assertData(id.length > 0 && !cueIds.has(id));
     assertData(trackIndex < tracks.length);
     assertData(typeCode < FIREWORK_TYPE_ORDER.length);
-    assertData(colorCode < COLOR_PALETTE_ORDER.length);
+    assertData(colorCode <= LEGACY_MAX_COLOR_CODE);
     assertData(
       Number.isFinite(startTime) &&
         startTime >= 0 &&
@@ -490,6 +519,7 @@ function decodePayloadV1(reader: BinaryReader): ShowProject {
       trackId: tracks[trackIndex].id,
       type: FIREWORK_TYPE_ORDER[typeCode],
       colorPalette: COLOR_PALETTE_ORDER[colorCode],
+      seed: deriveLegacyCueSeed(id, i),
       startTime,
       x,
       y,
@@ -526,7 +556,11 @@ function decodePayloadV1(reader: BinaryReader): ShowProject {
   };
 }
 
-function decodePayloadV2(reader: BinaryReader): ShowProject {
+function decodePayloadV2OrV3(
+  reader: BinaryReader,
+  version: typeof FORMAT_VERSION_V2 | typeof FORMAT_VERSION_V3
+): ShowProject {
+  const isV3 = version === FORMAT_VERSION_V3;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -616,12 +650,17 @@ function decodePayloadV2(reader: BinaryReader): ShowProject {
     const startTime = reader.readFloat64();
     const x = reader.readFloat64();
     const y = reader.readFloat64();
+    const seed = isV3 ? reader.readUint32() : deriveLegacyCueSeed(id, i);
     const cueFlags = reader.readUint8();
 
     assertData(id.length > 0 && !cueIds.has(id));
     assertData(trackIndex < tracks.length);
     assertData(typeCode < FIREWORK_TYPE_ORDER.length);
-    assertData(colorCode < COLOR_PALETTE_ORDER.length);
+    assertData(
+      isV3
+        ? colorCode < COLOR_PALETTE_ORDER.length
+        : colorCode <= LEGACY_MAX_COLOR_CODE
+    );
     assertData(
       Number.isFinite(startTime) &&
         startTime >= 0 &&
@@ -633,16 +672,33 @@ function decodePayloadV2(reader: BinaryReader): ShowProject {
     assertData(
       Number.isFinite(y) && y >= SHOW_LIMITS.MIN_NORM_Y && y <= SHOW_LIMITS.MAX_NORM_Y
     );
+    assertData(seed >= SHOW_LIMITS.MIN_SEED && seed <= SHOW_LIMITS.MAX_SEED);
+    if (isV3) {
+      assertData((cueFlags & ~CUE_FLAGS_KNOWN_MASK) === 0);
+    }
 
     const type = FIREWORK_TYPE_ORDER[typeCode];
+    const colorPalette = COLOR_PALETTE_ORDER[colorCode];
     let customAscentSec: number | undefined;
     let customAfterglowSec: number | undefined;
+    let customColorHex: string | undefined;
 
     if ((cueFlags & CUE_FLAG_CUSTOM_ASCENT) !== 0) {
       customAscentSec = reader.readFloat64();
     }
     if ((cueFlags & CUE_FLAG_CUSTOM_AFTERGLOW) !== 0) {
       customAfterglowSec = reader.readFloat64();
+    }
+
+    if (isV3) {
+      const hasCustomColor = (cueFlags & CUE_FLAG_CUSTOM_COLOR) !== 0;
+      assertData(hasCustomColor === (colorPalette === 'custom'));
+      if (hasCustomColor) {
+        const r = reader.readUint8().toString(16).padStart(2, '0');
+        const g = reader.readUint8().toString(16).padStart(2, '0');
+        const b = reader.readUint8().toString(16).padStart(2, '0');
+        customColorHex = `#${r}${g}${b}`;
+      }
     }
 
     validateCustomCueTiming(type, customAscentSec, customAfterglowSec);
@@ -652,11 +708,13 @@ function decodePayloadV2(reader: BinaryReader): ShowProject {
       id,
       trackId: tracks[trackIndex].id,
       type,
-      colorPalette: COLOR_PALETTE_ORDER[colorCode],
+      colorPalette,
+      seed,
       startTime,
       x,
       y,
     };
+    if (customColorHex !== undefined) cue.customColorHex = customColorHex;
     if (customAscentSec !== undefined) cue.customAscentSec = customAscentSec;
     if (customAfterglowSec !== undefined) cue.customAfterglowSec = customAfterglowSec;
     cues.push(cue);
@@ -716,7 +774,11 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
 
   const headerView = new DataView(buffer);
   const version = headerView.getUint16(4, true);
-  if (version !== FORMAT_VERSION_V1 && version !== FORMAT_VERSION_V2) {
+  if (
+    version !== FORMAT_VERSION_V1 &&
+    version !== FORMAT_VERSION_V2 &&
+    version !== FORMAT_VERSION_V3
+  ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',
       'Versão do arquivo .fw não suportada por esta versão do PyroLab.'
@@ -761,7 +823,7 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
   if (version === FORMAT_VERSION_V1) {
     return decodePayloadV1(reader);
   }
-  return decodePayloadV2(reader);
+  return decodePayloadV2OrV3(reader, version);
 }
 
 export function buildFwFilename(title: string): string {

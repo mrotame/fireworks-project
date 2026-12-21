@@ -1,5 +1,7 @@
 node_modules
 dist
+dist-mcp
+public/mcp/pyrolab-mcp.mjs
 coverage
 *.log
 .DS_Store

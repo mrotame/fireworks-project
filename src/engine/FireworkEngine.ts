@@ -5,10 +5,16 @@ import {
   FireworkAudioEvents,
   FireworkTypeId,
 } from '../types';
-import { mixRgb, rand, resolveShellColors } from './presets';
+import {
+  enterMulberryState,
+  exitMulberryState,
+  mixRgb,
+  rand,
+  resolveShellColors,
+} from './presets';
 import { MAX_SPARKS, SceneRenderer, WATER_Y } from './SceneRenderer';
 import { CurlField3D } from './CurlField3D';
-import { GpuSparkSystem, MAX_MOTHER_STARS } from './GpuSparkSystem';
+import { GpuSparkSystem } from './GpuSparkSystem';
 import { SparkPool } from './pools/SparkPool';
 import { SmokePool, WIND_X } from './pools/SmokePool';
 import { FlashPool } from './pools/FlashPool';
@@ -17,15 +23,26 @@ import { LightManager } from './systems/LightManager';
 import { RocketSystem } from './systems/RocketSystem';
 import { PhysicsSystem } from './systems/PhysicsSystem';
 import { BURST_REGISTRY, BurstContext } from './bursts';
+import { resolveCueTiming } from '../show/FireworkTiming';
+import { mixSeed32 } from '../show/SeededRandom';
+import { ShowCue } from '../show/ShowTypes';
+
+export const FIXED_SIM_DT = 1 / 60;
 
 export interface FireworkEngineOptions {
   forceCpu?: boolean;
 }
 
-export interface CueLaunchTiming {
+export interface CueLaunchOptions {
   ascentSec?: number;
   particleTimeScale?: number;
+  seed?: number;
+  customColorHex?: string;
+  silent?: boolean;
+  forcedSpectrumIndex?: number;
 }
+
+export type CueLaunchTiming = CueLaunchOptions;
 
 export class FireworkEngine {
   private readonly renderer: SceneRenderer;
@@ -33,6 +50,11 @@ export class FireworkEngine {
   private readonly forceCpu: boolean;
 
   private elapsedTime = 0;
+  private deterministicMode = false;
+  private suppressAudio = false;
+  private simIsSynced = false;
+  private simSignature = '';
+  private simCurrentStep = 0;
 
   private readonly curlField = new CurlField3D();
   private readonly gpuSparks: GpuSparkSystem | null;
@@ -57,7 +79,8 @@ export class FireworkEngine {
     this.gpuSparks = this.forceCpu
       ? null
       : this.renderer.initGpuSparks(this.curlField);
-    this.sparks = new SparkPool(this.gpuSparks ? MAX_MOTHER_STARS : MAX_SPARKS);
+    // Always allocate full MAX_SPARKS capacity so deterministic CPU mode fits 20+ simultaneous cues
+    this.sparks = new SparkPool(MAX_SPARKS);
     this.sparks.onReleaseRibbon = (id) => this.renderer.ribbons.release(id);
 
     const tmpQuat = new THREE.Quaternion();
@@ -67,6 +90,7 @@ export class FireworkEngine {
     const tmpAx2 = new THREE.Vector3();
     const lodRef = this.lod;
     const camPos = this.renderer.camera.position;
+    const engineRef = this;
 
     this.burstCtx = {
       sparks: this.sparks,
@@ -74,7 +98,11 @@ export class FireworkEngine {
       flashes: this.flashes,
       lights: this.lights,
       lod: this.lod,
-      gpuSparks: this.gpuSparks ?? undefined,
+      get gpuSparks() {
+        return engineRef.deterministicMode
+          ? undefined
+          : (engineRef.gpuSparks ?? undefined);
+      },
       ribbons: this.renderer.ribbons,
       stateless: {
         spawn: (x, y, z, vx, vy, vz, ml, dk, gs, sz, br, st, cid, r, g, b) => {
@@ -100,15 +128,18 @@ export class FireworkEngine {
           );
         },
       },
-      audio: this.audio,
+      get audio() {
+        return engineRef.suppressAudio ? undefined : engineRef.audio;
+      },
       tmpQuat,
       tmpEuler,
       tmpVec,
       tmpAx1,
       tmpAx2,
       cameraPos: camPos,
-      scaleCount: (n: number) => lodRef.scaleCount(n),
-      scaleShedRate: (r: number) => lodRef.scaleShedRate(r),
+      scaleCount: (n: number) => (engineRef.deterministicMode ? n : lodRef.scaleCount(n)),
+      scaleShedRate: (r: number) =>
+        engineRef.deterministicMode ? r : lodRef.scaleShedRate(r),
       randomOrientation: () => {
         tmpEuler.set(rand(0, Math.PI * 2), rand(0, Math.PI * 2), rand(0, Math.PI * 2));
         return tmpQuat.setFromEuler(tmpEuler);
@@ -134,6 +165,35 @@ export class FireworkEngine {
     };
   }
 
+  public setDeterministicMode(enabled: boolean): void {
+    if (this.deterministicMode === enabled) return;
+    this.deterministicMode = enabled;
+    if (enabled) {
+      this.gpuSparks?.reset();
+    }
+    this.simIsSynced = false;
+  }
+
+  public isDeterministicMode(): boolean {
+    return this.deterministicMode;
+  }
+
+  public getElapsedTime(): number {
+    return this.elapsedTime;
+  }
+
+  public getSparkPool(): SparkPool {
+    return this.sparks;
+  }
+
+  public getSmokePool(): SmokePool {
+    return this.smoke;
+  }
+
+  public getRocketCount(): number {
+    return this.rockets.rockets.length;
+  }
+
   public getCurlField(): CurlField3D {
     return this.curlField;
   }
@@ -142,9 +202,21 @@ export class FireworkEngine {
     clientX: number,
     clientY: number,
     type: FireworkTypeId,
-    colorPalette: ColorPaletteId
+    colorPalette: ColorPaletteId,
+    options?: CueLaunchOptions
   ): void {
-    const targetZ = rand(-8, 5);
+    let targetZ: number;
+    if (options?.seed !== undefined) {
+      enterMulberryState(mixSeed32((options.seed ^ 0x243f6a88) >>> 0));
+      try {
+        targetZ = rand(-8, 5);
+      } finally {
+        exitMulberryState();
+      }
+    } else {
+      targetZ = rand(-8, 5);
+    }
+
     const target = this.renderer.screenToWorld(clientX, clientY, targetZ);
     const bottomY = this.renderer.getBottomWorldY(targetZ);
     const pan = THREE.MathUtils.clamp(
@@ -162,9 +234,15 @@ export class FireworkEngine {
       type,
       colorPalette,
       this.handleDetonate,
-      this.audio,
+      options?.silent ? undefined : this.audio,
       this.renderer.isWaterEnabled(),
-      WATER_Y
+      WATER_Y,
+      options?.ascentSec,
+      options?.particleTimeScale ?? 1.0,
+      options?.seed,
+      options?.customColorHex,
+      options?.silent ?? false,
+      options?.forcedSpectrumIndex
     );
   }
 
@@ -173,11 +251,23 @@ export class FireworkEngine {
     ny: number,
     type: FireworkTypeId,
     colorPalette: ColorPaletteId,
-    timing?: CueLaunchTiming
+    options?: CueLaunchOptions
   ): void {
     const clampedX = THREE.MathUtils.clamp(nx, 0.04, 0.96);
     const clampedY = THREE.MathUtils.clamp(ny, 0.06, 0.82);
-    const targetZ = rand(-8, 5);
+
+    let targetZ: number;
+    if (options?.seed !== undefined) {
+      enterMulberryState(mixSeed32((options.seed ^ 0x243f6a88) >>> 0));
+      try {
+        targetZ = rand(-8, 5);
+      } finally {
+        exitMulberryState();
+      }
+    } else {
+      targetZ = rand(-8, 5);
+    }
+
     const target = this.renderer.normalizedToWorld(clampedX, clampedY, targetZ);
     const bottomY = this.renderer.getBottomWorldY(targetZ);
     const pan = THREE.MathUtils.clamp((clampedX * 2 - 1) * 0.8, -0.8, 0.8);
@@ -191,15 +281,20 @@ export class FireworkEngine {
       type,
       colorPalette,
       this.handleDetonate,
-      this.audio,
+      options?.silent ? undefined : this.audio,
       this.renderer.isWaterEnabled(),
       WATER_Y,
-      timing?.ascentSec,
-      timing?.particleTimeScale ?? 1.0
+      options?.ascentSec,
+      options?.particleTimeScale ?? 1.0,
+      options?.seed,
+      options?.customColorHex,
+      options?.silent ?? false,
+      options?.forcedSpectrumIndex
     );
   }
 
   public isIdle(): boolean {
+    const activeGpu = this.deterministicMode ? null : this.gpuSparks;
     return (
       this.rockets.rockets.length === 0 &&
       this.sparks.count === 0 &&
@@ -207,20 +302,33 @@ export class FireworkEngine {
       this.flashes.count === 0 &&
       this.renderer.ribbons.activeCount === 0 &&
       this.renderer.getStatelessHighWater() === 0 &&
-      (!this.gpuSparks || this.gpuSparks.isIdle(this.elapsedTime))
+      (!activeGpu || activeGpu.isIdle(this.elapsedTime))
     );
   }
 
-  public reset(): void {
+  private clearPoolsInMemory(elapsedTime: number): void {
     this.rockets.clear();
     this.sparks.clear();
     this.smoke.clear();
     this.flashes.clear();
     this.lights.clear();
-    this.gpuSparks?.reset();
     this.renderer.resetStateless();
     this.renderer.resetAllDynamicLights();
+    this.elapsedTime = elapsedTime;
+    this.renderer.setElapsedTime(elapsedTime);
+  }
+
+  public reset(elapsedTime = 0): void {
+    this.clearPoolsInMemory(elapsedTime);
+    if (!this.deterministicMode) {
+      this.gpuSparks?.reset();
+    }
     this.renderer.commitBuffers(0, 0, 0, this.elapsedTime);
+    this.simIsSynced = false;
+  }
+
+  public invalidateSync(): void {
+    this.simIsSynced = false;
   }
 
   private readonly handleDetonate = (
@@ -231,72 +339,275 @@ export class FireworkEngine {
     palette: ColorPaletteId,
     pan: number,
     boomWeight: number,
-    particleTimeScale = 1.0
+    particleTimeScale = 1.0,
+    seed?: number,
+    customColorHex?: string,
+    silent = false,
+    forcedSpectrumIndex?: number
   ): void => {
     const ts = THREE.MathUtils.clamp(particleTimeScale, 0.05, 8.0);
     const fxTimeScale = THREE.MathUtils.clamp(ts, 0.25, 2.0);
     const invFxScale = 1.0 / fxTimeScale;
-    const { primary, secondary } = resolveShellColors(type, palette);
-    if (type !== 'mine') {
-      const fc = mixRgb(primary, { r: 1, g: 0.96, b: 0.9 }, 0.35);
-      this.flashes.spawn(
-        cx, cy, cz, fc.r, fc.g, fc.b,
-        2.6 * boomWeight, 19.5 * boomWeight, 0.24 * invFxScale, 1.35 * boomWeight
-      );
-      this.lights.add(cx, cy, cz, primary.r, primary.g, primary.b, 0.0085, 2.8 * boomWeight, 0.32 * invFxScale);
-      const sc = mixRgb(primary, secondary, 0.35);
-      const secondaryLightLife =
-        (type === 'kamuro' || type === 'willow' || type === 'brocade' ? 3.2 : 1.85) * invFxScale;
-      this.lights.add(
-        cx, cy - 1.5, cz, sc.r, sc.g, sc.b, 0.0042, 1.15 * boomWeight,
-        secondaryLightLife
-      );
-    }
 
-    // Toned-down central smoke puffs so Pistil/Heart/Ring/Brocade stay crisp (B10)
-    const smokePuffs = type === 'kamuro' || type === 'brocade' ? 10 : type === 'mine' ? 6 : 8;
-    for (let i = 0; i < smokePuffs; i++) {
-      const a1 = rand(0, Math.PI * 2);
-      const a2 = Math.acos(rand(-1, 1));
-      const rad = rand(0.6, 3.8);
-      const dx = Math.sin(a2) * Math.cos(a1);
-      const dy = Math.cos(a2);
-      const dz = Math.sin(a2) * Math.sin(a1);
-      this.smoke.spawn(
-        cx + dx * rad, cy + Math.abs(dy) * rad * (type === 'mine' ? 1 : 0) + (type === 'mine' ? 0 : dy * rad), cz + dz * rad,
-        dx * rand(1.2, 3.2) * fxTimeScale + WIND_X * 0.4,
-        ((type === 'mine' ? Math.abs(dy) : dy) * rand(1.0, 2.6) + 0.75) * fxTimeScale,
-        dz * rand(1.0, 2.4) * fxTimeScale,
-        rand(3.0, 4.8) * invFxScale, rand(8.5, 14.2) * boomWeight, rand(4.2, 6.8), rand(0.08, 0.13)
-      );
+    const prevSuppress = this.suppressAudio;
+    if (silent) this.suppressAudio = true;
+
+    const seeded = seed !== undefined;
+    if (seeded) {
+      enterMulberryState(mixSeed32((seed! ^ 0x517cc1b7) >>> 0));
     }
 
     this.sparks.spawnTimeScale = ts;
     try {
+      const { primary, secondary } = resolveShellColors(
+        type,
+        palette,
+        customColorHex,
+        forcedSpectrumIndex
+      );
+      if (type !== 'mine') {
+        const fc = mixRgb(primary, { r: 1, g: 0.96, b: 0.9 }, 0.35);
+        this.flashes.spawn(
+          cx, cy, cz, fc.r, fc.g, fc.b,
+          2.6 * boomWeight, 19.5 * boomWeight, 0.24 * invFxScale, 1.35 * boomWeight
+        );
+        this.lights.add(cx, cy, cz, primary.r, primary.g, primary.b, 0.0085, 2.8 * boomWeight, 0.32 * invFxScale);
+        const sc = mixRgb(primary, secondary, 0.35);
+        const secondaryLightLife =
+          (type === 'kamuro' || type === 'willow' || type === 'brocade' ? 3.2 : 1.85) * invFxScale;
+        this.lights.add(
+          cx, cy - 1.5, cz, sc.r, sc.g, sc.b, 0.0042, 1.15 * boomWeight,
+          secondaryLightLife
+        );
+      }
+
+      // Toned-down central smoke puffs so Pistil/Heart/Ring/Brocade stay crisp (B10)
+      const smokePuffs = type === 'kamuro' || type === 'brocade' ? 10 : type === 'mine' ? 6 : 8;
+      for (let i = 0; i < smokePuffs; i++) {
+        const a1 = rand(0, Math.PI * 2);
+        const a2 = Math.acos(rand(-1, 1));
+        const rad = rand(0.6, 3.8);
+        const dx = Math.sin(a2) * Math.cos(a1);
+        const dy = Math.cos(a2);
+        const dz = Math.sin(a2) * Math.sin(a1);
+        this.smoke.spawn(
+          cx + dx * rad, cy + Math.abs(dy) * rad * (type === 'mine' ? 1 : 0) + (type === 'mine' ? 0 : dy * rad), cz + dz * rad,
+          dx * rand(1.2, 3.2) * fxTimeScale + WIND_X * 0.4,
+          ((type === 'mine' ? Math.abs(dy) : dy) * rand(1.0, 2.6) + 0.75) * fxTimeScale,
+          dz * rand(1.0, 2.4) * fxTimeScale,
+          rand(3.0, 4.8) * invFxScale, rand(8.5, 14.2) * boomWeight, rand(4.2, 6.8), rand(0.08, 0.13)
+        );
+      }
+
       BURST_REGISTRY[type](this.burstCtx, {
-        cx, cy, cz, primary, secondary, palette, pan, boomWeight,
+        cx, cy, cz, primary, secondary, palette, customColorHex, pan, boomWeight,
       });
+
+      if (type !== 'mine' && !this.suppressAudio) {
+        this.audio?.onBurst(pan, this.burstCtx.computeDist3D(cx, cy, cz), boomWeight, type);
+      }
     } finally {
       this.sparks.spawnTimeScale = 1.0;
-    }
-
-    if (type !== 'mine') {
-      this.audio?.onBurst(pan, this.burstCtx.computeDist3D(cx, cy, cz), boomWeight, type);
+      if (seeded) {
+        exitMulberryState();
+      }
+      this.suppressAudio = prevSuppress;
     }
   };
 
-  public update(dt: number): void {
-    const clampedDt = Math.min(dt, 0.05);
+  /** Advances physics by exact dt without uploading GPU buffers (used in batch scrub replay) */
+  public stepSimulation(dt: number, silent = false): void {
+    const clampedDt = Math.min(Math.max(dt, 0), 0.05);
     this.elapsedTime += clampedDt;
+    this.sparks.replayCurrentTime = this.elapsedTime;
+    this.renderer.setElapsedTime(this.elapsedTime);
 
-    this.lod.update(clampedDt, this.sparks.count, this.sparks.capacity);
-    this.rockets.update(clampedDt, this.sparks, this.smoke, this.handleDetonate, this.gpuSparks ?? undefined);
-    this.physics.updateSparks(clampedDt, this.elapsedTime, this.burstCtx, this.curlField, this.renderer.ribbons);
-    this.gpuSparks?.step(clampedDt, this.elapsedTime);
-    this.smoke.update(clampedDt, this.curlField, this.elapsedTime);
-    this.flashes.update(clampedDt);
-    this.lights.updateAndUpload(clampedDt, this.renderer, this.rockets.rockets);
+    const activeGpu = this.deterministicMode ? undefined : (this.gpuSparks ?? undefined);
+    if (!this.deterministicMode) {
+      this.lod.update(clampedDt, this.sparks.count, this.sparks.capacity);
+    }
+
+    const prevSuppress = this.suppressAudio;
+    if (silent) this.suppressAudio = true;
+    try {
+      this.rockets.update(clampedDt, this.sparks, this.smoke, this.handleDetonate, activeGpu);
+      this.physics.updateSparks(clampedDt, this.elapsedTime, this.burstCtx, this.curlField, this.renderer.ribbons);
+      activeGpu?.step(clampedDt, this.elapsedTime);
+      this.smoke.update(clampedDt, this.curlField, this.elapsedTime);
+      this.flashes.update(clampedDt);
+      this.lights.update(clampedDt);
+    } finally {
+      this.suppressAudio = prevSuppress;
+    }
+  }
+
+  /** Uploads current SparkPool / SmokePool / FlashPool / LightManager state to GPU */
+  public commitToRenderer(): void {
+    this.lights.upload(this.renderer, this.rockets.rockets);
     this.writeGpuBuffers();
+  }
+
+  public update(dt: number): void {
+    this.stepSimulation(dt, false);
+    this.commitToRenderer();
+  }
+
+  private fireCueDeterministic(cue: ShowCue, silent: boolean): void {
+    const timing = resolveCueTiming(cue);
+    this.launchAtNormalizedPoint(cue.x, cue.y, cue.type, cue.colorPalette, {
+      ascentSec: timing.hasAscent ? timing.ascentSec : undefined,
+      particleTimeScale: timing.particleTimeScale,
+      seed: cue.seed,
+      customColorHex: cue.customColorHex,
+      silent,
+    });
+  }
+
+  private buildCuesSignature(cues: readonly ShowCue[]): string {
+    const parts: string[] = [this.renderer.isWaterEnabled() ? 'w1' : 'w0'];
+    for (let i = 0; i < cues.length; i++) {
+      const c = cues[i];
+      parts.push(
+        `${c.id}|${c.type}|${c.colorPalette}|${c.customColorHex ?? ''}|${c.seed}|${c.startTime}|${c.x}|${c.y}|${c.customAscentSec ?? ''}|${c.customAfterglowSec ?? ''}`
+      );
+    }
+    return parts.join(';');
+  }
+
+  /**
+   * Reconstructs the exact deterministic visual frame at `targetTimeSec` over `visibleCues`.
+   * Uses incremental forward stepping when safe, or resets and replays from active window start.
+   * Always silent (no audio burst) and commits once to GPU at targetTimeSec.
+   */
+  public seekShowToTime(
+    visibleCues: readonly ShowCue[],
+    targetTimeSec: number,
+    forceRebuild = false
+  ): void {
+    if (!this.deterministicMode) {
+      this.setDeterministicMode(true);
+    }
+
+    const target = Math.max(0, Number.isFinite(targetTimeSec) ? targetTimeSec : 0);
+    const targetStep = Math.round(target / FIXED_SIM_DT);
+    const targetQuantized = targetStep * FIXED_SIM_DT;
+
+    // Select only cues whose visual lifetime (sparks + smoke) overlaps targetQuantized
+    const activeCues: ShowCue[] = [];
+    for (let i = 0; i < visibleCues.length; i++) {
+      const cue = visibleCues[i];
+      if (cue.startTime > targetQuantized + 1e-6) continue;
+      const resolved = resolveCueTiming(cue);
+      const visualEnd =
+        cue.startTime + Math.max(resolved.totalDurationSec + 2.0, resolved.ascentSec + 7.2);
+      if (visualEnd >= targetQuantized - 1e-6) {
+        activeCues.push(cue);
+      }
+    }
+
+    activeCues.sort((a, b) => a.startTime - b.startTime || a.id.localeCompare(b.id));
+    const sig = this.buildCuesSignature(activeCues);
+
+    if (activeCues.length === 0) {
+      this.clearPoolsInMemory(targetQuantized);
+      this.commitToRenderer();
+      this.simSignature = sig;
+      this.simCurrentStep = targetStep;
+      this.simIsSynced = true;
+      return;
+    }
+
+    // Fast-path incremental forward scrub (<= 0.5s ahead on unchanged active cue set)
+    if (
+      !forceRebuild &&
+      this.simIsSynced &&
+      this.simSignature === sig &&
+      targetStep >= this.simCurrentStep &&
+      targetStep - this.simCurrentStep <= 30
+    ) {
+      if (targetStep === this.simCurrentStep) {
+        return;
+      }
+      const prevStepTime = this.simCurrentStep * FIXED_SIM_DT;
+      let nextIdx = 0;
+      while (
+        nextIdx < activeCues.length &&
+        activeCues[nextIdx].startTime <= prevStepTime + 1e-6
+      ) {
+        nextIdx++;
+      }
+
+      for (let step = this.simCurrentStep + 1; step <= targetStep; step++) {
+        this.stepSimulation(FIXED_SIM_DT, true);
+        const stepTime = step * FIXED_SIM_DT;
+        this.elapsedTime = stepTime;
+        this.renderer.setElapsedTime(stepTime);
+        while (
+          nextIdx < activeCues.length &&
+          activeCues[nextIdx].startTime <= stepTime + 1e-6
+        ) {
+          this.fireCueDeterministic(activeCues[nextIdx++], true);
+        }
+      }
+
+      this.commitToRenderer();
+      this.simCurrentStep = targetStep;
+      return;
+    }
+
+    // Full active-window deterministic rebuild
+    const minStart = activeCues[0].startTime;
+    const startStep = Math.max(0, Math.floor(minStart / FIXED_SIM_DT));
+    const startTime = startStep * FIXED_SIM_DT;
+
+    this.clearPoolsInMemory(startTime);
+
+    let nextIdx = 0;
+    while (
+      nextIdx < activeCues.length &&
+      activeCues[nextIdx].startTime <= startTime + 1e-6
+    ) {
+      this.fireCueDeterministic(activeCues[nextIdx++], true);
+    }
+
+    this.sparks.replayTargetTime = targetQuantized;
+    try {
+      for (let step = startStep + 1; step <= targetStep; step++) {
+        this.stepSimulation(FIXED_SIM_DT, true);
+        const stepTime = step * FIXED_SIM_DT;
+        this.elapsedTime = stepTime;
+        this.sparks.replayCurrentTime = stepTime;
+        this.renderer.setElapsedTime(stepTime);
+        while (
+          nextIdx < activeCues.length &&
+          activeCues[nextIdx].startTime <= stepTime + 1e-6
+        ) {
+          this.fireCueDeterministic(activeCues[nextIdx++], true);
+        }
+      }
+    } finally {
+      this.sparks.replayTargetTime = -1;
+    }
+
+    this.commitToRenderer();
+    this.simSignature = sig;
+    this.simCurrentStep = targetStep;
+    this.simIsSynced = true;
+  }
+
+  /**
+   * Renders an isolated live preview of a single cue at its representative post-burst instant
+   * without altering the caller's timeline playhead.
+   */
+  public previewSingleCue(cue: ShowCue, previewOffsetSec?: number): void {
+    const resolved = resolveCueTiming(cue);
+    const defaultOffset =
+      resolved.ascentSec +
+      Math.min(0.55, Math.max(0.24, resolved.afterglowSec * 0.24));
+    const offset = previewOffsetSec ?? defaultOffset;
+    this.seekShowToTime([cue], cue.startTime + offset, true);
+    // Force next seekShowToTime(projectCues, playhead) to rebuild full show cleanly
+    this.simIsSynced = false;
   }
 
   private writeGpuBuffers(): void {
@@ -354,16 +665,17 @@ export class FireworkEngine {
   }
 
   public getStats(): EngineStats {
+    const usingGpu = !this.deterministicMode && this.gpuSparks !== null;
     return {
       rockets: this.rockets.rockets.length,
       sparks: this.sparks.count,
-      gpuSparks: this.gpuSparks?.activeEstimate ?? 0,
+      gpuSparks: usingGpu ? (this.gpuSparks?.activeEstimate ?? 0) : 0,
       ribbons: this.renderer.ribbons.activeCount,
       stateless: this.renderer.getStatelessHighWater(),
       smoke: this.smoke.count,
-      lodScale: this.lod.scale,
+      lodScale: this.deterministicMode ? 1.0 : this.lod.scale,
       emaDtMs: this.lod.emaDt * 1000,
-      mode: this.gpuSparks ? 'gpu-tf' : 'cpu',
+      mode: usingGpu ? 'gpu-tf' : 'cpu',
     };
   }
 }

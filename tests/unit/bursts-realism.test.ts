@@ -6,11 +6,11 @@ import { FlashPool } from '../../src/engine/pools/FlashPool';
 import { LightManager } from '../../src/engine/systems/LightManager';
 import { AdaptiveLOD } from '../../src/engine/systems/AdaptiveLOD';
 import { BurstContext } from '../../src/engine/bursts';
-import { burstKamuro, burstPeony, burstWillow } from '../../src/engine/bursts/classic';
+import { burstBrocade, burstKamuro, burstPeony, burstWillow } from '../../src/engine/bursts/classic';
 import { burstPalm } from '../../src/engine/bursts/structural';
 import { burstHeart, burstSaturn } from '../../src/engine/bursts/patterns';
-import { burstMultiBreak } from '../../src/engine/bursts/secondary';
-import { resolveShellColors } from '../../src/engine/presets';
+import { burstMultiBreak, burstTimeRain } from '../../src/engine/bursts/secondary';
+import { resolveShellColors, withSeededRng } from '../../src/engine/presets';
 
 function makeContext() {
   const sparks = new SparkPool(2048);
@@ -142,5 +142,42 @@ describe('Burst realism invariants (B3, B5, B6, B14, B16, B20)', () => {
     expect(sparks.behavior[carrierIdx]).toBe(4);
     expect(sparks.paletteId[carrierIdx]).toBe(2); // strontium
     expect(sparks.vy[carrierIdx]).toBeGreaterThanOrEqual(20);
+  });
+
+  it('preserves vivid chosen/random colors in Willow, Brocade, Kamuro, Palm, and TimeRain without amber LUT override (FR-003)', () => {
+    const vividBlue = { r: 0.1, g: 0.44, b: 1.0 };
+    const secondary = { r: 1.0, g: 0.76, b: 0.3 };
+
+    const generators = [
+      ['willow', burstWillow],
+      ['brocade', burstBrocade],
+      ['kamuro', burstKamuro],
+      ['palm', burstPalm],
+      ['timerain', burstTimeRain],
+    ] as const;
+
+    for (const [id, fn] of generators) {
+      const { ctx, sparks } = makeContext();
+      withSeededRng(42019, () => {
+        fn(ctx, {
+          cx: 0,
+          cy: 20,
+          cz: 0,
+          primary: vividBlue,
+          secondary,
+          palette: 'custom',
+          customColorHex: '#1970ff',
+          pan: 0,
+          boomWeight: 1.0,
+        });
+      });
+
+      expect(sparks.count, `${id} should spawn sparks`).toBeGreaterThan(20);
+      // Must NOT use charcoal/brocade golden thermal override curveId 1 or 3
+      expect(sparks.curveId[0], `${id} curveId must stay pure (0)`).toBe(0);
+      // Blue channel must remain strongly dominant over red
+      expect(sparks.cb[0], `${id} blue channel should stay dominant`).toBeGreaterThan(0.75);
+      expect(sparks.cr[0], `${id} red channel should not be amber-washed`).toBeLessThan(0.35);
+    }
   });
 });

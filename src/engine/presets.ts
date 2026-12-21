@@ -1,252 +1,113 @@
 import * as THREE from 'three';
 import {
-  ColorOption,
   ColorPaletteId,
-  FireworkPreset,
   FireworkTypeId,
   RGB,
 } from '../types';
+import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../show/FireworkCatalog';
+import {
+  SeededRng,
+  createSeededRng,
+  mulberry32ToUint32,
+  mulberry32ToUnit,
+  nextMulberry32State,
+  normalizeCustomFireworkRgb,
+} from '../show/SeededRandom';
+
+export { COLOR_OPTIONS, FIREWORK_PRESETS };
+
+/** Active scoped RNG (null falls back to Math.random for free unseeded calls) */
+let activeRng: SeededRng | null = null;
+
+/** Zero-GC Mulberry32 state stack for per-rocket and per-particle hot loops */
+const MULBERRY_STACK_CAP = 16;
+const mulberryStateStack = new Uint32Array(MULBERRY_STACK_CAP);
+const mulberryActiveStack = new Uint8Array(MULBERRY_STACK_CAP);
+let mulberryDepth = 0;
+let activeMulberryState = 0;
+let useMulberryState = false;
+
+export function enterMulberryState(state: number): void {
+  if (mulberryDepth < MULBERRY_STACK_CAP) {
+    mulberryStateStack[mulberryDepth] = activeMulberryState;
+    mulberryActiveStack[mulberryDepth] = useMulberryState ? 1 : 0;
+  }
+  mulberryDepth++;
+  activeMulberryState = (state >>> 0) || 1;
+  useMulberryState = true;
+}
+
+export function exitMulberryState(): number {
+  const finalState = activeMulberryState >>> 0;
+  if (mulberryDepth > 0) {
+    mulberryDepth--;
+    if (mulberryDepth < MULBERRY_STACK_CAP) {
+      activeMulberryState = mulberryStateStack[mulberryDepth];
+      useMulberryState = mulberryActiveStack[mulberryDepth] === 1;
+    } else {
+      useMulberryState = false;
+    }
+  } else {
+    useMulberryState = false;
+  }
+  return finalState;
+}
+
+export function withSeededRng<T>(rng: SeededRng | number, fn: () => T): T {
+  const prevRng = activeRng;
+  const prevUseMulberry = useMulberryState;
+  activeRng = typeof rng === 'number' ? createSeededRng(rng) : rng;
+  useMulberryState = false;
+  try {
+    return fn();
+  } finally {
+    activeRng = prevRng;
+    useMulberryState = prevUseMulberry;
+  }
+}
+
+export function getActiveRng(): SeededRng | null {
+  return activeRng;
+}
+
+export function rngNext(): number {
+  if (useMulberryState) {
+    activeMulberryState = nextMulberry32State(activeMulberryState);
+    return mulberry32ToUnit(activeMulberryState);
+  }
+  return activeRng ? activeRng.next() : Math.random();
+}
+
+export function rngUint32(): number {
+  if (useMulberryState) {
+    activeMulberryState = nextMulberry32State(activeMulberryState);
+    return mulberry32ToUint32(activeMulberryState);
+  }
+  return activeRng
+    ? activeRng.nextUint32()
+    : ((Math.random() * 0x100000000) >>> 0);
+}
 
 export const LUT_WIDTH = 256;
 export const LUT_HEIGHT = 8;
 
-export const FIREWORK_PRESETS: FireworkPreset[] = [
-  {
-    id: 'peony',
-    name: 'Peony',
-    ptName: 'Peônia',
-    tagline: 'Esfera clássica limpa e vibrante',
-    shortcut: '1',
-    accentHex: '#ff425c',
-    ascentStyle: 'standard',
-    boomWeight: 1.0,
-  },
-  {
-    id: 'chrysanthemum',
-    name: 'Chrysanthemum',
-    ptName: 'Crisântemo',
-    tagline: 'Pétalas com longos rastros',
-    shortcut: '2',
-    accentHex: '#ff9642',
-    ascentStyle: 'standard',
-    boomWeight: 1.12,
-  },
-  {
-    id: 'willow',
-    name: 'Willow',
-    ptName: 'Salgueiro',
-    tagline: 'Arcos dourados lentos em cascata',
-    shortcut: '3',
-    accentHex: '#ffc55c',
-    ascentStyle: 'standard',
-    boomWeight: 1.05,
-  },
-  {
-    id: 'brocade',
-    name: 'Brocade Crown',
-    ptName: 'Coroa de Brocado',
-    tagline: 'Renda dourada cintilante de finale',
-    shortcut: '4',
-    accentHex: '#ffe18c',
-    ascentStyle: 'thick-gold',
-    boomWeight: 1.28,
-  },
-  {
-    id: 'palm',
-    name: 'Palm',
-    ptName: 'Palmeira',
-    tagline: 'Tronco denso e ramos largos',
-    shortcut: '5',
-    accentHex: '#ffb045',
-    ascentStyle: 'thick-gold',
-    boomWeight: 1.22,
-  },
-  {
-    id: 'crossette',
-    name: 'Crossette',
-    ptName: 'Crossette',
-    tagline: 'Estrelas que abrem em cruzes',
-    shortcut: '6',
-    accentHex: '#4da8ff',
-    ascentStyle: 'silver-fine',
-    boomWeight: 0.96,
-  },
-  {
-    id: 'pistil',
-    name: 'Pistil',
-    ptName: 'Pistilo',
-    tagline: 'Dupla esfera de duas cores',
-    shortcut: '7',
-    accentHex: '#3dff8c',
-    ascentStyle: 'standard',
-    boomWeight: 1.15,
-  },
-  {
-    id: 'strobe',
-    name: 'Strobe',
-    ptName: 'Estrobo / Glitter',
-    tagline: 'Nuvem cintilante de luz piscante',
-    shortcut: '8',
-    accentHex: '#d8eeff',
-    ascentStyle: 'silver-fine',
-    boomWeight: 0.88,
-  },
-  {
-    id: 'crackling',
-    name: 'Crackling',
-    ptName: 'Crepitante (Dragon Eggs)',
-    tagline: 'Micro-explosões estaladas',
-    shortcut: '9',
-    accentHex: '#ffd166',
-    ascentStyle: 'crackling-tail',
-    boomWeight: 1.08,
-  },
-  {
-    id: 'kamuro',
-    name: 'Kamuro',
-    ptName: 'Kamuro',
-    tagline: 'Cúpula japonesa de fios de ouro',
-    shortcut: '0',
-    accentHex: '#ffcf6b',
-    ascentStyle: 'thick-gold',
-    boomWeight: 1.38,
-  },
-  {
-    id: 'falling-leaves',
-    name: 'Falling Leaves',
-    ptName: 'Folhas Cadentes',
-    tagline: 'Brasas leves oscilando em queda lenta',
-    shortcut: 'Q',
-    accentHex: '#ff9e66',
-    ascentStyle: 'silver-fine',
-    boomWeight: 0.92,
-  },
-  {
-    id: 'ring',
-    name: 'Ring',
-    ptName: 'Anel',
-    tagline: 'Aro luminoso orientado para o público',
-    shortcut: 'W',
-    accentHex: '#5eead4',
-    ascentStyle: 'standard',
-    boomWeight: 0.95,
-  },
-  {
-    id: 'heart',
-    name: 'Heart',
-    ptName: 'Coração',
-    tagline: 'Silhueta paramétrica frontal vívida',
-    shortcut: 'E',
-    accentHex: '#ff4d88',
-    ascentStyle: 'silver-fine',
-    boomWeight: 1.0,
-  },
-  {
-    id: 'saturn',
-    name: 'Saturn',
-    ptName: 'Saturno',
-    tagline: 'Anel inclinado com núcleo complementar',
-    shortcut: 'R',
-    accentHex: '#fbbf24',
-    ascentStyle: 'standard',
-    boomWeight: 1.12,
-  },
-  {
-    id: 'multibreak',
-    name: 'Multi-Break',
-    ptName: 'Múltiplas Quebras',
-    tagline: '2–3 estágios verticais com salute final',
-    shortcut: 'T',
-    accentHex: '#f59e0b',
-    ascentStyle: 'thick-gold',
-    boomWeight: 1.15,
-  },
-  {
-    id: 'timerain',
-    name: 'Time Rain',
-    ptName: 'Chuva com Retardo',
-    tagline: 'Subida apitada e estalos em sequência',
-    shortcut: 'Y',
-    accentHex: '#fde047',
-    ascentStyle: 'whistle',
-    boomWeight: 1.05,
-  },
-  {
-    id: 'mine',
-    name: 'Mine',
-    ptName: 'Mina de Solo',
-    tagline: 'Jato cônico instantâneo a partir da base',
-    shortcut: 'U',
-    accentHex: '#fb7185',
-    ascentStyle: 'none',
-    boomWeight: 0.95,
-  },
-];
-
-export const COLOR_OPTIONS: ColorOption[] = [
-  {
-    id: 'authentic',
-    label: 'Autêntica',
-    chemical: 'Paleta real por bomba',
-    swatchCss:
-      'conic-gradient(from 40deg, #ff3850, #ffbe55, #38ff7a, #3b96ff, #c25cff, #ff3850)',
-  },
-  {
-    id: 'gold',
-    label: 'Ouro',
-    chemical: 'Carvão & Titânio',
-    swatchCss: '#ffbe55',
-    rgb: { r: 1.0, g: 0.72, b: 0.28 },
-  },
-  {
-    id: 'strontium',
-    label: 'Vermelho',
-    chemical: 'Estrôncio (Sr)',
-    swatchCss: '#ff2b45',
-    rgb: { r: 1.0, g: 0.08, b: 0.16 },
-  },
-  {
-    id: 'barium',
-    label: 'Verde',
-    chemical: 'Bário (Ba)',
-    swatchCss: '#2eff75',
-    rgb: { r: 0.08, g: 1.0, b: 0.34 },
-  },
-  {
-    id: 'copper',
-    label: 'Azul',
-    chemical: 'Cobre (Cu)',
-    swatchCss: '#3296ff',
-    rgb: { r: 0.1, g: 0.44, b: 1.0 },
-  },
-  {
-    id: 'sodium',
-    label: 'Âmbar',
-    chemical: 'Sódio (Na)',
-    swatchCss: '#ff8a24',
-    rgb: { r: 1.0, g: 0.42, b: 0.06 },
-  },
-  {
-    id: 'violet',
-    label: 'Violeta',
-    chemical: 'Sr + Cu',
-    swatchCss: '#bd52ff',
-    rgb: { r: 0.68, g: 0.16, b: 1.0 },
-  },
-  {
-    id: 'silver',
-    label: 'Prata',
-    chemical: 'Magnésio (Mg)',
-    swatchCss: '#e8f3ff',
-    rgb: { r: 0.9, g: 0.95, b: 1.0 },
-  },
-  {
-    id: 'multicolor',
-    label: 'Show Multi',
-    chemical: 'Mistura pirotécnica',
-    swatchCss:
-      'linear-gradient(135deg, #ff3250 0%, #ffd24c 33%, #2eff78 66%, #3494ff 100%)',
-  },
+/**
+ * Full 12-hue pyrotechnic color wheel covering 360° of vivid saturation
+ * for `'random'` and `'multicolor'` across all 17 firework types.
+ */
+export const FULL_SPECTRUM_COLORS: readonly RGB[] = [
+  { r: 1.0, g: 0.125, b: 0.251 }, // 0: Crimson (#ff2040)
+  { r: 1.0, g: 0.416, b: 0.078 }, // 1: Tangerine Orange (#ff6a14)
+  { r: 1.0, g: 0.745, b: 0.18 },  // 2: Warm Gold (#ffbe2e)
+  { r: 1.0, g: 0.902, b: 0.149 }, // 3: Lemon Yellow (#ffe626)
+  { r: 0.518, g: 1.0, b: 0.141 }, // 4: Lime Green (#84ff24)
+  { r: 0.086, g: 1.0, b: 0.392 }, // 5: Emerald (#16ff64)
+  { r: 0.071, g: 0.941, b: 0.847 }, // 6: Turquoise (#12f0d8)
+  { r: 0.118, g: 0.737, b: 1.0 }, // 7: Sky Blue (#1ebcff)
+  { r: 0.157, g: 0.392, b: 1.0 }, // 8: Sapphire Blue (#2864ff)
+  { r: 0.42, g: 0.22, b: 1.0 },   // 9: Electric Indigo (#6b38ff)
+  { r: 0.714, g: 0.204, b: 1.0 }, // 10: Vivid Violet (#b634ff)
+  { r: 1.0, g: 0.141, b: 0.612 }, // 11: Magenta Rose (#ff249c)
 ];
 
 // Curated real pyrotechnic chemical colors (linear-friendly vibrant primaries)
@@ -309,7 +170,7 @@ export function mixRgb(a: RGB, b: RGB, t: number): RGB {
 }
 
 export function jitterRgb(base: RGB, amount = 0.08): RGB {
-  const j = () => (Math.random() * 2 - 1) * amount;
+  const j = () => (rngNext() * 2 - 1) * amount;
   return {
     r: Math.min(1.0, Math.max(0.03, base.r + j())),
     g: Math.min(1.0, Math.max(0.03, base.g + j())),
@@ -318,24 +179,52 @@ export function jitterRgb(base: RGB, amount = 0.08): RGB {
 }
 
 export function rand(min: number, max: number): number {
-  return min + Math.random() * (max - min);
+  return min + rngNext() * (max - min);
 }
 
 export function pick<T>(arr: readonly T[]): T {
-  return arr[Math.floor(Math.random() * arr.length)];
+  const idx = Math.floor(rngNext() * arr.length);
+  return arr[idx < arr.length ? idx : arr.length - 1];
+}
+
+export function pickFullSpectrum(): RGB {
+  return pick(FULL_SPECTRUM_COLORS);
 }
 
 export function pickVivid(): RGB {
-  return pick(VIVID_CHEMICALS);
+  return pick(FULL_SPECTRUM_COLORS);
 }
 
 export function resolveShellColors(
   type: FireworkTypeId,
-  palette: ColorPaletteId
+  palette: ColorPaletteId,
+  customColorHex?: string,
+  forcedSpectrumIndex?: number
 ): { primary: RGB; secondary: RGB } {
+  if (palette === 'custom') {
+    const primary = normalizeCustomFireworkRgb(customColorHex ?? '#00f5d4');
+    return { primary, secondary: getComplementary(primary) };
+  }
+  if (palette === 'random') {
+    const n = FULL_SPECTRUM_COLORS.length;
+    const idx =
+      forcedSpectrumIndex !== undefined && Number.isFinite(forcedSpectrumIndex)
+        ? ((Math.floor(forcedSpectrumIndex) % n) + n) % n
+        : Math.floor(rngNext() * n) % n;
+    const secOffset = 4 + (Math.floor(rngNext() * 5) % 5);
+    return {
+      primary: FULL_SPECTRUM_COLORS[idx],
+      secondary: FULL_SPECTRUM_COLORS[(idx + secOffset) % n],
+    };
+  }
   if (palette === 'multicolor') {
-    const a = pick(VIVID_CHEMICALS);
-    return { primary: a, secondary: getComplementary(a) };
+    const n = FULL_SPECTRUM_COLORS.length;
+    const idx = Math.floor(rngNext() * n) % n;
+    const secOffset = 4 + (Math.floor(rngNext() * 5) % 5);
+    return {
+      primary: FULL_SPECTRUM_COLORS[idx],
+      secondary: FULL_SPECTRUM_COLORS[(idx + secOffset) % n],
+    };
   }
   const chosen = getColorById(palette);
   if (chosen) {

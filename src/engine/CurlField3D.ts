@@ -98,43 +98,75 @@ export class CurlField3D {
   ): void {
     const N = this.gridSize;
     const tShift = time * CURL_TIME_SPEED;
-    const fx = (((wx * CURL_SPATIAL_FREQ + tShift) % N) + N) % N;
-    const fy = (((wy * CURL_SPATIAL_FREQ) % N) + N) % N;
-    const fz = (((wz * CURL_SPATIAL_FREQ - tShift * 0.6) % N) + N) % N;
+    const ux = wx * CURL_SPATIAL_FREQ + tShift;
+    const uy = wy * CURL_SPATIAL_FREQ;
+    const uz = wz * CURL_SPATIAL_FREQ - tShift * 0.6;
 
-    const x0 = Math.floor(fx) % N;
-    const y0 = Math.floor(fy) % N;
-    const z0 = Math.floor(fz) % N;
-    const x1 = (x0 + 1) % N;
-    const y1 = (y0 + 1) % N;
-    const z1 = (z0 + 1) % N;
+    const ix = Math.floor(ux);
+    const iy = Math.floor(uy);
+    const iz = Math.floor(uz);
+    const tx = ux - ix;
+    const ty = uy - iy;
+    const tz = uz - iz;
 
-    const tx = fx - Math.floor(fx);
-    const ty = fy - Math.floor(fy);
-    const tz = fz - Math.floor(fz);
+    let x0: number;
+    let y0: number;
+    let z0: number;
+    let x1: number;
+    let y1: number;
+    let z1: number;
+    if ((N & (N - 1)) === 0) {
+      const mask = N - 1;
+      x0 = ix & mask;
+      y0 = iy & mask;
+      z0 = iz & mask;
+      x1 = (x0 + 1) & mask;
+      y1 = (y0 + 1) & mask;
+      z1 = (z0 + 1) & mask;
+    } else {
+      x0 = ((ix % N) + N) % N;
+      y0 = ((iy % N) + N) % N;
+      z0 = ((iz % N) + N) % N;
+      x1 = (x0 + 1) % N;
+      y1 = (y0 + 1) % N;
+      z1 = (z0 + 1) % N;
+    }
+
     const ox = 1.0 - tx;
     const oy = 1.0 - ty;
     const oz = 1.0 - tz;
 
     const d = this.data;
-    const i000 = ((z0 * N + y0) * N + x0) * 3;
-    const i100 = ((z0 * N + y0) * N + x1) * 3;
-    const i010 = ((z0 * N + y1) * N + x0) * 3;
-    const i110 = ((z0 * N + y1) * N + x1) * 3;
-    const i001 = ((z1 * N + y0) * N + x0) * 3;
-    const i101 = ((z1 * N + y0) * N + x1) * 3;
-    const i011 = ((z1 * N + y1) * N + x0) * 3;
-    const i111 = ((z1 * N + y1) * N + x1) * 3;
+    const z0N = z0 * N;
+    const z1N = z1 * N;
+    const i000 = ((z0N + y0) * N + x0) * 3;
+    const i100 = ((z0N + y0) * N + x1) * 3;
+    const i010 = ((z0N + y1) * N + x0) * 3;
+    const i110 = ((z0N + y1) * N + x1) * 3;
+    const i001 = ((z1N + y0) * N + x0) * 3;
+    const i101 = ((z1N + y0) * N + x1) * 3;
+    const i011 = ((z1N + y1) * N + x0) * 3;
+    const i111 = ((z1N + y1) * N + x1) * 3;
 
-    for (let c = 0; c < 3; c++) {
-      const c00 = d[i000 + c] * ox + d[i100 + c] * tx;
-      const c10 = d[i010 + c] * ox + d[i110 + c] * tx;
-      const c01 = d[i001 + c] * ox + d[i101 + c] * tx;
-      const c11 = d[i011 + c] * ox + d[i111 + c] * tx;
-      const c0 = c00 * oy + c10 * ty;
-      const c1 = c01 * oy + c11 * ty;
-      out[c] = c0 * oz + c1 * tz;
-    }
+    // Unrolled 3-component trilinear interpolation
+    const w000 = ox * oy * oz;
+    const w100 = tx * oy * oz;
+    const w010 = ox * ty * oz;
+    const w110 = tx * ty * oz;
+    const w001 = ox * oy * tz;
+    const w101 = tx * oy * tz;
+    const w011 = ox * ty * tz;
+    const w111 = tx * ty * tz;
+
+    out[0] =
+      d[i000] * w000 + d[i100] * w100 + d[i010] * w010 + d[i110] * w110 +
+      d[i001] * w001 + d[i101] * w101 + d[i011] * w011 + d[i111] * w111;
+    out[1] =
+      d[i000 + 1] * w000 + d[i100 + 1] * w100 + d[i010 + 1] * w010 + d[i110 + 1] * w110 +
+      d[i001 + 1] * w001 + d[i101 + 1] * w101 + d[i011 + 1] * w011 + d[i111 + 1] * w111;
+    out[2] =
+      d[i000 + 2] * w000 + d[i100 + 2] * w100 + d[i010 + 2] * w010 + d[i110 + 2] * w110 +
+      d[i001 + 2] * w001 + d[i101 + 2] * w101 + d[i011 + 2] * w011 + d[i111 + 2] * w111;
   }
 
   public createData3DTexture(): THREE.Data3DTexture {

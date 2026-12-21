@@ -512,6 +512,10 @@ export class SceneRenderer {
     }
   }
 
+  public setElapsedTime(elapsedTime: number): void {
+    this.lastElapsedTime = elapsedTime;
+  }
+
   public getStatelessHighWater(): number {
     return this.statelessHighWater;
   }

@@ -1,4 +1,4 @@
-import { jitterRgb, pickVivid, rand } from '../presets';
+import { jitterRgb, pickVivid, rand, rngNext } from '../presets';
 import { BurstContext, BurstParams } from './index';
 
 const HEART_NORM = 17.0;
@@ -149,7 +149,7 @@ export function burstHeart(ctx: BurstContext, p: BurstParams): void {
 
 export function burstSaturn(ctx: BurstContext, p: BurstParams): void {
   // Guarantee readable ring tilt (>= 0.28 rad so ring never appears edge-on — B17)
-  const tiltSign = Math.random() < 0.5 ? -1 : 1;
+  const tiltSign = rngNext() < 0.5 ? -1 : 1;
   ctx.tmpEuler.set(
     tiltSign * rand(0.28, 0.54),
     rand(-0.42, 0.42),
@@ -166,7 +166,10 @@ export function burstSaturn(ctx: BurstContext, p: BurstParams): void {
       .set(Math.cos(t), rand(-0.02, 0.02), Math.sin(t))
       .applyQuaternion(ringQuat);
     const speed = ringSpeed * rand(0.96, 1.04);
-    const col = jitterRgb(p.primary, 0.05);
+    const col =
+      p.palette === 'multicolor'
+        ? jitterRgb(pickVivid(), 0.05)
+        : jitterRgb(p.primary, 0.05);
     const idx = ctx.sparks.spawn(
       p.cx, p.cy, p.cz,
       ctx.tmpVec.x * speed, ctx.tmpVec.y * speed, ctx.tmpVec.z * speed,

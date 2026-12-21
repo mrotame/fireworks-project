@@ -98,6 +98,7 @@ export interface BurstParams {
   primary: RGB;
   secondary: RGB;
   palette: ColorPaletteId;
+  customColorHex?: string;
   pan: number;
   boomWeight: number;
   breaksRemaining?: number;

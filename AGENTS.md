@@ -10,7 +10,8 @@ Guia técnico essencial para agentes e desenvolvedores trabalhando neste reposit
   - **Planejador (`builder`, padrão):** barra superior (`Play Preview`, `Play Show`, `Loop`, `Modo Teste`, `Novo`, `Abrir .fw`, `Salvar .fw` e título editável), biblioteca lateral com os 17 tipos de fogos arrastáveis e 9 paletas químicas, palco central com marcadores 2D arrastáveis no céu exibidos estritamente sob interseção do cursor de tempo em camadas visíveis (sem disparo manual acidental) e barra de timeline redimensionável na parte inferior com hierarquia real **Camada → Faixa** (iniciando em 1 camada + 1 faixa, expansão ilimitada, ocupação exclusiva por faixa, recolher/expandir e visibilidade por olho), blocos proporcionais com forma de onda interna, alça arrastável de pico de explosão e estiramento proporcional pela borda direita (`0,6s–30,0s` com física em câmera lenta proporcional).
   - **Modo Teste (`sandbox`):** experiência livre idêntica ao MVP original (clique/segure no céu para testar fogos e rajadas) com botão `← Voltar ao Planejador` preservando o show em construção.
   - **Apresentação (`play-show`):** execução em tela cheia ocultando 100% da HUD, com saída protegida por duplo `ESC` (1º `ESC` exibe aviso por 3s; 2º `ESC` encerra e restaura o planejador) e modo **Loop** opcional (aguarda última faísca e fumaça apagarem totalmente + 3s no céu escuro antes de reiniciar em `0,0s`).
-- **Formato binário proprietário `.fw` (v2 com compatibilidade total v1):** contêiner little-endian (`PYFW` magic + versão `2` + payload binário + CRC-32 IEEE 802.3 + sentinela `FWEN`) salvando e restaurando 100% do estado autoral (camadas, estado recolhido/visível, faixas, tempos customizados de subida/partículas e altura da timeline), com leitura retrocompatível de arquivos v1 (agrupando automaticamente faixas legadas em `Camada 1`).
+- **Formato binário proprietário `.fw` (v3 com compatibilidade total v1/v2):** contêiner little-endian (`PYFW` magic + versão `2` + payload binário + CRC-32 IEEE 802.3 + sentinela `FWEN`) salvando e restaurando 100% do estado autoral (camadas, estado recolhido/visível, faixas, tempos customizados de subida/partículas e altura da timeline), com leitura retrocompatível de arquivos v1 (agrupando automaticamente faixas legadas em `Camada 1`), além de suporte a abrir por **drag-and-drop** diretamente sobre a janela do planejador.
+- **Integração MCP 100% local e opcional (`src/mcp/` + `public/mcp/`):** servidor Model Context Protocol local (`stdio` padrão + `--http` opcional em `127.0.0.1`) empacotado em arquivo único autossuficiente (`dist-mcp/index.mjs` e servido estaticamente em `public/mcp/pyrolab-mcp.mjs` junto com `public/mcp/install.md`), compartilhando diretamente a camada pura `src/show/*` sem contaminar o app web 100% client-side. Oferece 17 ferramentas (catálogo, ciclo de vida `.fw` com guard estrito, hierarquia Camada→Faixa, autoria em lote com `burstTime`, 6 compositores coreográficos, inspeção/diagnóstico não bloqueante e ponte local opcional `127.0.0.1` HTTP+SSE com pareamento por código curto, sincronização bidirecional e "Desfazer" rápido).
 - **Zero assets externos:** toda a renderização (faíscas, rastros, clarões, fumaça volumétrica) é procedural em GLSL e todo o áudio é sintetizado em tempo real via Web Audio API.
 
 ---
@@ -35,8 +36,15 @@ PATH="$HOME/.local/node/bin:$PATH" npm run dev
 # Verificação de tipos + build de produção (obrigatório após alterações)
 PATH="$HOME/.local/node/bin:$PATH" npm run build
 
-# Testes unitários de lógica pura (Vitest)
+# Testes unitários de lógica pura e MCP (Vitest)
 PATH="$HOME/.local/node/bin:$PATH" npm test
+
+# Verificação de tipos e build do servidor MCP local (gera dist-mcp/index.mjs e public/mcp/pyrolab-mcp.mjs)
+PATH="$HOME/.local/node/bin:$PATH" npm run typecheck:mcp
+PATH="$HOME/.local/node/bin:$PATH" npm run build:mcp
+
+# Executar servidor MCP local em modo stdio (ou --http)
+./mcp.sh
 
 # Preview do build de produção
 PATH="$HOME/.local/node/bin:$PATH" npm run preview
@@ -50,33 +58,51 @@ PATH="$HOME/.local/node/bin:$PATH" npm run preview
 fireworks-project/
 ├── index.html                  # Estrutura HTML (canvas fullscreen + sidebar + toggle + hint)
 ├── dev.sh                      # Helper para rodar `npm run dev` com Node local no PATH
-├── package.json                # Dependências (three, postprocessing, vite, typescript)
-├── tsconfig.json               # Configuração TypeScript estrita
+├── mcp.sh                      # Launcher CLI local para rodar `dist-mcp/index.mjs` com Node local no PATH
+├── README-MCP.md               # Documentação em pt-BR de auto-instalação e uso do PyroLab MCP
+├── package.json                # Dependências (three, postprocessing, @modelcontextprotocol/sdk, zod, vite, typescript)
+├── tsconfig.json               # Configuração TypeScript estrita do frontend (exclui src/mcp)
+├── tsconfig.mcp.json           # Configuração TypeScript estrita Node/ESM para src/mcp e src/show
 ├── vite.config.ts              # Configuração Vite (porta 5173, target es2022)
+├── public/mcp/                 # Distribuição estática para auto-instalação do MCP
+│   ├── install.md              # Guia estático agent-first + fallback manual
+│   └── pyrolab-mcp.mjs         # Bundle único autossuficiente gerado por `npm run build:mcp` (ignorado no git)
 └── src/
-    ├── main.ts                 # Bootstrap, orquestração de modos (builder/sandbox/play-show), loop RAF e atalhos
+    ├── main.ts                 # Bootstrap, orquestração de modos (builder/sandbox/play-show), FileDropOverlay, McpBridgeClient e loop RAF
     ├── types.ts                # Tipos centrais da engine e re-exportações do Show Builder
-    ├── style.css               # UI dark neutra escalonada (#111111+ sobre céu #000000), camadas/faixas, alças e responsividade meia-tela 16:9
+    ├── style.css               # UI dark neutra escalonada (#111111+ sobre céu #000000), camadas/faixas, popover MCP, drag-and-drop e responsividade meia-tela 16:9
     ├── engine/
     │   ├── shaders.ts          # Shaders GLSL: cápsulas SDF de faíscas, fumaça FBM iluminada, clarões
     │   ├── SceneRenderer.ts    # WebGLRenderer, câmera 3D frontal, EffectComposer HDR, buffers GPU e projeção normalizada
     │   ├── FireworkEngine.ts   # Física balística, pools flat SoA (zero-GC, per-particle timeScale), geradores dos 17 fogos, isIdle() e reset()
-    │   └── presets.ts          # Metadados dos 17 fogos e composições químicas de cores
+    │   └── presets.ts          # Re-exporta catálogo puro de src/show/FireworkCatalog.ts + cores e LUT térmica Three.js
     ├── audio/
     │   └── FireworkAudio.ts    # Sintetizador procedural Web Audio (morteiro, explosão, reverb, estalos, subida customizável)
-    ├── show/                   # Camada pura de domínio do Show Builder (sem DOM, 100% testada em Vitest)
+    ├── show/                   # Camada pura de domínio compartilhada (sem DOM nem Three.js, 100% testada em Vitest)
+    │   ├── FireworkCatalog.ts  # Catálogo puro dos 17 fogos, 9 paletas, POST_BURST_SPECS, estimateRocketFlightTime e getPyroLabCatalog()
     │   ├── ShowTypes.ts        # ShowProject, ShowLayer, ShowTrack, ShowCue, ShowSettings, TimelineViewState, AppMode
     │   ├── FireworkTiming.ts   # Resolução de tempos customizados, particleTimeScale, waveform e visibilidade por cursor
     │   ├── ShowStore.ts        # Estado da cena, CRUD Camada→Faixa, ocupação exclusiva sem sobreposição, pico/estiramento e dirty flag
+    │   ├── ShowChoreography.ts # 6 compositores coreográficos de alto nível (salvo, fan, wave, symmetric_pair, rhythm, finale)
+    │   ├── ShowDiagnostics.ts  # Diagnóstico determinístico não bloqueante (7 categorias) e inspectShow()
     │   ├── FwFormat.ts         # Encoder/Decoder binário proprietário .fw v2 + retrocompatibilidade v1 (PYFW + CRC-32 + FWEN)
     │   ├── ShowPlayback.ts     # Scheduler Play Preview & Play Show (filtro de camadas visíveis + loop pós-céu limpo + 3s)
     │   └── DoubleEscGuard.ts   # Máquina de estados do duplo ESC (janela 3s + deduplicação fullscreenchange)
+    ├── mcp/                    # Servidor MCP local (Node.js stdio + --http loopback 127.0.0.1, nunca incluído no bundle web)
+    │   ├── index.ts            # Entrypoint CLI (StdioServerTransport padrão + --http StreamableHTTPServerTransport)
+    │   ├── createMcpServer.ts  # Registro das 17 tools, 2 resources e 1 prompt guiado
+    │   ├── ShowSession.ts      # Sessão ativa sobre ShowStore com revisão monotônica e validações de domínio
+    │   ├── FwFileAccess.ts     # Guard estrito .fw, destino obrigatório, overwrite=false padrão e gravação atômica
+    │   ├── LiveBridgeServer.ts # Ponte HTTP+SSE estritamente em 127.0.0.1 com pareamento e proteção Play Show
+    │   └── McpError.ts         # Erros estruturados e formatação acionável de respostas MCP
     └── ui/
         ├── Sidebar.ts          # Sidebar dos 17 fogos (arrastáveis p/ timeline), paleta de cores, mudo e água
-        ├── TopBar.ts           # Barra superior responsiva (título editável, Play Preview, Play Show, Loop, Modo Teste, .fw)
+        ├── TopBar.ts           # Barra superior responsiva (título editável, Play Preview, Play Show, Loop, popover MCP, Modo Teste, .fw)
         ├── TimelineView.ts     # Timeline Camada→Faixa redimensionável, régua/scrubbing, alças de pico/estiramento, scroll sincronizado e inspetor
         ├── SkyStageOverlay.ts  # Marcadores 2D normalizados exibidos apenas sob o cursor de tempo em camadas ativas
-        └── ToastOverlay.ts     # Toasts discretos, aviso de duplo ESC e diálogos de confirmação (exclusão e alterações não salvas)
+        ├── FileDropOverlay.ts  # Drag-and-drop offline de arquivos .fw sobre a janela do planejador
+        ├── McpBridgeClient.ts  # Cliente opcional da ponte local 127.0.0.1 (OFF por padrão, 0 rede, debounce 150ms, pilha Desfazer)
+        └── ToastOverlay.ts     # Toasts discretos (com ação inline opcional ex. "Desfazer"), aviso de duplo ESC e diálogos de confirmação
 ```
 
 ---
@@ -134,6 +160,14 @@ Respeite estas decisões arquiteturais ao evoluir ou refatorar o código:
 **Outros atalhos e flags:** `M` alterna mudo; `Tab` recolhe/expande a sidebar. Flags de URL: `?debug=1` exibe telemetria discreta no canto inferior direito (`EngineStats`, incluindo reset de `stl` ao expirar) e `?cpu=1` força o fallback CPU + `M14` (sem alocar Transform Feedback). O botão "Reflexo / Horizonte" ativa a camada opcional de água (`M10`, sempre desligada por padrão, com recorte uniforme em CPU, GPU-TF, fumaça, stateless e ribbons). `RibbonRenderer.ts` permanece disponível/compatível com água, porém dormente (`rib:0`) para *Willow*, *Palm* e *Kamuro* (decisão Q1=A da spec `002-fix-fireworks-realism`).
 
 ---
+
+## Seeds, Cores Livres e Simulação Determinística (feature 006)
+
+- **`.fw` v3:** cada `ShowCue` persiste `seed` (`1..999999`, `uint32`) e, quando `colorPalette === 'custom'`, RGB (`CUE_FLAG_CUSTOM_COLOR 0x04`). v1/v2 são lidos com `deriveLegacyCueSeed(id, index)` estável.
+- **11 modos de cor:** `authentic` (padrão), `random` (bolinha branca com `?` vermelho, roda de 12 matizes `FULL_SPECTRUM_COLORS`, anti-repetição no Modo Teste via `RandomColorDeck`), 7 químicas, `multicolor` e `custom` (*Color Picker* + `customColorHex`, piso de luminância em `normalizeCustomFireworkRgb`).
+- **Determinismo:** PRNG Mulberry32 (`src/show/SeededRandom.ts`) isolado por foguete (`Rocket.rngState`) e por estrela-mãe (`SparkPool.rngState`); no `builder`/`play-show` a engine usa o `SparkPool` CPU (`setDeterministicMode`, `lodScale = 1`, passo fixo `FIXED_SIM_DT = 1/60`). `seekShowToTime` reconstrói qualquer instante em `< 100 ms`; pausa/edição congelam a engine e `uTime`.
+- **Menu contextual:** botão direito em blocos da timeline abre `src/ui/CueContextMenu.ts` (tipo, seed ao vivo, cor, duplicar, excluir) sem mover o cursor; prévia isolada via `engine.previewSingleCue`.
+- **MCP:** `add_cues`/`update_cues` aceitam `seed` e `customColorHex` opcionais; catálogo expõe 11 cores e `minSeed`/`maxSeed`.
 
 ## Convenções
 

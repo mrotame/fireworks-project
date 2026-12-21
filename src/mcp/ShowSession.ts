@@ -1,0 +1,1232 @@
+import { ColorPaletteId, FireworkTypeId } from '../types';
+import {
+  estimateAscentDuration,
+  hasRocketAscent,
+  resolveCueTiming,
+} from '../show/FireworkTiming';
+import { decodeFwFile, encodeFwFile } from '../show/FwFormat';
+import {
+  ShowStore,
+  cloneShowProject,
+  isValidColorPalette,
+  isValidFireworkType,
+} from '../show/ShowStore';
+import {
+  COLOR_PALETTE_ORDER,
+  FIREWORK_TYPE_ORDER,
+  SHOW_LIMITS,
+  ShowCue,
+  ShowLayer,
+  ShowProject,
+  ShowSettings,
+  ShowTrack,
+} from '../show/ShowTypes';
+import { McpDomainError } from './McpError';
+import { DEFAULT_CUSTOM_COLOR_HEX, isValidHexColor, normalizeCustomColorHex } from '../show/SeededRandom';
+
+export type MutationSource = 'mcp' | 'browser';
+
+export interface CreateShowInput {
+  title?: string;
+  durationSec?: number;
+  settings?: Partial<ShowSettings>;
+  initialLayers?: string[];
+}
+
+export interface UpdateShowSettingsInput {
+  title?: string;
+  durationSec?: number;
+  waterEnabled?: boolean;
+  loopShow?: boolean;
+  muted?: boolean;
+}
+
+export type ManageLayerInput =
+  | { action: 'create'; name?: string; visible?: boolean; collapsed?: boolean }
+  | { action: 'rename'; layerId: string; name: string }
+  | { action: 'set_visibility'; layerId: string; visible: boolean }
+  | { action: 'set_collapsed'; layerId: string; collapsed: boolean }
+  | { action: 'remove'; layerId: string; force?: boolean };
+
+export type ManageTrackInput =
+  | { action: 'create'; layerId: string; name?: string }
+  | { action: 'rename'; trackId: string; name: string }
+  | { action: 'remove'; trackId: string; force?: boolean };
+
+export interface McpAddCueItem {
+  type: string;
+  colorPalette?: string;
+  customColorHex?: string;
+  seed?: number;
+  startTime?: number;
+  burstTime?: number;
+  x?: number;
+  y?: number;
+  customAscentSec?: number;
+  customAfterglowSec?: number;
+  trackId?: string;
+}
+
+export interface McpAddCuesInput {
+  layerId?: string;
+  layerName?: string;
+  createLayerIfMissing?: boolean;
+  cues: McpAddCueItem[];
+}
+
+export interface McpCueFilter {
+  layerId?: string;
+  fromSec?: number;
+  toSec?: number;
+  type?: string;
+}
+
+export interface McpUpdateCuePatch {
+  type?: string;
+  colorPalette?: string;
+  customColorHex?: string;
+  seed?: number;
+  startTime?: number;
+  burstTime?: number;
+  shiftTimeSec?: number;
+  x?: number;
+  y?: number;
+  customAscentSec?: number | null;
+  customAfterglowSec?: number | null;
+  targetLayerId?: string;
+}
+
+export interface McpUpdateCuesInput {
+  cueIds?: string[];
+  filter?: McpCueFilter;
+  patch: McpUpdateCuePatch;
+}
+
+export interface McpRemoveCuesInput {
+  cueIds?: string[];
+  filter?: McpCueFilter;
+}
+
+export interface AddedCueSummary {
+  id: string;
+  trackId: string;
+  type: FireworkTypeId;
+  colorPalette: ColorPaletteId;
+  startTime: number;
+  burstTime: number;
+  endTime: number;
+  x: number;
+  y: number;
+}
+
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+export function validateFireworkTypeOrThrow(type: string): FireworkTypeId {
+  if (!isValidFireworkType(type)) {
+    throw new McpDomainError(
+      'INVALID_FIREWORK_TYPE',
+      `Tipo de fogo inválido: "${type}".`,
+      `Use um dos 17 tipos válidos: ${FIREWORK_TYPE_ORDER.join(', ')}.`,
+      { validTypes: FIREWORK_TYPE_ORDER }
+    );
+  }
+  return type;
+}
+
+export function validateColorPaletteOrThrow(palette: string): ColorPaletteId {
+  if (!isValidColorPalette(palette)) {
+    throw new McpDomainError(
+      'INVALID_COLOR_PALETTE',
+      `Paleta de cor inválida: "${palette}".`,
+      `Use uma das 11 paletas válidas: ${COLOR_PALETTE_ORDER.join(', ')}.`,
+      { validPalettes: COLOR_PALETTE_ORDER }
+    );
+  }
+  return palette;
+}
+
+export function validateSeedOrThrow(seed: number): number {
+  if (
+    !Number.isInteger(seed) ||
+    seed < SHOW_LIMITS.MIN_SEED ||
+    seed > SHOW_LIMITS.MAX_SEED
+  ) {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `Seed inválida (${seed}).`,
+      `Use um inteiro entre ${SHOW_LIMITS.MIN_SEED} e ${SHOW_LIMITS.MAX_SEED}.`
+    );
+  }
+  return seed;
+}
+
+export function validateCustomColorOrThrow(hex: string): string {
+  if (!isValidHexColor(hex)) {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `customColorHex inválido ("${hex}").`,
+      'Use o formato #rrggbb (ex.: #00f5d4).'
+    );
+  }
+  return normalizeCustomColorHex(hex);
+}
+
+export function validateCoordinateOrThrow(
+  coord: 'x' | 'y',
+  value: number
+): number {
+  const min = coord === 'x' ? SHOW_LIMITS.MIN_NORM_X : SHOW_LIMITS.MIN_NORM_Y;
+  const max = coord === 'x' ? SHOW_LIMITS.MAX_NORM_X : SHOW_LIMITS.MAX_NORM_Y;
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new McpDomainError(
+      'COORDINATE_OUT_OF_RANGE',
+      `Coordenada ${coord} fora dos limites seguros do céu (${value}).`,
+      `Informe ${coord} entre ${min} e ${max}.`,
+      { coord, value, min, max }
+    );
+  }
+  return round3(value);
+}
+
+export function validateCustomTimingOrThrow(
+  type: FireworkTypeId,
+  y: number,
+  customAscentSec?: number,
+  customAfterglowSec?: number
+): { customAscentSec?: number; customAfterglowSec?: number } {
+  const hasAscent = hasRocketAscent(type);
+
+  if (customAscentSec !== undefined) {
+    if (!Number.isFinite(customAscentSec)) {
+      throw new McpDomainError(
+        'INVALID_TIMING',
+        'customAscentSec deve ser um número finito.'
+      );
+    }
+    if (!hasAscent) {
+      if (customAscentSec > 0) {
+        throw new McpDomainError(
+          'MINE_HAS_NO_ASCENT',
+          `O fogo "${type}" (Mina de Solo) dispara instantaneamente da base e não possui fase de subida (customAscentSec=${customAscentSec}).`,
+          'Remova customAscentSec (ou informe 0) e ajuste apenas customAfterglowSec se desejar alterar a duração.'
+        );
+      }
+      if (customAscentSec < 0) {
+        throw new McpDomainError(
+          'INVALID_TIMING',
+          'customAscentSec não pode ser negativo.'
+        );
+      }
+    } else if (
+      customAscentSec < SHOW_LIMITS.MIN_ASCENT_SEC ||
+      customAscentSec > SHOW_LIMITS.MAX_ASCENT_SEC
+    ) {
+      throw new McpDomainError(
+        'INVALID_TIMING',
+        `customAscentSec (${customAscentSec}s) fora do intervalo permitido.`,
+        `Informe customAscentSec entre ${SHOW_LIMITS.MIN_ASCENT_SEC}s e ${SHOW_LIMITS.MAX_ASCENT_SEC}s.`
+      );
+    }
+  }
+
+  if (customAfterglowSec !== undefined) {
+    if (
+      !Number.isFinite(customAfterglowSec) ||
+      customAfterglowSec < SHOW_LIMITS.MIN_AFTERGLOW_SEC ||
+      customAfterglowSec > SHOW_LIMITS.MAX_AFTERGLOW_SEC
+    ) {
+      throw new McpDomainError(
+        'INVALID_TIMING',
+        `customAfterglowSec (${customAfterglowSec}s) fora do intervalo permitido.`,
+        `Informe customAfterglowSec entre ${SHOW_LIMITS.MIN_AFTERGLOW_SEC}s e ${SHOW_LIMITS.MAX_AFTERGLOW_SEC}s.`
+      );
+    }
+  }
+
+  const effectiveAscent = hasAscent
+    ? (customAscentSec ?? estimateAscentDuration(type, y))
+    : 0;
+  const effectiveAfterglow =
+    customAfterglowSec ??
+    resolveCueTiming({ type, y }).defaultAfterglowSec;
+  const total = round2(effectiveAscent + effectiveAfterglow);
+
+  if (
+    total < SHOW_LIMITS.MIN_CUE_DURATION_SEC ||
+    total > SHOW_LIMITS.MAX_CUE_DURATION_SEC
+  ) {
+    throw new McpDomainError(
+      'INVALID_TIMING',
+      `Duração total do fogo (${total}s = ${round2(effectiveAscent)}s subida + ${round2(effectiveAfterglow)}s pós-explosão) fora do limite [${SHOW_LIMITS.MIN_CUE_DURATION_SEC}s, ${SHOW_LIMITS.MAX_CUE_DURATION_SEC}s].`,
+      `Ajuste customAscentSec e/ou customAfterglowSec para que a soma fique entre ${SHOW_LIMITS.MIN_CUE_DURATION_SEC}s e ${SHOW_LIMITS.MAX_CUE_DURATION_SEC}s.`
+    );
+  }
+
+  return {
+    ...(customAscentSec !== undefined
+      ? { customAscentSec: hasAscent ? round2(customAscentSec) : 0 }
+      : {}),
+    ...(customAfterglowSec !== undefined
+      ? { customAfterglowSec: round2(customAfterglowSec) }
+      : {}),
+  };
+}
+
+export class McpShowSession {
+  public readonly store: ShowStore;
+  public revision = 0;
+  public lastSavedPath: string | null = null;
+  public lastMutationSource: MutationSource = 'mcp';
+
+  constructor(initialProject?: ShowProject) {
+    this.store = new ShowStore(initialProject);
+  }
+
+  public getProject(): ShowProject {
+    return this.store.getProject();
+  }
+
+  public isDirty(): boolean {
+    return this.store.isDirty();
+  }
+
+  public isUntouchedEmptyDraft(): boolean {
+    return this.revision === 0 && this.store.getProject().cues.length === 0;
+  }
+
+  public bumpRevision(source: MutationSource = 'mcp'): number {
+    this.revision += 1;
+    this.lastMutationSource = source;
+    return this.revision;
+  }
+
+  public markSaved(filePath: string): void {
+    this.lastSavedPath = filePath;
+    this.store.markSaved();
+  }
+
+  public loadProjectFromDisk(project: ShowProject, filePath: string): number {
+    this.store.loadProject(project);
+    this.lastSavedPath = filePath;
+    return this.bumpRevision('mcp');
+  }
+
+  public loadProjectFromBrowser(project: ShowProject): number {
+    this.store.loadProject(project);
+    return this.bumpRevision('browser');
+  }
+
+  public encodeToFwBase64(): string {
+    const buf = encodeFwFile(this.store.getProject());
+    return Buffer.from(buf).toString('base64');
+  }
+
+  public static decodeFromFwBase64(fwBase64: string): ShowProject {
+    const buf = Buffer.from(fwBase64, 'base64');
+    const arrayBuffer = new ArrayBuffer(buf.byteLength);
+    new Uint8Array(arrayBuffer).set(buf);
+    return decodeFwFile(arrayBuffer);
+  }
+
+  public createShow(input: CreateShowInput): number {
+    if (input.title !== undefined) {
+      const trimmed = input.title.trim();
+      if (trimmed.length === 0 || trimmed.length > SHOW_LIMITS.MAX_TITLE_LEN) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `Título inválido (deve ter entre 1 e ${SHOW_LIMITS.MAX_TITLE_LEN} caracteres).`
+        );
+      }
+    }
+
+    if (input.durationSec !== undefined) {
+      if (
+        !Number.isFinite(input.durationSec) ||
+        input.durationSec < SHOW_LIMITS.MIN_DURATION_SEC ||
+        input.durationSec > SHOW_LIMITS.MAX_DURATION_SEC
+      ) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `Duração inválida (${input.durationSec}s).`,
+          `Informe durationSec entre ${SHOW_LIMITS.MIN_DURATION_SEC}s e ${SHOW_LIMITS.MAX_DURATION_SEC}s.`
+        );
+      }
+    }
+
+    if (input.initialLayers !== undefined) {
+      if (input.initialLayers.length === 0) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          'initialLayers deve conter pelo menos 1 nome de camada quando informado.'
+        );
+      }
+      for (const name of input.initialLayers) {
+        const trimmed = name.trim();
+        if (
+          trimmed.length === 0 ||
+          trimmed.length > SHOW_LIMITS.MAX_LAYER_NAME_LEN
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `Nome de camada inválido: "${name}" (1..${SHOW_LIMITS.MAX_LAYER_NAME_LEN} caracteres).`
+          );
+        }
+      }
+    }
+
+    this.store.resetNew();
+    this.lastSavedPath = null;
+
+    if (input.title !== undefined) {
+      this.store.setTitle(input.title.trim());
+    }
+    if (input.durationSec !== undefined) {
+      this.store.setDuration(input.durationSec);
+    }
+    if (input.settings) {
+      this.store.updateSettings(input.settings);
+    }
+
+    if (input.initialLayers && input.initialLayers.length > 0) {
+      const firstLayer = this.store.getProject().layers[0];
+      this.store.renameLayer(firstLayer.id, input.initialLayers[0].trim());
+      for (let i = 1; i < input.initialLayers.length; i++) {
+        this.store.addLayer(input.initialLayers[i].trim());
+      }
+    }
+
+    return this.bumpRevision('mcp');
+  }
+
+  public updateSettings(input: UpdateShowSettingsInput): number {
+    if (input.title !== undefined) {
+      const trimmed = input.title.trim();
+      if (trimmed.length === 0 || trimmed.length > SHOW_LIMITS.MAX_TITLE_LEN) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `Título inválido (deve ter entre 1 e ${SHOW_LIMITS.MAX_TITLE_LEN} caracteres).`
+        );
+      }
+      this.store.setTitle(trimmed);
+    }
+
+    if (input.durationSec !== undefined) {
+      if (
+        !Number.isFinite(input.durationSec) ||
+        input.durationSec < SHOW_LIMITS.MIN_DURATION_SEC ||
+        input.durationSec > SHOW_LIMITS.MAX_DURATION_SEC
+      ) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `Duração inválida (${input.durationSec}s).`,
+          `Informe durationSec entre ${SHOW_LIMITS.MIN_DURATION_SEC}s e ${SHOW_LIMITS.MAX_DURATION_SEC}s.`
+        );
+      }
+      this.store.setDuration(input.durationSec);
+    }
+
+    const settingsPatch: Partial<ShowSettings> = {};
+    if (input.waterEnabled !== undefined) {
+      settingsPatch.waterEnabled = input.waterEnabled;
+    }
+    if (input.loopShow !== undefined) {
+      settingsPatch.loopShow = input.loopShow;
+    }
+    if (input.muted !== undefined) {
+      settingsPatch.muted = input.muted;
+    }
+    if (Object.keys(settingsPatch).length > 0) {
+      this.store.updateSettings(settingsPatch);
+    }
+
+    return this.bumpRevision('mcp');
+  }
+
+  public manageLayer(input: ManageLayerInput): {
+    revision: number;
+    layer?: ShowLayer;
+    layers: ShowLayer[];
+  } {
+    switch (input.action) {
+      case 'create': {
+        if (input.name !== undefined) {
+          const trimmed = input.name.trim();
+          if (
+            trimmed.length === 0 ||
+            trimmed.length > SHOW_LIMITS.MAX_LAYER_NAME_LEN
+          ) {
+            throw new McpDomainError(
+              'INVALID_INPUT',
+              `Nome de camada inválido (1..${SHOW_LIMITS.MAX_LAYER_NAME_LEN} caracteres).`
+            );
+          }
+        }
+        const created = this.store.addLayer(input.name?.trim());
+        if (!created) {
+          throw new McpDomainError(
+            'MAX_LAYERS_EXCEEDED',
+            'Limite máximo de camadas atingido.'
+          );
+        }
+        if (input.visible === false) {
+          this.store.toggleLayerVisible(created.layer.id);
+        }
+        if (input.collapsed === true) {
+          this.store.toggleLayerCollapsed(created.layer.id);
+        }
+        const revision = this.bumpRevision('mcp');
+        const layer = this.store.getLayerById(created.layer.id)!;
+        return {
+          revision,
+          layer: { ...layer },
+          layers: this.store.getProject().layers.map((l) => ({ ...l })),
+        };
+      }
+
+      case 'rename': {
+        const layer = this.store.getLayerById(input.layerId);
+        if (!layer) {
+          throw new McpDomainError(
+            'LAYER_NOT_FOUND',
+            `Camada "${input.layerId}" não encontrada.`,
+            'Use inspect_show para listar os IDs de camadas existentes.'
+          );
+        }
+        const trimmed = input.name.trim();
+        if (
+          trimmed.length === 0 ||
+          trimmed.length > SHOW_LIMITS.MAX_LAYER_NAME_LEN
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `Nome de camada inválido (1..${SHOW_LIMITS.MAX_LAYER_NAME_LEN} caracteres).`
+          );
+        }
+        this.store.renameLayer(input.layerId, trimmed);
+        const revision = this.bumpRevision('mcp');
+        return {
+          revision,
+          layer: { ...this.store.getLayerById(input.layerId)! },
+          layers: this.store.getProject().layers.map((l) => ({ ...l })),
+        };
+      }
+
+      case 'set_visibility': {
+        const layer = this.store.getLayerById(input.layerId);
+        if (!layer) {
+          throw new McpDomainError(
+            'LAYER_NOT_FOUND',
+            `Camada "${input.layerId}" não encontrada.`
+          );
+        }
+        if (layer.visible !== input.visible) {
+          this.store.toggleLayerVisible(input.layerId);
+        }
+        const revision = this.bumpRevision('mcp');
+        return {
+          revision,
+          layer: { ...this.store.getLayerById(input.layerId)! },
+          layers: this.store.getProject().layers.map((l) => ({ ...l })),
+        };
+      }
+
+      case 'set_collapsed': {
+        const layer = this.store.getLayerById(input.layerId);
+        if (!layer) {
+          throw new McpDomainError(
+            'LAYER_NOT_FOUND',
+            `Camada "${input.layerId}" não encontrada.`
+          );
+        }
+        if (layer.collapsed !== input.collapsed) {
+          this.store.toggleLayerCollapsed(input.layerId);
+        }
+        const revision = this.bumpRevision('mcp');
+        return {
+          revision,
+          layer: { ...this.store.getLayerById(input.layerId)! },
+          layers: this.store.getProject().layers.map((l) => ({ ...l })),
+        };
+      }
+
+      case 'remove': {
+        const layer = this.store.getLayerById(input.layerId);
+        if (!layer) {
+          throw new McpDomainError(
+            'LAYER_NOT_FOUND',
+            `Camada "${input.layerId}" não encontrada.`
+          );
+        }
+        if (this.store.getProject().layers.length <= SHOW_LIMITS.MIN_LAYERS) {
+          throw new McpDomainError(
+            'LAST_LAYER_PROTECTED',
+            'Não é possível remover a última camada do show (mínimo obrigatório: 1 camada).'
+          );
+        }
+        const cueCount = this.store.getLayerCueCount(input.layerId);
+        if (cueCount > 0 && !input.force) {
+          throw new McpDomainError(
+            'NON_EMPTY_TARGET',
+            `A camada "${layer.name}" contém ${cueCount} fogo(s).`,
+            'Passe force: true para remover a camada junto com seus fogos.'
+          );
+        }
+        this.store.removeLayer(input.layerId, Boolean(input.force));
+        const revision = this.bumpRevision('mcp');
+        return {
+          revision,
+          layers: this.store.getProject().layers.map((l) => ({ ...l })),
+        };
+      }
+    }
+  }
+
+  public manageTrack(input: ManageTrackInput): {
+    revision: number;
+    track?: ShowTrack;
+    layerId: string;
+  } {
+    switch (input.action) {
+      case 'create': {
+        const layer = this.store.getLayerById(input.layerId);
+        if (!layer) {
+          throw new McpDomainError(
+            'LAYER_NOT_FOUND',
+            `Camada "${input.layerId}" não encontrada.`
+          );
+        }
+        if (input.name !== undefined) {
+          const trimmed = input.name.trim();
+          if (
+            trimmed.length === 0 ||
+            trimmed.length > SHOW_LIMITS.MAX_TRACK_NAME_LEN
+          ) {
+            throw new McpDomainError(
+              'INVALID_INPUT',
+              `Nome de faixa inválido (1..${SHOW_LIMITS.MAX_TRACK_NAME_LEN} caracteres).`
+            );
+          }
+        }
+        const track = this.store.addTrack(input.layerId, input.name?.trim());
+        if (!track) {
+          throw new McpDomainError(
+            'MAX_TRACKS_EXCEEDED',
+            'Limite máximo de faixas atingido.'
+          );
+        }
+        const revision = this.bumpRevision('mcp');
+        return { revision, track: { ...track }, layerId: track.layerId };
+      }
+
+      case 'rename': {
+        const track = this.store.getTrackById(input.trackId);
+        if (!track) {
+          throw new McpDomainError(
+            'TRACK_NOT_FOUND',
+            `Faixa "${input.trackId}" não encontrada.`
+          );
+        }
+        const trimmed = input.name.trim();
+        if (
+          trimmed.length === 0 ||
+          trimmed.length > SHOW_LIMITS.MAX_TRACK_NAME_LEN
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `Nome de faixa inválido (1..${SHOW_LIMITS.MAX_TRACK_NAME_LEN} caracteres).`
+          );
+        }
+        this.store.renameTrack(input.trackId, trimmed);
+        const revision = this.bumpRevision('mcp');
+        return {
+          revision,
+          track: { ...this.store.getTrackById(input.trackId)! },
+          layerId: track.layerId,
+        };
+      }
+
+      case 'remove': {
+        const track = this.store.getTrackById(input.trackId);
+        if (!track) {
+          throw new McpDomainError(
+            'TRACK_NOT_FOUND',
+            `Faixa "${input.trackId}" não encontrada.`
+          );
+        }
+        const siblings = this.store.getTracksInLayer(track.layerId);
+        if (siblings.length <= SHOW_LIMITS.MIN_TRACKS_PER_LAYER) {
+          throw new McpDomainError(
+            'LAST_TRACK_PROTECTED',
+            'Não é possível remover a última faixa de uma camada (mínimo obrigatório: 1 faixa por camada).'
+          );
+        }
+        const cueCount = this.store.getTrackCueCount(input.trackId);
+        if (cueCount > 0 && !input.force) {
+          throw new McpDomainError(
+            'NON_EMPTY_TARGET',
+            `A faixa "${track.name}" contém ${cueCount} fogo(s).`,
+            'Passe force: true para remover a faixa junto com seus fogos.'
+          );
+        }
+        this.store.removeTrack(input.trackId, Boolean(input.force));
+        const revision = this.bumpRevision('mcp');
+        return { revision, layerId: track.layerId };
+      }
+    }
+  }
+
+  public resolveTargetLayer(
+    layerId?: string,
+    layerName?: string,
+    createLayerIfMissing = true
+  ): ShowLayer {
+    if (layerId) {
+      const found = this.store.getLayerById(layerId);
+      if (!found) {
+        throw new McpDomainError(
+          'LAYER_NOT_FOUND',
+          `Camada "${layerId}" não encontrada.`,
+          'Use inspect_show para listar os IDs de camadas ou passe layerName.'
+        );
+      }
+      return found;
+    }
+
+    if (layerName !== undefined) {
+      const trimmed = layerName.trim();
+      if (
+        trimmed.length === 0 ||
+        trimmed.length > SHOW_LIMITS.MAX_LAYER_NAME_LEN
+      ) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `Nome de camada inválido: "${layerName}" (1..${SHOW_LIMITS.MAX_LAYER_NAME_LEN} caracteres).`
+        );
+      }
+      const existing = this.store
+        .getProject()
+        .layers.find((l) => l.name.toLowerCase() === trimmed.toLowerCase());
+      if (existing) return existing;
+      if (!createLayerIfMissing) {
+        throw new McpDomainError(
+          'LAYER_NOT_FOUND',
+          `Camada com nome "${trimmed}" não encontrada e createLayerIfMissing=false.`
+        );
+      }
+      const created = this.store.addLayer(trimmed);
+      if (!created) {
+        throw new McpDomainError(
+          'MAX_LAYERS_EXCEEDED',
+          'Limite máximo de camadas atingido.'
+        );
+      }
+      return created.layer;
+    }
+
+    return this.store.getProject().layers[0];
+  }
+
+  public addCues(input: McpAddCuesInput): {
+    revision: number;
+    layerId: string;
+    createdCount: number;
+    cues: AddedCueSummary[];
+  } {
+    if (!Array.isArray(input.cues) || input.cues.length === 0) {
+      throw new McpDomainError(
+        'INVALID_INPUT',
+        'Informe pelo menos 1 fogo em cues.'
+      );
+    }
+    if (input.cues.length > 200) {
+      throw new McpDomainError(
+        'INVALID_INPUT',
+        `Máximo de 200 fogos por chamada de add_cues (recebido: ${input.cues.length}).`,
+        'Divida a inserção em lotes menores de até 200 fogos.'
+      );
+    }
+
+    const currentTotal = this.store.getProject().cues.length;
+    if (currentTotal + input.cues.length > SHOW_LIMITS.MAX_CUES) {
+      throw new McpDomainError(
+        'MAX_CUES_EXCEEDED',
+        `Limite máximo de ${SHOW_LIMITS.MAX_CUES} fogos no show excedido (atual: ${currentTotal}, tentando adicionar: ${input.cues.length}).`,
+        'Remova alguns fogos antes de adicionar novos.'
+      );
+    }
+
+    // Pre-validate all cues before mutating state (atomic batch validation)
+    const validated = input.cues.map((item, idx) => {
+      const type = validateFireworkTypeOrThrow(item.type);
+      const colorPalette = validateColorPaletteOrThrow(
+        item.colorPalette ?? 'authentic'
+      );
+      const x =
+        item.x !== undefined
+          ? validateCoordinateOrThrow('x', item.x)
+          : undefined;
+      const y =
+        item.y !== undefined
+          ? validateCoordinateOrThrow('y', item.y)
+          : undefined;
+      const effectiveY = y ?? 0.28;
+      const timing = validateCustomTimingOrThrow(
+        type,
+        effectiveY,
+        item.customAscentSec,
+        item.customAfterglowSec
+      );
+
+      if (item.startTime === undefined && item.burstTime === undefined) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `Fogo #${idx + 1} precisa informar startTime ou burstTime.`
+        );
+      }
+
+      const resolvedPreview = resolveCueTiming({
+        type,
+        y: effectiveY,
+        customAscentSec: timing.customAscentSec,
+        customAfterglowSec: timing.customAfterglowSec,
+      });
+
+      let startTime: number;
+      if (item.burstTime !== undefined) {
+        if (
+          !Number.isFinite(item.burstTime) ||
+          item.burstTime < 0 ||
+          item.burstTime > SHOW_LIMITS.MAX_DURATION_SEC
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `burstTime inválido (${item.burstTime}s) no fogo #${idx + 1}.`,
+            `Informe burstTime entre 0 e ${SHOW_LIMITS.MAX_DURATION_SEC}s.`
+          );
+        }
+        startTime = round3(Math.max(0, item.burstTime - resolvedPreview.ascentSec));
+      } else {
+        if (
+          !Number.isFinite(item.startTime!) ||
+          item.startTime! < 0 ||
+          item.startTime! > SHOW_LIMITS.MAX_DURATION_SEC
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `startTime inválido (${item.startTime}s) no fogo #${idx + 1}.`,
+            `Informe startTime entre 0 e ${SHOW_LIMITS.MAX_DURATION_SEC}s.`
+          );
+        }
+        startTime = round3(item.startTime!);
+      }
+
+      if (item.trackId !== undefined && !this.store.getTrackById(item.trackId)) {
+        throw new McpDomainError(
+          'TRACK_NOT_FOUND',
+          `Faixa "${item.trackId}" informada no fogo #${idx + 1} não encontrada.`
+        );
+      }
+
+      return {
+        type,
+        colorPalette,
+        customColorHex:
+          colorPalette === 'custom'
+            ? validateCustomColorOrThrow(item.customColorHex ?? DEFAULT_CUSTOM_COLOR_HEX)
+            : undefined,
+        seed: item.seed !== undefined ? validateSeedOrThrow(item.seed) : undefined,
+        startTime,
+        x,
+        y,
+        customAscentSec: timing.customAscentSec,
+        customAfterglowSec: timing.customAfterglowSec,
+        trackId: item.trackId,
+        totalDurationSec: resolvedPreview.totalDurationSec,
+      };
+    });
+
+    const targetLayer = this.resolveTargetLayer(
+      input.layerId,
+      input.layerName,
+      input.createLayerIfMissing ?? true
+    );
+
+    const created: AddedCueSummary[] = [];
+    for (const item of validated) {
+      const preferredTrack = item.trackId
+        ? this.store.getTrackById(item.trackId)
+        : null;
+      const trackId = this.store.findTrackInLayerForDrop(
+        preferredTrack && preferredTrack.layerId === targetLayer.id
+          ? { trackId: preferredTrack.id }
+          : { layerId: targetLayer.id },
+        item.startTime,
+        item.totalDurationSec
+      );
+
+      const added = this.store.addCue({
+        trackId,
+        type: item.type,
+        colorPalette: item.colorPalette,
+        customColorHex: item.customColorHex,
+        seed: item.seed,
+        startTime: item.startTime,
+        x: item.x,
+        y: item.y,
+        customAscentSec: item.customAscentSec,
+        customAfterglowSec: item.customAfterglowSec,
+      });
+
+      if (!added) {
+        throw new McpDomainError(
+          'MAX_CUES_EXCEEDED',
+          `Não foi possível adicionar fogo (limite máximo de ${SHOW_LIMITS.MAX_CUES} fogos).`
+        );
+      }
+
+      const resolved = resolveCueTiming(added);
+      created.push({
+        id: added.id,
+        trackId: added.trackId,
+        type: added.type,
+        colorPalette: added.colorPalette,
+        startTime: added.startTime,
+        burstTime: round3(added.startTime + resolved.ascentSec),
+        endTime: round3(added.startTime + resolved.totalDurationSec),
+        x: added.x,
+        y: added.y,
+      });
+    }
+
+    const revision = this.bumpRevision('mcp');
+    return {
+      revision,
+      layerId: targetLayer.id,
+      createdCount: created.length,
+      cues: created,
+    };
+  }
+
+  private selectCuesByIdsOrFilter(
+    cueIds?: string[],
+    filter?: McpCueFilter
+  ): ShowCue[] {
+    if ((!cueIds || cueIds.length === 0) && !filter) {
+      throw new McpDomainError(
+        'INVALID_INPUT',
+        'Informe cueIds ou filter para selecionar os fogos alvo.'
+      );
+    }
+
+    const project = this.store.getProject();
+
+    if (cueIds && cueIds.length > 0) {
+      const idSet = new Set(cueIds);
+      const found = project.cues.filter((c) => idSet.has(c.id));
+      const missing = cueIds.filter((id) => !found.some((c) => c.id === id));
+      if (missing.length > 0) {
+        throw new McpDomainError(
+          'CUE_NOT_FOUND',
+          `Fogo(s) não encontrado(s): ${missing.join(', ')}.`,
+          'Use inspect_show com includeCues: true para verificar os IDs válidos.'
+        );
+      }
+      return found;
+    }
+
+    const f = filter!;
+    let allowedTrackIds: Set<string> | null = null;
+    if (f.layerId !== undefined) {
+      if (!this.store.getLayerById(f.layerId)) {
+        throw new McpDomainError(
+          'LAYER_NOT_FOUND',
+          `Camada "${f.layerId}" informada no filtro não encontrada.`
+        );
+      }
+      allowedTrackIds = new Set(
+        this.store.getTracksInLayer(f.layerId).map((t) => t.id)
+      );
+    }
+
+    let filterType: FireworkTypeId | undefined;
+    if (f.type !== undefined) {
+      filterType = validateFireworkTypeOrThrow(f.type);
+    }
+
+    return project.cues.filter((c) => {
+      if (allowedTrackIds && !allowedTrackIds.has(c.trackId)) return false;
+      if (filterType && c.type !== filterType) return false;
+      if (f.fromSec !== undefined && c.startTime < f.fromSec - 1e-6) return false;
+      if (f.toSec !== undefined && c.startTime > f.toSec + 1e-6) return false;
+      return true;
+    });
+  }
+
+  public updateCues(input: McpUpdateCuesInput): {
+    revision: number;
+    updatedCount: number;
+    updatedCueIds: string[];
+  } {
+    const targets = this.selectCuesByIdsOrFilter(input.cueIds, input.filter);
+    const patch = input.patch;
+
+    const patchType =
+      patch.type !== undefined
+        ? validateFireworkTypeOrThrow(patch.type)
+        : undefined;
+    const patchColor =
+      patch.colorPalette !== undefined
+        ? validateColorPaletteOrThrow(patch.colorPalette)
+        : undefined;
+    const patchX =
+      patch.x !== undefined ? validateCoordinateOrThrow('x', patch.x) : undefined;
+    const patchSeed =
+      patch.seed !== undefined ? validateSeedOrThrow(patch.seed) : undefined;
+    const patchCustomHex =
+      patch.customColorHex !== undefined
+        ? validateCustomColorOrThrow(patch.customColorHex)
+        : undefined;
+    const patchY =
+      patch.y !== undefined ? validateCoordinateOrThrow('y', patch.y) : undefined;
+
+    if (
+      patch.targetLayerId !== undefined &&
+      !this.store.getLayerById(patch.targetLayerId)
+    ) {
+      throw new McpDomainError(
+        'LAYER_NOT_FOUND',
+        `Camada destino "${patch.targetLayerId}" não encontrada.`
+      );
+    }
+
+    const timeFieldsCount =
+      (patch.startTime !== undefined ? 1 : 0) +
+      (patch.burstTime !== undefined ? 1 : 0) +
+      (patch.shiftTimeSec !== undefined ? 1 : 0);
+    if (timeFieldsCount > 1) {
+      throw new McpDomainError(
+        'INVALID_INPUT',
+        'Informe apenas um dentre startTime, burstTime ou shiftTimeSec em patch.'
+      );
+    }
+
+    if (targets.length === 0) {
+      return { revision: this.revision, updatedCount: 0, updatedCueIds: [] };
+    }
+
+    // Pre-validate every resulting cue before mutating (snapshot rollback safety)
+    const computedPlan = targets.map((cue) => {
+      const nextType = patchType ?? cue.type;
+      const nextY = patchY ?? cue.y;
+      const nextX = patchX ?? cue.x;
+      const nextColor = patchColor ?? cue.colorPalette;
+
+      let nextCustomAscent: number | undefined = cue.customAscentSec;
+      if (patch.customAscentSec === null) {
+        nextCustomAscent = undefined;
+      } else if (patch.customAscentSec !== undefined) {
+        nextCustomAscent = patch.customAscentSec;
+      } else if (nextType === 'mine' && nextCustomAscent !== undefined) {
+        nextCustomAscent = 0;
+      }
+
+      let nextCustomAfterglow: number | undefined = cue.customAfterglowSec;
+      if (patch.customAfterglowSec === null) {
+        nextCustomAfterglow = undefined;
+      } else if (patch.customAfterglowSec !== undefined) {
+        nextCustomAfterglow = patch.customAfterglowSec;
+      }
+
+      const validatedTiming = validateCustomTimingOrThrow(
+        nextType,
+        nextY,
+        nextCustomAscent,
+        nextCustomAfterglow
+      );
+
+      const resolved = resolveCueTiming({
+        type: nextType,
+        y: nextY,
+        customAscentSec: validatedTiming.customAscentSec,
+        customAfterglowSec: validatedTiming.customAfterglowSec,
+      });
+
+      let nextStartTime = cue.startTime;
+      if (patch.startTime !== undefined) {
+        if (
+          !Number.isFinite(patch.startTime) ||
+          patch.startTime < 0 ||
+          patch.startTime > SHOW_LIMITS.MAX_DURATION_SEC
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `startTime inválido (${patch.startTime}s).`
+          );
+        }
+        nextStartTime = round3(patch.startTime);
+      } else if (patch.burstTime !== undefined) {
+        if (
+          !Number.isFinite(patch.burstTime) ||
+          patch.burstTime < 0 ||
+          patch.burstTime > SHOW_LIMITS.MAX_DURATION_SEC
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `burstTime inválido (${patch.burstTime}s).`
+          );
+        }
+        nextStartTime = round3(Math.max(0, patch.burstTime - resolved.ascentSec));
+      } else if (patch.shiftTimeSec !== undefined) {
+        if (!Number.isFinite(patch.shiftTimeSec)) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'shiftTimeSec deve ser um número finito.'
+          );
+        }
+        nextStartTime = round3(
+          Math.max(
+            0,
+            Math.min(SHOW_LIMITS.MAX_DURATION_SEC, cue.startTime + patch.shiftTimeSec)
+          )
+        );
+      }
+
+      return {
+        cueId: cue.id,
+        originalTrackId: cue.trackId,
+        nextType,
+        nextColor,
+        nextX,
+        nextY,
+        nextStartTime,
+        customAscentSec: validatedTiming.customAscentSec,
+        customAfterglowSec: validatedTiming.customAfterglowSec,
+        totalDurationSec: resolved.totalDurationSec,
+      };
+    });
+
+    // Apply updates directly onto a cloned project and re-allocate non-overlapping tracks
+    // within each cue's layer whenever timing, duration, or targetLayerId changes.
+    const nextProject = cloneShowProject(this.store.getProject());
+    const tempStore = new ShowStore(nextProject);
+    const updatedCueIds: string[] = [];
+
+    for (const plan of computedPlan) {
+      const cue = tempStore.getProject().cues.find((c) => c.id === plan.cueId);
+      if (!cue) continue;
+
+      const currentTrack = tempStore.getTrackById(cue.trackId);
+      const destLayerId =
+        patch.targetLayerId ??
+        currentTrack?.layerId ??
+        tempStore.getProject().layers[0].id;
+
+      cue.type = plan.nextType;
+      cue.colorPalette = plan.nextColor;
+      if (patchSeed !== undefined) cue.seed = patchSeed;
+      if (cue.colorPalette === 'custom') {
+        cue.customColorHex = patchCustomHex ?? cue.customColorHex ?? DEFAULT_CUSTOM_COLOR_HEX;
+      } else {
+        delete cue.customColorHex;
+      }
+      cue.x = plan.nextX;
+      cue.y = plan.nextY;
+      cue.startTime = plan.nextStartTime;
+
+      if (plan.customAscentSec !== undefined) {
+        cue.customAscentSec = plan.customAscentSec;
+      } else {
+        delete cue.customAscentSec;
+      }
+      if (plan.customAfterglowSec !== undefined) {
+        cue.customAfterglowSec = plan.customAfterglowSec;
+      } else {
+        delete cue.customAfterglowSec;
+      }
+
+      // Ensure non-overlapping track occupancy in destLayerId
+      const currentLayerMatches = currentTrack?.layerId === destLayerId;
+      const overlapsCurrent =
+        !currentLayerMatches ||
+        tempStore.hasTrackOverlap(
+          cue.trackId,
+          cue.startTime,
+          plan.totalDurationSec,
+          cue.id
+        );
+
+      if (overlapsCurrent) {
+        // Temporarily detach from track check by checking other tracks in destLayerId
+        const layerTracks = tempStore.getTracksInLayer(destLayerId);
+        let freeTrackId: string | null = null;
+        for (const t of layerTracks) {
+          if (
+            !tempStore.hasTrackOverlap(
+              t.id,
+              cue.startTime,
+              plan.totalDurationSec,
+              cue.id
+            )
+          ) {
+            freeTrackId = t.id;
+            break;
+          }
+        }
+        if (!freeTrackId) {
+          const createdTrack = tempStore.addTrack(destLayerId);
+          freeTrackId = createdTrack?.id ?? layerTracks[0].id;
+        }
+        cue.trackId = freeTrackId;
+      }
+
+      const neededDuration = Math.min(
+        SHOW_LIMITS.MAX_DURATION_SEC,
+        Math.ceil(cue.startTime + plan.totalDurationSec + 2)
+      );
+      if (neededDuration > tempStore.getProject().durationSec) {
+        tempStore.setDuration(neededDuration);
+      }
+
+      updatedCueIds.push(cue.id);
+    }
+
+    const finalProject = tempStore.getProject();
+    finalProject.updatedAt = new Date().toISOString();
+    this.store.loadProject(finalProject);
+    // loadProject resets dirty to false; touch via updateSettings/title? Better: keep clean dirty via store
+    // Mark store dirty by updating updatedAt/view? Actually we can preserve dirty semantics cleanly:
+    this.store.updateView({ playheadSec: finalProject.view.playheadSec }, false);
+    const revision = this.bumpRevision('mcp');
+    return {
+      revision,
+      updatedCount: updatedCueIds.length,
+      updatedCueIds,
+    };
+  }
+
+  public removeCues(input: McpRemoveCuesInput): {
+    revision: number;
+    removedCount: number;
+    remainingCueCount: number;
+  } {
+    const targets = this.selectCuesByIdsOrFilter(input.cueIds, input.filter);
+    let removedCount = 0;
+    for (const cue of targets) {
+      if (this.store.removeCue(cue.id)) {
+        removedCount++;
+      }
+    }
+    const revision = removedCount > 0 ? this.bumpRevision('mcp') : this.revision;
+    return {
+      revision,
+      removedCount,
+      remainingCueCount: this.store.getProject().cues.length,
+    };
+  }
+}

@@ -1,0 +1,637 @@
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createPyroLabMcpServer } from '../../src/mcp/createMcpServer';
+import { readFwFileFromDisk } from '../../src/mcp/FwFileAccess';
+import { LiveBridgeServer } from '../../src/mcp/LiveBridgeServer';
+import { McpShowSession } from '../../src/mcp/ShowSession';
+import { computeCrc32, decodeFwFile, encodeFwFile } from '../../src/show/FwFormat';
+import { resolveCueTiming } from '../../src/show/FireworkTiming';
+import { ShowStore } from '../../src/show/ShowStore';
+
+function parseToolJson(result: Awaited<ReturnType<Client['callTool']>>): Record<string, unknown> {
+  const content = result.content as Array<{ type: string; text?: string }>;
+  const textBlock = content.find((c) => c.type === 'text');
+  expect(textBlock?.text).toBeDefined();
+  return JSON.parse(textBlock!.text!);
+}
+
+/** Build a valid v1 .fw binary buffer to test v1 backwards-compatible editing via MCP */
+function buildMinimalV1FwBuffer(title: string): Buffer {
+  const enc = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const pushU8 = (v: number) => chunks.push(new Uint8Array([v]));
+  const pushU16 = (v: number) => {
+    const b = new ArrayBuffer(2);
+    new DataView(b).setUint16(0, v, true);
+    chunks.push(new Uint8Array(b));
+  };
+  const pushU32 = (v: number) => {
+    const b = new ArrayBuffer(4);
+    new DataView(b).setUint32(0, v, true);
+    chunks.push(new Uint8Array(b));
+  };
+  const pushF64 = (v: number) => {
+    const b = new ArrayBuffer(8);
+    new DataView(b).setFloat64(0, v, true);
+    chunks.push(new Uint8Array(b));
+  };
+  const pushStr = (s: string) => {
+    const bytes = enc.encode(s);
+    pushU16(bytes.length);
+    chunks.push(bytes);
+  };
+
+  pushStr(title);
+  pushStr('2026-01-01T00:00:00.000Z');
+  pushStr('2026-01-01T00:00:00.000Z');
+  pushF64(30);
+  pushU8(0x01 | 0x08); // waterEnabled + snapEnabled
+  pushF64(0);
+  pushF64(64);
+  pushStr(''); // selectedCueId
+  pushU16(1); // 1 track
+  pushStr('track-v1');
+  pushStr('Faixa Legada');
+  pushU32(1); // 1 cue
+  pushStr('cue-v1');
+  pushU16(0); // trackIndex
+  pushU8(0); // peony
+  pushU8(1); // gold
+  pushF64(2.5);
+  pushF64(0.5);
+  pushF64(0.28);
+
+  const payloadLen = chunks.reduce((s, c) => s + c.length, 0);
+  const payload = new Uint8Array(payloadLen);
+  let off = 0;
+  for (const c of chunks) {
+    payload.set(c, off);
+    off += c.length;
+  }
+
+  const out = new Uint8Array(16 + payloadLen + 4);
+  const view = new DataView(out.buffer);
+  out.set([0x50, 0x59, 0x46, 0x57], 0); // PYFW
+  view.setUint16(4, 1, true); // version 1
+  view.setUint16(6, 0, true);
+  view.setUint32(8, payloadLen, true);
+  out.set(payload, 16);
+  const crc = computeCrc32([out.subarray(4, 12), out.subarray(16, 16 + payloadLen)]);
+  view.setUint32(12, crc, true);
+  out.set([0x46, 0x57, 0x45, 0x4e], 16 + payloadLen); // FWEN
+  return Buffer.from(out);
+}
+
+describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
+  let client: Client;
+  let serverClose: () => Promise<void>;
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pyrolab-mcp-tools-'));
+    const { server, liveBridge } = createPyroLabMcpServer({
+      liveBridge: new LiveBridgeServer(new McpShowSession(), {
+        preferredPort: 0,
+        ackTimeoutMs: 1500,
+      }),
+    });
+    // Use shared session between server and bridge
+    await liveBridge.close();
+    const sharedSession = new McpShowSession();
+    const sharedBridge = new LiveBridgeServer(sharedSession, {
+      preferredPort: 0,
+      ackTimeoutMs: 1500,
+    });
+    const ctx = createPyroLabMcpServer({
+      session: sharedSession,
+      liveBridge: sharedBridge,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    client = new Client({ name: 'test-client', version: '1.0.0' });
+    await Promise.all([
+      ctx.server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    serverClose = async () => {
+      await sharedBridge.close();
+      await client.close();
+      await ctx.server.close();
+      await server.close();
+    };
+  });
+
+  afterEach(async () => {
+    await serverClose();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('US2: exposes get_pyrolab_catalog tool, pyrolab://catalog resource, and guided prompt', async () => {
+    const toolRes = await client.callTool({
+      name: 'get_pyrolab_catalog',
+      arguments: {},
+    });
+    expect(toolRes.isError).toBeFalsy();
+    const catalog = parseToolJson(toolRes);
+    expect(catalog.fireworks).toHaveLength(17);
+    expect(catalog.colors).toHaveLength(11);
+    expect(catalog.limits.maxSeed).toBe(999999);
+
+    const resRead = await client.readResource({ uri: 'pyrolab://catalog' });
+    const parsedRes = JSON.parse((resRead.contents[0] as { text: string }).text);
+    expect(parsedRes.fireworks).toHaveLength(17);
+
+    const promptRes = await client.getPrompt({
+      name: 'create_custom_fireworks_show',
+      arguments: { theme: 'Réveillon', durationSec: '45', colors: 'gold, copper' },
+    });
+    expect(promptRes.messages.length).toBeGreaterThan(0);
+    const promptText = (promptRes.messages[0].content as { text: string }).text;
+    expect(promptText).toContain('Réveillon');
+    expect(promptText).toContain('save_fw_show');
+  });
+
+  it('US2: returns clear actionable errors for invalid type, palette, coordinates, and mine ascent', async () => {
+    const badType = await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        cues: [{ type: 'supernova', startTime: 1 }],
+      },
+    });
+    expect(badType.isError).toBe(true);
+    expect(parseToolJson(badType).code).toBe('INVALID_FIREWORK_TYPE');
+
+    const badColor = await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        cues: [{ type: 'peony', colorPalette: 'neon-pink', startTime: 1 }],
+      },
+    });
+    expect(badColor.isError).toBe(true);
+    expect(parseToolJson(badColor).code).toBe('INVALID_COLOR_PALETTE');
+
+    const badCoord = await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        cues: [{ type: 'peony', startTime: 1, x: 0.99, y: 0.25 }],
+      },
+    });
+    expect(badCoord.isError).toBe(true);
+    expect(parseToolJson(badCoord).code).toBe('COORDINATE_OUT_OF_RANGE');
+
+    const badMine = await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        cues: [{ type: 'mine', startTime: 1, customAscentSec: 1.2 }],
+      },
+    });
+    expect(badMine.isError).toBe(true);
+    expect(parseToolJson(badMine).code).toBe('MINE_HAS_NO_ASCENT');
+  });
+
+  it('US1: creates multi-layer show with burstTime sync, custom timings, and saves valid .fw with overwrite protection', async () => {
+    const created = parseToolJson(
+      await client.callTool({
+        name: 'create_show',
+        arguments: {
+          title: 'Sinfonia Ouro e Azul',
+          durationSec: 45,
+          settings: { waterEnabled: true, loopShow: false, muted: false },
+          initialLayers: ['Abertura', 'Salgueiros Lentos'],
+        },
+      })
+    );
+    expect((created.show as { layers: unknown[] }).layers).toHaveLength(2);
+
+    const updatedSettings = parseToolJson(
+      await client.callTool({
+        name: 'update_show_settings',
+        arguments: { loopShow: true },
+      })
+    );
+    expect((updatedSettings.settings as { loopShow: boolean }).loopShow).toBe(true);
+
+    // Add 3 simultaneous mines + 1 slow-motion willow synced by burstTime
+    const added = parseToolJson(
+      await client.callTool({
+        name: 'add_cues',
+        arguments: {
+          layerName: 'Salgueiros Lentos',
+          cues: [
+            {
+              type: 'willow',
+              colorPalette: 'gold',
+              burstTime: 12.0,
+              x: 0.5,
+              y: 0.22,
+              customAscentSec: 2.0,
+              customAfterglowSec: 7.5,
+            },
+            { type: 'mine', colorPalette: 'copper', startTime: 1.0, x: 0.2, y: 0.7 },
+            { type: 'mine', colorPalette: 'copper', startTime: 1.0, x: 0.5, y: 0.7 },
+            { type: 'mine', colorPalette: 'copper', startTime: 1.0, x: 0.8, y: 0.7 },
+          ],
+        },
+      })
+    );
+    expect(added.createdCount).toBe(4);
+    const addedCues = added.cues as Array<{
+      trackId: string;
+      startTime: number;
+      burstTime: number;
+      type: string;
+    }>;
+    // Willow with burstTime 12.0 and customAscentSec 2.0 must start at 10.0
+    expect(addedCues[0].startTime).toBeCloseTo(10.0, 2);
+    expect(addedCues[0].burstTime).toBeCloseTo(12.0, 2);
+    // 3 simultaneous mines must occupy 3 distinct tracks
+    const mineTracks = new Set(addedCues.slice(1).map((c) => c.trackId));
+    expect(mineTracks.size).toBe(3);
+
+    const outPath = path.join(tmpDir, 'sinfonia.fw');
+    const saved = parseToolJson(
+      await client.callTool({
+        name: 'save_fw_show',
+        arguments: { filePath: outPath },
+      })
+    );
+    expect(saved.filePath).toBe(outPath);
+    expect(saved.cueCount).toBe(4);
+
+    // Overwrite refused by default
+    const refused = await client.callTool({
+      name: 'save_fw_show',
+      arguments: { filePath: outPath },
+    });
+    expect(refused.isError).toBe(true);
+    expect(parseToolJson(refused).code).toBe('FILE_ALREADY_EXISTS');
+
+    // Verify saved .fw decodes cleanly with all authorial state intact
+    const readBack = await readFwFileFromDisk(outPath);
+    expect(readBack.project.title).toBe('Sinfonia Ouro e Azul');
+    expect(readBack.project.settings.waterEnabled).toBe(true);
+    expect(readBack.project.settings.loopShow).toBe(true);
+    const willow = readBack.project.cues.find((c) => c.type === 'willow')!;
+    expect(willow.customAscentSec).toBe(2.0);
+    expect(willow.customAfterglowSec).toBe(7.5);
+    expect(resolveCueTiming(willow).totalDurationSec).toBeCloseTo(9.5, 2);
+  });
+
+  it('US3: composes choreography, inspects show + resource, and runs non-blocking diagnose_show', async () => {
+    await client.callTool({
+      name: 'create_show',
+      arguments: { title: 'Espetáculo Completo', durationSec: 45 },
+    });
+
+    const fanRes = parseToolJson(
+      await client.callTool({
+        name: 'compose_choreography',
+        arguments: {
+          layerName: 'Abertura Leque',
+          pattern: 'fan',
+          count: 5,
+          startTime: 0.5,
+          stepSec: 0.2,
+          direction: 'outward',
+          types: ['mine'],
+          colors: ['gold', 'copper'],
+        },
+      })
+    );
+    expect((fanRes.result as { cueCount: number }).cueCount).toBe(5);
+
+    const finaleRes = parseToolJson(
+      await client.callTool({
+        name: 'compose_choreography',
+        arguments: {
+          layerName: 'Gran Finale',
+          pattern: 'finale',
+          startTime: 28,
+          durationSec: 12,
+          intensity: 'high',
+          colors: ['gold', 'silver'],
+        },
+      })
+    );
+    expect((finaleRes.result as { cueCount: number }).cueCount).toBeGreaterThan(15);
+
+    const inspected = parseToolJson(
+      await client.callTool({
+        name: 'inspect_show',
+        arguments: { includeCues: true },
+      })
+    );
+    expect(inspected.title).toBe('Espetáculo Completo');
+    expect((inspected.layers as unknown[]).length).toBe(3);
+
+    const currentRes = await client.readResource({ uri: 'pyrolab://show/current' });
+    expect(JSON.parse((currentRes.contents[0] as { text: string }).text).title).toBe(
+      'Espetáculo Completo'
+    );
+
+    // Diagnose should detect the long gap between ~3.5s and 28s, yet still allow saving!
+    const diag = parseToolJson(
+      await client.callTool({ name: 'diagnose_show', arguments: {} })
+    );
+    expect(diag.ok).toBe(false);
+    expect(
+      (diag.issues as Array<{ category: string }>).some(
+        (i) => i.category === 'long_gap'
+      )
+    ).toBe(true);
+
+    const outPath = path.join(tmpDir, 'with-warnings.fw');
+    const saved = await client.callTool({
+      name: 'save_fw_show',
+      arguments: { filePath: outPath },
+    });
+    expect(saved.isError).toBeFalsy();
+  });
+
+  it('US4: opens existing v1 and v2 .fw files, selectively updates/removes cues, and preserves untouched state 100%', async () => {
+    // 1. Test v1 backwards-compatible open + edit + save as v2
+    const v1Path = path.join(tmpDir, 'legacy-v1.fw');
+    await fs.writeFile(v1Path, buildMinimalV1FwBuffer('Show Legado V1'));
+
+    const openedV1 = parseToolJson(
+      await client.callTool({
+        name: 'open_fw_show',
+        arguments: { filePath: v1Path },
+      })
+    );
+    expect((openedV1.show as { title: string }).title).toBe('Show Legado V1');
+    expect((openedV1.show as { totalCues: number }).totalCues).toBe(1);
+
+    // 2. Build a v2 show with hidden+collapsed layer and custom timings, save, reopen, edit selectively
+    await client.callTool({
+      name: 'create_show',
+      arguments: {
+        title: 'Show Editável',
+        durationSec: 40,
+        settings: { waterEnabled: true, loopShow: false, muted: true },
+        initialLayers: ['Ativa', 'Preservada'],
+      },
+    });
+
+    const inspectInit = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const layers = inspectInit.layers as Array<{ id: string; name: string }>;
+    const activeLayerId = layers[0].id;
+    const preservedLayerId = layers[1].id;
+
+    await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        layerId: activeLayerId,
+        cues: [
+          { type: 'peony', colorPalette: 'strontium', startTime: 2.0, x: 0.3, y: 0.3 },
+          { type: 'peony', colorPalette: 'strontium', startTime: 5.0, x: 0.7, y: 0.3 },
+        ],
+      },
+    });
+    await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        layerId: preservedLayerId,
+        cues: [
+          {
+            type: 'willow',
+            colorPalette: 'gold',
+            startTime: 10.0,
+            x: 0.5,
+            y: 0.22,
+            customAscentSec: 2.5,
+            customAfterglowSec: 8.0,
+          },
+        ],
+      },
+    });
+
+    await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'set_visibility', layerId: preservedLayerId, visible: false },
+    });
+    await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'set_collapsed', layerId: preservedLayerId, collapsed: true },
+    });
+
+    const v2Path = path.join(tmpDir, 'original-v2.fw');
+    await client.callTool({
+      name: 'save_fw_show',
+      arguments: { filePath: v2Path },
+    });
+
+    // Reopen and selectively edit only activeLayerId
+    await client.callTool({
+      name: 'open_fw_show',
+      arguments: { filePath: v2Path },
+    });
+    const upd = parseToolJson(
+      await client.callTool({
+        name: 'update_cues',
+        arguments: {
+          filter: { layerId: activeLayerId },
+          patch: { colorPalette: 'copper', shiftTimeSec: 1.5 },
+        },
+      })
+    );
+    expect(upd.updatedCount).toBe(2);
+
+    const inspectedAfter = parseToolJson(
+      await client.callTool({
+        name: 'inspect_show',
+        arguments: { includeCues: true },
+      })
+    );
+    const activeCues = (
+      inspectedAfter.cues as Array<{ id: string; layerId: string; startTime: number }>
+    ).filter((c) => c.layerId === activeLayerId);
+
+    // Remove one cue from activeLayerId
+    const rem = parseToolJson(
+      await client.callTool({
+        name: 'remove_cues',
+        arguments: { cueIds: [activeCues[1].id] },
+      })
+    );
+    expect(rem.removedCount).toBe(1);
+    expect(rem.remainingCueCount).toBe(2);
+
+    const editedPath = path.join(tmpDir, 'edited-v2.fw');
+    await client.callTool({
+      name: 'save_fw_show',
+      arguments: { filePath: editedPath },
+    });
+
+    const rawBytes = await fs.readFile(editedPath);
+    const ab = new ArrayBuffer(rawBytes.byteLength);
+    new Uint8Array(ab).set(rawBytes);
+    const decoded = decodeFwFile(ab);
+
+    // Verify edited cue changed while preserved layer/cue/settings stayed 100% intact
+    expect(decoded.settings).toEqual({
+      waterEnabled: true,
+      loopShow: false,
+      muted: true,
+    });
+    const preservedLayer = decoded.layers.find((l) => l.name === 'Preservada')!;
+    expect(preservedLayer.visible).toBe(false);
+    expect(preservedLayer.collapsed).toBe(true);
+
+    const willowCue = decoded.cues.find((c) => c.type === 'willow')!;
+    expect(willowCue.colorPalette).toBe('gold');
+    expect(willowCue.startTime).toBe(10.0);
+    expect(willowCue.customAscentSec).toBe(2.5);
+    expect(willowCue.customAfterglowSec).toBe(8.0);
+
+    const peonyCue = decoded.cues.find((c) => c.type === 'peony')!;
+    expect(peonyCue.colorPalette).toBe('copper');
+    expect(peonyCue.startTime).toBeCloseTo(3.5, 2);
+  });
+
+  it('enforces minimum 1 layer and 1 track per layer invariants in manage_layer / manage_track', async () => {
+    await client.callTool({ name: 'create_show', arguments: {} });
+    const summary = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const l1 = (summary.layers as Array<{ id: string; tracks: Array<{ id: string }> }>)[0];
+
+    const remLastLayer = await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'remove', layerId: l1.id },
+    });
+    expect(remLastLayer.isError).toBe(true);
+    expect(parseToolJson(remLastLayer).code).toBe('LAST_LAYER_PROTECTED');
+
+    const remLastTrack = await client.callTool({
+      name: 'manage_track',
+      arguments: { action: 'remove', trackId: l1.tracks[0].id },
+    });
+    expect(remLastTrack.isError).toBe(true);
+    expect(parseToolJson(remLastTrack).code).toBe('LAST_TRACK_PROTECTED');
+  });
+
+  it('US5: exposes get_live_bridge_status, sync_to_browser, pull_from_browser, and control_browser_preview', async () => {
+    const status = parseToolJson(
+      await client.callTool({ name: 'get_live_bridge_status', arguments: {} })
+    );
+    expect(status.running).toBe(true);
+    expect(status.host).toBe('127.0.0.1');
+    expect(status.connected).toBe(false);
+
+    // Without a connected browser, sync_to_browser and control_browser_preview return NO_BROWSER_CONNECTED
+    const noConnSync = await client.callTool({
+      name: 'sync_to_browser',
+      arguments: { summaryLabel: 'Teste' },
+    });
+    expect(noConnSync.isError).toBe(true);
+    expect(parseToolJson(noConnSync).code).toBe('NO_BROWSER_CONNECTED');
+
+    const noConnPrev = await client.callTool({
+      name: 'control_browser_preview',
+      arguments: { action: 'play_preview' },
+    });
+    expect(noConnPrev.isError).toBe(true);
+    expect(parseToolJson(noConnPrev).code).toBe('NO_BROWSER_CONNECTED');
+
+    // Connect a simulated browser tab via SSE + POST /state + POST /ack
+    const port = status.port as number;
+    const token = status.pairingCode as string;
+    const ac = new AbortController();
+    const sseRes = await fetch(
+      `http://127.0.0.1:${port}/events?token=${encodeURIComponent(token)}`,
+      { signal: ac.signal }
+    );
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const dec = new TextDecoder();
+
+    // Read initial connected event
+    await reader.read();
+
+    // Browser sends a manual show snapshot
+    const browserStore = new ShowStore();
+    browserStore.setTitle('Show do Navegador');
+    const b64 = Buffer.from(encodeFwFile(browserStore.getProject())).toString('base64');
+    await fetch(`http://127.0.0.1:${port}/state`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-PyroLab-Token': token,
+      },
+      body: JSON.stringify({
+        reason: 'manual_edit',
+        fwBase64: b64,
+        mode: 'builder',
+        playbackState: 'stopped',
+        playheadSec: 3.0,
+        isDirty: true,
+        audioUnlocked: true,
+        includeProject: true,
+      }),
+    });
+
+    const pulled = parseToolJson(
+      await client.callTool({ name: 'pull_from_browser', arguments: {} })
+    );
+    expect(pulled.syncedFromBrowser).toBe(true);
+    expect((pulled.show as { title: string }).title).toBe('Show do Navegador');
+
+    // Helper to read next SSE event and ack it
+    const ackNextEvent = async (extra: Record<string, unknown> = {}) => {
+      let text = '';
+      while (!text.includes('requestId')) {
+        const chunk = await reader.read();
+        text += dec.decode(chunk.value, { stream: true });
+      }
+      const dataLine = text
+        .split('\n')
+        .find((l) => l.startsWith('data:'))!
+        .slice(5)
+        .trim();
+      const payload = JSON.parse(dataLine) as { requestId: string };
+      await fetch(`http://127.0.0.1:${port}/ack`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-PyroLab-Token': token,
+        },
+        body: JSON.stringify({
+          requestId: payload.requestId,
+          status: 'applied',
+          mode: 'builder',
+          playbackState: 'playing',
+          playheadSec: 8.0,
+          ...extra,
+        }),
+      });
+    };
+
+    const [syncResult] = await Promise.all([
+      client.callTool({
+        name: 'sync_to_browser',
+        arguments: { summaryLabel: 'Atualizado' },
+      }),
+      ackNextEvent({ playbackState: 'stopped', playheadSec: 3.0 }),
+    ]);
+    expect(syncResult.isError).toBeFalsy();
+    expect(parseToolJson(syncResult).synced).toBe(true);
+
+    const [previewResult] = await Promise.all([
+      client.callTool({
+        name: 'control_browser_preview',
+        arguments: { action: 'seek', timeSec: 8.0 },
+      }),
+      ackNextEvent({ playbackState: 'stopped', playheadSec: 8.0 }),
+    ]);
+    expect(previewResult.isError).toBeFalsy();
+    expect(parseToolJson(previewResult).executed).toBe(true);
+
+    ac.abort();
+  });
+});

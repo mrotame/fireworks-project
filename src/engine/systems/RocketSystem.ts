@@ -10,12 +10,20 @@ import {
   FIREWORK_PRESETS,
   GOLD_WARM,
   SILVER_BRIGHT,
+  enterMulberryState,
+  exitMulberryState,
   jitterRgb,
   rand,
+  rngNext,
+  rngUint32,
 } from '../presets';
+import { mixSeed32 } from '../../show/SeededRandom';
 import { SparkPool } from '../pools/SparkPool';
 import { SmokePool } from '../pools/SmokePool';
 import { ActiveRocketLight } from './LightManager';
+import { estimateRocketFlightTime } from '../../show/FireworkCatalog';
+
+export { estimateRocketFlightTime };
 
 export interface Rocket extends ActiveRocketLight {
   startX: number;
@@ -37,6 +45,11 @@ export interface Rocket extends ActiveRocketLight {
   smokeAccum: number;
   type: FireworkTypeId;
   colorPalette: ColorPaletteId;
+  customColorHex?: string;
+  seed?: number;
+  rngState: number;
+  silent: boolean;
+  forcedSpectrumIndex?: number;
   ascentStyle: AscentStyle;
   boomWeight: number;
   pan: number;
@@ -52,7 +65,11 @@ export interface RocketDetonationCallback {
     colorPalette: ColorPaletteId,
     pan: number,
     boomWeight: number,
-    particleTimeScale?: number
+    particleTimeScale?: number,
+    seed?: number,
+    customColorHex?: string,
+    silent?: boolean,
+    forcedSpectrumIndex?: number
   ): void;
 }
 
@@ -82,14 +99,6 @@ export interface SimpleGpuSpawner {
   ): boolean;
 }
 
-export function estimateRocketFlightTime(height: number): number {
-  return THREE.MathUtils.clamp(
-    0.55 + Math.sqrt(Math.max(height, 8)) * 0.088,
-    0.62,
-    1.32
-  );
-}
-
 export class RocketSystem {
   public readonly rockets: Rocket[] = [];
 
@@ -110,7 +119,11 @@ export class RocketSystem {
     waterEnabled = false,
     waterY = -2.0,
     customFlightTime?: number,
-    particleTimeScale = 1.0
+    particleTimeScale = 1.0,
+    seed?: number,
+    customColorHex?: string,
+    silent = false,
+    forcedSpectrumIndex?: number
   ): void {
     const preset =
       FIREWORK_PRESETS.find((p) => p.id === type) ?? FIREWORK_PRESETS[0];
@@ -126,7 +139,11 @@ export class RocketSystem {
         colorPalette,
         pan,
         preset.boomWeight,
-        particleTimeScale
+        particleTimeScale,
+        seed,
+        customColorHex,
+        silent,
+        forcedSpectrumIndex
       );
       return;
     }
@@ -134,9 +151,26 @@ export class RocketSystem {
     const minBurstY = bottomY + 10;
     const finalTargetY = targetY < minBurstY ? minBurstY : targetY;
 
-    const startX = targetX + rand(-5.5, 5.5);
+    const initialRngState =
+      seed !== undefined ? mixSeed32(seed) : (rngUint32() || 1);
+    enterMulberryState(initialRngState);
+    let startX = 0;
+    let startZ = 0;
+    let wobbleFreq = 0;
+    let wobbleAmp = 0;
+    let wobblePhase = 0;
+    let nextRngState = initialRngState;
+    try {
+      startX = targetX + rand(-5.5, 5.5);
+      startZ = targetZ + rand(-2.5, 2.5);
+      wobbleFreq = rand(14, 22);
+      wobbleAmp = rand(0.18, 0.42);
+      wobblePhase = rand(0, Math.PI * 2);
+    } finally {
+      nextRngState = exitMulberryState();
+    }
+
     const startY = bottomY - 1.5;
-    const startZ = targetZ + rand(-2.5, 2.5);
     const height = Math.max(finalTargetY - startY, 8);
 
     const hasCustomFlight =
@@ -186,9 +220,9 @@ export class RocketSystem {
       gravity: gRocket,
       flightTime,
       age: 0,
-      wobbleFreq: rand(14, 22),
-      wobbleAmp: rand(0.18, 0.42),
-      wobblePhase: rand(0, Math.PI * 2),
+      wobbleFreq,
+      wobbleAmp,
+      wobblePhase,
       prevX: startX,
       prevY: startY,
       prevZ: startZ,
@@ -196,6 +230,11 @@ export class RocketSystem {
       smokeAccum: 0,
       type,
       colorPalette,
+      customColorHex,
+      seed,
+      rngState: nextRngState,
+      silent,
+      forcedSpectrumIndex,
       ascentStyle: preset.ascentStyle,
       boomWeight: preset.boomWeight,
       pan,
@@ -203,7 +242,9 @@ export class RocketSystem {
       trailColor,
     });
 
-    audio?.onLaunch(pan, preset.ascentStyle, flightTime);
+    if (!silent) {
+      audio?.onLaunch(pan, preset.ascentStyle, flightTime);
+    }
   }
 
   public update(
@@ -246,103 +287,117 @@ export class RocketSystem {
       const headSize = isThickGold ? 0.42 : isWhistle ? 0.30 : 0.27;
       const headBright = isThickGold ? 1.65 : 1.35;
       const headStreak = isThickGold ? 0.068 : 0.052;
+      const cullCutoff =
+        sparks.replayTargetTime >= 0 ? sparks.replayTargetTime - 0.02 : -1;
 
-      if (
-        !gpuSparks?.queueSpawn(
-          x, y, z,
-          vx * 0.85, vy * 0.85, vz * 0.85,
-          headLife,
-          r.trailColor.r, r.trailColor.g, r.trailColor.b, 0,
-          headSize, headBright, 1.0, headStreak,
-          0.02, 0.2, 0.2, 0, 0, 0
-        )
-      ) {
-        sparks.spawn(
-          x, y, z,
-          vx * 0.85, vy * 0.85, vz * 0.85,
-          headLife,
-          r.trailColor.r, r.trailColor.g, r.trailColor.b, 0,
-          headSize, headBright, 1.0, headStreak,
-          0.02, 0.2, 0.2, 0
-        );
-      }
-
-      const baseRate = isThickGold ? 175 : isCracklingTail ? 140 : isWhistle ? 120 : 105;
-      const slowShedScale =
-        r.flightTime > 1.8
-          ? THREE.MathUtils.clamp(1.6 / r.flightTime, 0.25, 1.0)
-          : 1.0;
-      const rate = baseRate * slowShedScale;
-      r.shedAccum += rate * dt;
-      const count = Math.floor(r.shedAccum);
-      r.shedAccum -= count;
-
-      const spread = isThickGold ? 2.6 : isCracklingTail ? 3.8 : 1.7;
-      const tailCurve = isSilver || isWhistle ? 6 : isCracklingTail ? 7 : 1;
-
-      for (let s = 0; s < count; s++) {
-        const frac = (s + Math.random()) / Math.max(count, 1);
-        const sx = r.prevX + (x - r.prevX) * frac + rand(-0.08, 0.08);
-        const sy = r.prevY + (y - r.prevY) * frac + rand(-0.08, 0.08);
-        const sz = r.prevZ + (z - r.prevZ) * frac + rand(-0.08, 0.08);
-
-        const life = isThickGold
-          ? rand(0.75, 1.35)
-          : isSilver
-            ? rand(0.32, 0.62)
-            : rand(0.38, 0.72);
-
-        const col = isThickGold
-          ? jitterRgb(GOLD_WARM, 0.07)
-          : isSilver
-            ? jitterRgb(SILVER_BRIGHT, 0.05)
-            : jitterRgb(r.trailColor, 0.08);
-
-        const svx = -vx * 0.05 + rand(-spread, spread);
-        const svy = -vy * 0.06 + rand(-spread * 0.7, spread * 0.4);
-        const svz = -vz * 0.05 + rand(-spread, spread);
-        const sSize = isThickGold ? rand(0.16, 0.28) : rand(0.1, 0.18);
-        const sBright = isThickGold ? rand(0.85, 1.25) : rand(0.55, 0.95);
-        const sHeat = isThickGold ? 0.65 : 0.45;
-        const sStreak = isThickGold ? 0.048 : 0.032;
-        const sGrav = isThickGold ? 0.45 : 0.6;
-        const sTurb = isThickGold ? 2.8 : 1.8;
-        const fFreq = isThickGold || isCracklingTail ? rand(26, 48) : 0;
-        const fMode = isCracklingTail ? 1.0 : isThickGold ? 0.5 : 0;
-
-        if (
+      enterMulberryState(r.rngState);
+      try {
+        if (cullCutoff >= 0 && sparks.replayCurrentTime + headLife < cullCutoff) {
+          // Pure leaf head spark expires before scrub target: preserve RNG parity
+          rngNext();
+          rngUint32();
+        } else if (
           !gpuSparks?.queueSpawn(
-            sx, sy, sz, svx, svy, svz, life,
-            col.r, col.g, col.b, tailCurve,
-            sSize, sBright, sHeat, sStreak,
-            0.22, 1.8, sGrav, sTurb, fFreq, fMode
+            x, y, z,
+            vx * 0.85, vy * 0.85, vz * 0.85,
+            headLife,
+            r.trailColor.r, r.trailColor.g, r.trailColor.b, 0,
+            headSize, headBright, 1.0, headStreak,
+            0.02, 0.2, 0.2, 0, 0, 0
           )
         ) {
-          const idx = sparks.spawn(
-            sx, sy, sz, svx, svy, svz, life,
-            col.r, col.g, col.b, tailCurve,
-            sSize, sBright, sHeat, sStreak,
-            0.22, 1.8, sGrav, sTurb
+          sparks.spawn(
+            x, y, z,
+            vx * 0.85, vy * 0.85, vz * 0.85,
+            headLife,
+            r.trailColor.r, r.trailColor.g, r.trailColor.b, 0,
+            headSize, headBright, 1.0, headStreak,
+            0.02, 0.2, 0.2, 0
           );
-          if (fFreq > 0) sparks.setFlicker(idx, fFreq, fMode);
         }
-      }
 
-      r.smokeAccum += (isThickGold ? 16 : 9) * dt;
-      while (r.smokeAccum >= 1) {
-        r.smokeAccum -= 1;
-        smoke.spawn(
-          x + rand(-0.3, 0.3),
-          y + rand(-0.3, 0.3),
-          z + rand(-0.3, 0.3),
-          rand(-0.4, 0.4),
-          rand(0.2, 0.7),
-          rand(-0.3, 0.3),
-          rand(1.2, 2.0),
-          rand(3.8, 5.8),
-          rand(3.2, 5.2),
-          isThickGold ? 0.22 : 0.14
-        );
+        const baseRate = isThickGold ? 175 : isCracklingTail ? 140 : isWhistle ? 120 : 105;
+        const slowShedScale =
+          r.flightTime > 1.8
+            ? THREE.MathUtils.clamp(1.6 / r.flightTime, 0.25, 1.0)
+            : 1.0;
+        const rate = baseRate * slowShedScale;
+        r.shedAccum += rate * dt;
+        const count = Math.floor(r.shedAccum);
+        r.shedAccum -= count;
+
+        const spread = isThickGold ? 2.6 : isCracklingTail ? 3.8 : 1.7;
+        const tailCurve = isSilver || isWhistle ? 6 : isCracklingTail ? 7 : 1;
+
+        for (let s = 0; s < count; s++) {
+          const frac = (s + rngNext()) / Math.max(count, 1);
+          const sx = r.prevX + (x - r.prevX) * frac + rand(-0.08, 0.08);
+          const sy = r.prevY + (y - r.prevY) * frac + rand(-0.08, 0.08);
+          const sz = r.prevZ + (z - r.prevZ) * frac + rand(-0.08, 0.08);
+
+          const life = isThickGold
+            ? rand(0.75, 1.35)
+            : isSilver
+              ? rand(0.32, 0.62)
+              : rand(0.38, 0.72);
+
+          const col = isThickGold
+            ? jitterRgb(GOLD_WARM, 0.07)
+            : isSilver
+              ? jitterRgb(SILVER_BRIGHT, 0.05)
+              : jitterRgb(r.trailColor, 0.08);
+
+          const svx = -vx * 0.05 + rand(-spread, spread);
+          const svy = -vy * 0.06 + rand(-spread * 0.7, spread * 0.4);
+          const svz = -vz * 0.05 + rand(-spread, spread);
+          const sSize = isThickGold ? rand(0.16, 0.28) : rand(0.1, 0.18);
+          const sBright = isThickGold ? rand(0.85, 1.25) : rand(0.55, 0.95);
+          const sHeat = isThickGold ? 0.65 : 0.45;
+          const sStreak = isThickGold ? 0.048 : 0.032;
+          const sGrav = isThickGold ? 0.45 : 0.6;
+          const sTurb = isThickGold ? 2.8 : 1.8;
+          const fFreq = isThickGold || isCracklingTail ? rand(26, 48) : 0;
+          const fMode = isCracklingTail ? 1.0 : isThickGold ? 0.5 : 0;
+
+          if (cullCutoff >= 0 && sparks.replayCurrentTime + life < cullCutoff) {
+            rngNext();
+            rngUint32();
+          } else if (
+            !gpuSparks?.queueSpawn(
+              sx, sy, sz, svx, svy, svz, life,
+              col.r, col.g, col.b, tailCurve,
+              sSize, sBright, sHeat, sStreak,
+              0.22, 1.8, sGrav, sTurb, fFreq, fMode
+            )
+          ) {
+            const idx = sparks.spawn(
+              sx, sy, sz, svx, svy, svz, life,
+              col.r, col.g, col.b, tailCurve,
+              sSize, sBright, sHeat, sStreak,
+              0.22, 1.8, sGrav, sTurb
+            );
+            if (fFreq > 0) sparks.setFlicker(idx, fFreq, fMode);
+          }
+        }
+
+        r.smokeAccum += (isThickGold ? 16 : 9) * dt;
+        while (r.smokeAccum >= 1) {
+          r.smokeAccum -= 1;
+          smoke.spawn(
+            x + rand(-0.3, 0.3),
+            y + rand(-0.3, 0.3),
+            z + rand(-0.3, 0.3),
+            rand(-0.4, 0.4),
+            rand(0.2, 0.7),
+            rand(-0.3, 0.3),
+            rand(1.2, 2.0),
+            rand(3.8, 5.8),
+            rand(3.2, 5.2),
+            isThickGold ? 0.22 : 0.14
+          );
+        }
+      } finally {
+        r.rngState = exitMulberryState();
       }
 
       r.prevX = x;
@@ -358,7 +413,11 @@ export class RocketSystem {
           r.colorPalette,
           r.pan,
           r.boomWeight,
-          r.particleTimeScale
+          r.particleTimeScale,
+          r.seed,
+          r.customColorHex,
+          r.silent,
+          r.forcedSpectrumIndex
         );
         this.rockets.splice(i, 1);
       }

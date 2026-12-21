@@ -1,4 +1,4 @@
-import { rand } from '../presets';
+import { rand, rngNext } from '../presets';
 import { MAX_SMOKE, SmokeBuffers } from '../SceneRenderer';
 
 export const WIND_X = 0.75;
@@ -73,7 +73,7 @@ export class SmokePool {
     this.baseAlpha[i] = baseAlpha;
     this.rot[i] = rand(0, Math.PI * 2);
     this.rotSpeed[i] = rand(-0.18, 0.18);
-    this.seed[i] = Math.random();
+    this.seed[i] = rngNext();
   }
 
   private remove(i: number): void {

@@ -1,4 +1,4 @@
-import { jitterRgb, pickVivid, rand } from '../presets';
+import { jitterRgb, pickVivid, rand, rngNext } from '../presets';
 import { BurstContext, BurstParams } from './index';
 
 export function burstMine(ctx: BurstContext, p: BurstParams): void {
@@ -38,7 +38,7 @@ export function burstMine(ctx: BurstContext, p: BurstParams): void {
   const shed = ctx.scaleShedRate(26);
   for (let i = 0; i < count; i++) {
     const phi = rand(0, Math.PI * 2);
-    const theta = Math.sqrt(Math.random()) * thetaMax;
+    const theta = Math.sqrt(rngNext()) * thetaMax;
     const sinT = Math.sin(theta);
     const dx = sinT * Math.cos(phi);
     const dy = Math.cos(theta);

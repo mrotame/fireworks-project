@@ -41,11 +41,7 @@ export class LightManager {
     }
   }
 
-  public updateAndUpload(
-    dt: number,
-    renderer: SceneRenderer,
-    rockets: readonly ActiveRocketLight[]
-  ): void {
+  public update(dt: number): void {
     for (let i = this.lights.length - 1; i >= 0; i--) {
       const l = this.lights[i];
       l.age += dt;
@@ -53,7 +49,12 @@ export class LightManager {
         this.lights.splice(i, 1);
       }
     }
+  }
 
+  public upload(
+    renderer: SceneRenderer,
+    rockets: readonly ActiveRocketLight[]
+  ): void {
     let lightSlot = 0;
 
     for (
@@ -92,6 +93,15 @@ export class LightManager {
     }
 
     renderer.clearDynamicLightsFrom(lightSlot);
+  }
+
+  public updateAndUpload(
+    dt: number,
+    renderer: SceneRenderer,
+    rockets: readonly ActiveRocketLight[]
+  ): void {
+    this.update(dt);
+    this.upload(renderer, rockets);
   }
 
   public clear(): void {

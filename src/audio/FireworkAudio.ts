@@ -45,6 +45,10 @@ export class FireworkAudio implements FireworkAudioEvents {
     return this.muted;
   }
 
+  public isUnlocked(): boolean {
+    return this.ctx !== null && this.ctx.state === 'running';
+  }
+
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.ctx && this.masterGain) {

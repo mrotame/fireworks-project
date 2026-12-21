@@ -12,6 +12,18 @@ export interface ShowPlaybackCallbacks {
 
 export const LOOP_CLEAR_DELAY_SEC = 3.0;
 
+export function getVisibleShowCues(project: ShowProject): ShowCue[] {
+  const visibleLayerIds = new Set(
+    project.layers.filter((l) => l.visible).map((l) => l.id)
+  );
+  const activeTrackIds = new Set(
+    project.tracks.filter((t) => visibleLayerIds.has(t.layerId)).map((t) => t.id)
+  );
+  return project.cues
+    .filter((c) => activeTrackIds.has(c.trackId))
+    .sort((a, b) => a.startTime - b.startTime || a.id.localeCompare(b.id));
+}
+
 export class ShowPlayback {
   private state: PlaybackState = 'stopped';
   private mode: PlaybackMode | null = null;
@@ -51,15 +63,7 @@ export class ShowPlayback {
   }
 
   private prepareSortedCues(project: ShowProject): ShowCue[] {
-    const visibleLayerIds = new Set(
-      project.layers.filter((l) => l.visible).map((l) => l.id)
-    );
-    const activeTrackIds = new Set(
-      project.tracks.filter((t) => visibleLayerIds.has(t.layerId)).map((t) => t.id)
-    );
-    return project.cues
-      .filter((c) => activeTrackIds.has(c.trackId))
-      .sort((a, b) => a.startTime - b.startTime);
+    return getVisibleShowCues(project);
   }
 
   public startPreview(project: ShowProject, fromSec = 0): boolean {
@@ -121,23 +125,26 @@ export class ShowPlayback {
       this.nextCueIndex = 0;
       while (
         this.nextCueIndex < this.sortedCues.length &&
-        this.sortedCues[this.nextCueIndex].startTime < this.currentTimeSec - 1e-6
+        this.sortedCues[this.nextCueIndex].startTime <= this.currentTimeSec + 1e-6
       ) {
         this.nextCueIndex++;
       }
     }
     this.setState('playing');
-    this.fireDueCues();
   }
 
-  public seekPreview(timeSec: number): void {
+  public seekPreview(timeSec: number, project?: ShowProject): void {
     if (this.mode !== 'preview') return;
+    if (project) {
+      this.durationSec = project.durationSec;
+      this.sortedCues = this.prepareSortedCues(project);
+    }
     const clamped = Math.max(0, Math.min(timeSec, this.durationSec));
     this.currentTimeSec = clamped;
     this.nextCueIndex = 0;
     while (
       this.nextCueIndex < this.sortedCues.length &&
-      this.sortedCues[this.nextCueIndex].startTime < clamped - 1e-6
+      this.sortedCues[this.nextCueIndex].startTime <= clamped + 1e-6
     ) {
       this.nextCueIndex++;
     }

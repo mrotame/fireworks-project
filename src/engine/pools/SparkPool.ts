@@ -1,4 +1,5 @@
 import { ColorPaletteId, ThermalCurveId } from '../../types';
+import { rngNext, rngUint32 } from '../presets';
 
 export const BEHAVIOR_NONE = 0;
 export const BEHAVIOR_CROSSETTE = 1;
@@ -16,6 +17,8 @@ const PALETTE_ORDER: readonly ColorPaletteId[] = [
   'violet',
   'silver',
   'multicolor',
+  'random',
+  'custom',
 ];
 
 export function encodePaletteId(palette: ColorPaletteId): number {
@@ -85,9 +88,18 @@ export class SparkPool {
   public readonly panAttr: Float32Array;
   public readonly paletteId: Uint8Array;
   public readonly timeScale: Float32Array;
+  public readonly rngState: Uint32Array;
 
   /** Scoped timeScale applied to all particles created via spawn() */
   public spawnTimeScale = 1.0;
+
+  /**
+   * When >= 0 during deterministic scrub replay, pure leaf trail sparks whose
+   * expiration precedes `replayTargetTime` can be safely skipped after advancing
+   * RNG state (preserving bit-for-bit parent determinism while cutting replay cost ~5-10x).
+   */
+  public replayTargetTime = -1;
+  public replayCurrentTime = 0;
 
   public onReleaseRibbon?: (ribbonId: number) => void;
 
@@ -143,6 +155,7 @@ export class SparkPool {
     this.paletteId = new Uint8Array(capacity);
     this.timeScale = new Float32Array(capacity);
     this.timeScale.fill(1.0);
+    this.rngState = new Uint32Array(capacity);
   }
 
   /** Core positional spawn — ZERO heap allocations; returns slot index or -1 if full */
@@ -197,7 +210,7 @@ export class SparkPool {
     this.flutterFreq[i] = 0;
 
     this.flickerFreq[i] = 0;
-    this.flickerPhase[i] = Math.random() * Math.PI * 2;
+    this.flickerPhase[i] = rngNext() * Math.PI * 2;
     this.flickerMode[i] = 0;
 
     this.shedRate[i] = 0;
@@ -217,6 +230,7 @@ export class SparkPool {
     this.panAttr[i] = 0;
     this.paletteId[i] = 0;
     this.timeScale[i] = this.spawnTimeScale;
+    this.rngState[i] = rngUint32() || 1;
 
     return i;
   }
@@ -240,7 +254,7 @@ export class SparkPool {
   ): void {
     if (idx < 0) return;
     this.shedRate[idx] = rate;
-    this.shedAccum[idx] = Math.random();
+    this.shedAccum[idx] = rngNext();
     this.shedLife[idx] = life;
     this.shedSize[idx] = size;
     this.shedR[idx] = r;
@@ -337,6 +351,7 @@ export class SparkPool {
       this.panAttr[i] = this.panAttr[last];
       this.paletteId[i] = this.paletteId[last];
       this.timeScale[i] = this.timeScale[last];
+      this.rngState[i] = this.rngState[last];
     }
 
     if (deadRibbon >= 0) {
