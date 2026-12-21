@@ -1,6 +1,6 @@
 import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../engine/presets';
 import { AppMode, ColorPaletteId, FireworkTypeId } from '../types';
-import { resolveCueColorHex } from '../show/FireworkTiming';
+import { estimateTotalDuration, resolveCueColorHex } from '../show/FireworkTiming';
 import { DEFAULT_CUSTOM_COLOR_HEX, normalizeCustomColorHex } from '../show/SeededRandom';
 
 export interface SidebarCallbacks {
@@ -116,10 +116,13 @@ export class Sidebar {
   private readonly paletteEl: HTMLElement;
   private readonly colorCaptionLabel: HTMLElement;
   private readonly colorCaptionChem: HTMLElement;
+  private readonly colorSectionHintEl: HTMLElement | null;
   private readonly brandSubtitleEl: HTMLElement | null;
   private readonly listHintEl: HTMLElement | null;
   private readonly tipEl: HTMLElement | null;
   private readonly tipSubEl: HTMLElement | null;
+  private customHexReadoutEl: HTMLElement | null = null;
+  private customPreviewEl: HTMLElement | null = null;
 
   private readonly typeButtons = new Map<FireworkTypeId, HTMLButtonElement>();
   private readonly colorButtons = new Map<ColorPaletteId, HTMLButtonElement>();
@@ -142,6 +145,7 @@ export class Sidebar {
     this.waterBtn = document.getElementById('water-toggle') as HTMLButtonElement;
     this.listEl = document.getElementById('firework-list')!;
     this.paletteEl = document.getElementById('color-palette')!;
+    this.colorSectionHintEl = document.getElementById('color-section-hint');
     this.brandSubtitleEl = document.getElementById('brand-subtitle');
     this.listHintEl = document.getElementById('firework-list-hint');
     this.tipEl = document.getElementById('sidebar-tip');
@@ -189,17 +193,17 @@ export class Sidebar {
     if (this.listHintEl) {
       this.listHintEl.textContent = isSandbox
         ? 'Teclas 1–0, Q–U'
-        : 'Arraste p/ timeline';
+        : 'Arraste p/ céu ou timeline';
     }
     if (this.tipEl) {
       this.tipEl.textContent = isSandbox
         ? 'Clique em qualquer lugar do céu para lançar'
-        : 'Arraste um fogo para a timeline inferior';
+        : 'Arraste um fogo para o céu ou para a timeline';
     }
     if (this.tipSubEl) {
       this.tipSubEl.textContent = isSandbox
         ? 'Segure ou clique várias vezes para rajadas'
-        : 'Posicione o cursor sobre o bloco para editar o alvo no céu';
+        : 'Clique em um bloco para editar explosão e trajetória no céu';
     }
   }
 
@@ -212,8 +216,10 @@ export class Sidebar {
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', 'false');
       btn.setAttribute('aria-label', `${preset.name} — ${preset.tagline}`);
-      btn.title = `${preset.name} (${preset.shortcut}) — Arraste para a timeline`;
+      btn.title = `${preset.name} (${preset.shortcut}) — Arraste para o céu ou para a timeline`;
       btn.style.setProperty('--fw-accent', preset.accentHex);
+
+      const estSec = estimateTotalDuration(preset.id, 0.28).toFixed(1);
 
       btn.innerHTML = `
         <span class="fw-icon" aria-hidden="true">${FIREWORK_ICONS[preset.id]}</span>
@@ -223,7 +229,10 @@ export class Sidebar {
           </span>
           <span class="fw-desc">${preset.tagline}</span>
         </span>
-        <span class="fw-key">${preset.shortcut}</span>
+        <span class="fw-badges">
+          <span class="fw-dur">${estSec}s</span>
+          <span class="fw-key">${preset.shortcut}</span>
+        </span>
       `;
 
       btn.addEventListener('pointerdown', (e) => {
@@ -250,6 +259,10 @@ export class Sidebar {
 
   private renderColorPalette(): void {
     this.paletteEl.innerHTML = '';
+
+    const grid = document.createElement('div');
+    grid.className = 'color-swatch-grid';
+
     for (const opt of COLOR_OPTIONS) {
       if (opt.id === 'custom') continue;
       const btn = document.createElement('button');
@@ -269,19 +282,36 @@ export class Sidebar {
         this.selectColor(opt.id);
       });
 
-      this.paletteEl.appendChild(btn);
+      grid.appendChild(btn);
       this.colorButtons.set(opt.id, btn);
     }
 
-    // Free Color Picker swatch (custom)
+    this.paletteEl.appendChild(grid);
+
+    // Recessed glass Custom Color Picker bar (matches reference image custom hex well)
     const customBtn = document.createElement('button');
     customBtn.type = 'button';
-    customBtn.className = 'color-swatch color-swatch-custom';
-    customBtn.title = 'Cor livre — escolher qualquer cor';
+    customBtn.className = 'color-custom-bar color-swatch-custom';
+    customBtn.title = 'Cor livre — escolher qualquer cor personalizada';
     customBtn.setAttribute('aria-label', 'Cor livre (color picker)');
     customBtn.setAttribute('role', 'radio');
     customBtn.setAttribute('aria-checked', 'false');
     customBtn.style.setProperty('--swatch', this.customColorHex);
+
+    const spectrum = document.createElement('span');
+    spectrum.className = 'color-spectrum-bar';
+    spectrum.setAttribute('aria-hidden', 'true');
+
+    const preview = document.createElement('span');
+    preview.className = 'color-custom-preview';
+    preview.setAttribute('aria-hidden', 'true');
+    this.customPreviewEl = preview;
+
+    const hexReadout = document.createElement('span');
+    hexReadout.className = 'color-custom-hex';
+    hexReadout.textContent = this.customColorHex.toUpperCase();
+    this.customHexReadoutEl = hexReadout;
+
     const picker = document.createElement('input');
     picker.type = 'color';
     picker.className = 'color-picker-input';
@@ -290,6 +320,12 @@ export class Sidebar {
     picker.addEventListener('input', () => {
       this.customColorHex = normalizeCustomColorHex(picker.value);
       customBtn.style.setProperty('--swatch', this.customColorHex);
+      if (this.customHexReadoutEl) {
+        this.customHexReadoutEl.textContent = this.customColorHex.toUpperCase();
+      }
+      if (this.customPreviewEl) {
+        this.customPreviewEl.style.background = this.customColorHex;
+      }
       this.selectColor('custom');
     });
     picker.addEventListener('click', (e) => {
@@ -300,13 +336,8 @@ export class Sidebar {
       this.selectColor('custom');
       picker.click();
     });
-    // Purely visual affordance: marks the free-color swatch (pointer-events: none).
-    const pickerGlyph = document.createElement('span');
-    pickerGlyph.className = 'color-picker-glyph';
-    pickerGlyph.setAttribute('aria-hidden', 'true');
-    pickerGlyph.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-    customBtn.appendChild(pickerGlyph);
-    customBtn.appendChild(picker);
+
+    customBtn.append(spectrum, preview, hexReadout, picker);
     this.paletteEl.appendChild(customBtn);
     this.colorButtons.set('custom', customBtn);
 
@@ -458,7 +489,11 @@ export class Sidebar {
     if (opt) {
       this.colorCaptionLabel.textContent = opt.label;
       this.colorCaptionChem.textContent =
-        id === 'custom' ? this.customColorHex : opt.chemical;
+        id === 'custom' ? this.customColorHex.toUpperCase() : opt.chemical;
+      if (this.colorSectionHintEl) {
+        this.colorSectionHintEl.textContent =
+          id === 'custom' ? this.customColorHex.toUpperCase() : opt.label;
+      }
     }
 
     this.callbacks.onSelectColor(

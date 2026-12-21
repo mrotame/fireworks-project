@@ -5,6 +5,9 @@ export default defineConfig({
     host: true,
     port: 5173,
   },
+  optimizeDeps: {
+    include: ['three', 'postprocessing'],
+  },
   build: {
     target: 'es2022',
     sourcemap: false,

@@ -1,4 +1,3 @@
-import './style.css';
 import { FireworkAudio } from './audio/FireworkAudio';
 import { FIXED_SIM_DT, FireworkEngine } from './engine/FireworkEngine';
 import { SceneRenderer } from './engine/SceneRenderer';
@@ -9,7 +8,7 @@ import {
   generateRandomSeed,
 } from './show/SeededRandom';
 import { DoubleEscGuard } from './show/DoubleEscGuard';
-import { resolveCueTiming } from './show/FireworkTiming';
+import { estimateTotalDuration, resolveCueTiming } from './show/FireworkTiming';
 import {
   FwFileError,
   buildFwFilename,
@@ -17,7 +16,7 @@ import {
   encodeFwFile,
 } from './show/FwFormat';
 import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
-import { ShowStore } from './show/ShowStore';
+import { ShowStore, snapTime } from './show/ShowStore';
 import { SHOW_LIMITS } from './show/ShowTypes';
 import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
 import { FileDropOverlay } from './ui/FileDropOverlay';
@@ -171,6 +170,9 @@ const playback = new ShowPlayback({
       particleTimeScale: timing.particleTimeScale,
       seed: cue.seed,
       customColorHex: cue.customColorHex,
+      launchX: cue.launchX,
+      launchAngleDeg: cue.launchAngleDeg,
+      swayIntensity: cue.swayIntensity,
     });
   },
   onTimeUpdate: (timeSec) => {
@@ -230,6 +232,15 @@ const timeline = new TimelineView({
   },
   onChangeCueColor: (cueId, colorPalette, customColorHex) => {
     store.updateCue(cueId, { colorPalette, customColorHex });
+  },
+  onChangeCueLaunchX: (cueId, launchX) => {
+    store.updateCue(cueId, { launchX });
+  },
+  onChangeCueLaunchAngle: (cueId, launchAngleDeg) => {
+    store.updateCue(cueId, { launchAngleDeg });
+  },
+  onChangeCueSway: (cueId, swayIntensity) => {
+    store.updateCue(cueId, { swayIntensity });
   },
   onOpenCueContextMenu: (cueId, clientX, clientY) => {
     if (appMode !== 'builder') return;
@@ -331,10 +342,10 @@ const timeline = new TimelineView({
   onResizeTimelineHeight: (heightPx, commit) => {
     currentTimelineHeightPx = heightPx;
     syncDebugOverlayOffset();
+    skyOverlay.refreshLayout();
     if (commit) {
       store.updateView({ timelineHeightPx: heightPx });
       writeStoredTimelineHeight(heightPx);
-      skyOverlay.refreshLayout();
     }
   },
 });
@@ -359,6 +370,15 @@ const cueContextMenu = new CueContextMenu({
   onChangeColor: (cueId, palette, customColorHex) => {
     store.updateCue(cueId, { colorPalette: palette, customColorHex });
   },
+  onChangeLaunchX: (cueId, launchX) => {
+    store.updateCue(cueId, { launchX });
+  },
+  onChangeLaunchAngle: (cueId, launchAngleDeg) => {
+    store.updateCue(cueId, { launchAngleDeg });
+  },
+  onChangeSway: (cueId, swayIntensity) => {
+    store.updateCue(cueId, { swayIntensity });
+  },
   onDuplicate: (cueId) => {
     const cue = store.getProject().cues.find((c) => c.id === cueId);
     if (cue) store.duplicateCue(cueId, resolveCueTiming(cue).totalDurationSec);
@@ -379,7 +399,53 @@ const skyOverlay = new SkyStageOverlay({
   onMoveCueTarget: (cueId, nx, ny) => {
     store.updateCue(cueId, { x: nx, y: ny });
   },
+  onChangeCueLaunchX: (cueId, launchX) => {
+    store.updateCue(cueId, { launchX });
+  },
+  onChangeCueLaunchAngle: (cueId, launchAngleDeg) => {
+    store.updateCue(cueId, { launchAngleDeg });
+  },
 });
+
+let sidebarDragPayload: { type: FireworkTypeId; color: ColorPaletteId } | null = null;
+
+function getBuilderPlayheadSec(): number {
+  return playback.getState() === 'stopped'
+    ? store.getProject().view.playheadSec
+    : playback.getCurrentTime();
+}
+
+function updateSidebarDragPreview(
+  clientX: number,
+  clientY: number,
+  altKey: boolean
+): void {
+  timeline.updateExternalDrag(clientX, clientY, altKey);
+  if (!sidebarDragPayload) {
+    skyOverlay.hideDropPreview();
+    return;
+  }
+  if (skyOverlay.isPointInOpenSky(clientX, clientY)) {
+    const project = store.getProject();
+    const { nx, ny } = skyOverlay.clientToNormalizedSky(clientX, clientY);
+    const startTime = snapTime(
+      getBuilderPlayheadSec(),
+      project.view.snapEnabled,
+      project.view.zoomPxPerSec,
+      altKey
+    );
+    skyOverlay.showDropPreview(
+      nx,
+      ny,
+      sidebarDragPayload.type,
+      sidebarDragPayload.color,
+      startTime,
+      sidebarDragPayload.color === 'custom' ? activeCustomColorHex : undefined
+    );
+  } else {
+    skyOverlay.hideDropPreview();
+  }
+}
 
 const sidebar = new Sidebar({
   onSelectType: (id) => {
@@ -392,6 +458,7 @@ const sidebar = new Sidebar({
   onToggleMute: () => {
     const muted = audio.toggleMute();
     store.updateSettings({ muted });
+    topBar.setMuted(muted);
     return muted;
   },
   onToggleWater: (enabled) => {
@@ -401,16 +468,51 @@ const sidebar = new Sidebar({
   isShortcutsDisabled: () => appMode === 'play-show',
   isDragEnabled: () => appMode === 'builder',
   onDragStart: (type, color, clientX, clientY) => {
+    sidebarDragPayload = { type, color };
     timeline.startExternalDrag(type, color);
-    timeline.updateExternalDrag(clientX, clientY, false);
+    updateSidebarDragPreview(clientX, clientY, false);
   },
   onDragMove: (clientX, clientY, altKey) => {
-    timeline.updateExternalDrag(clientX, clientY, altKey);
+    updateSidebarDragPreview(clientX, clientY, altKey);
   },
   onDragEnd: (clientX, clientY, altKey) => {
-    timeline.finishExternalDrag(clientX, clientY, altKey);
+    const payload = sidebarDragPayload;
+    sidebarDragPayload = null;
+    skyOverlay.hideDropPreview();
+    const droppedOnTimeline = timeline.finishExternalDrag(clientX, clientY, altKey);
+    if (!droppedOnTimeline && payload && skyOverlay.isPointInOpenSky(clientX, clientY)) {
+      const project = store.getProject();
+      const { nx, ny } = skyOverlay.clientToNormalizedSky(clientX, clientY);
+      const startTime = snapTime(
+        getBuilderPlayheadSec(),
+        project.view.snapEnabled,
+        project.view.zoomPxPerSec,
+        altKey
+      );
+      const dur = estimateTotalDuration(payload.type, ny);
+      const alloc = store.findTrackForSkyDrop(startTime, dur);
+      store.addCue({
+        trackId: alloc.trackId,
+        type: payload.type,
+        colorPalette: payload.color,
+        customColorHex:
+          payload.color === 'custom' ? activeCustomColorHex : undefined,
+        startTime,
+        x: nx,
+        y: ny,
+        cueDurationSec: dur,
+      });
+      if (alloc.fellBackToHiddenLayer) {
+        toast.showToast(
+          'Todas as camadas estavam ocultas: fogo inserido na primeira camada.',
+          'info'
+        );
+      }
+    }
   },
   onDragCancel: () => {
+    sidebarDragPayload = null;
+    skyOverlay.hideDropPreview();
     timeline.cancelExternalDrag();
   },
 });
@@ -421,6 +523,7 @@ function syncEngineAndSidebarFromProject(): void {
   sidebar.setWaterEnabled(settings.waterEnabled);
   audio.setMuted(settings.muted);
   sidebar.setMuted(settings.muted);
+  topBar.setMuted(settings.muted);
   currentTimelineHeightPx = timeline.applyTimelineHeight(view.timelineHeightPx);
   syncDebugOverlayOffset();
 }
@@ -888,6 +991,12 @@ const topBar = new TopBar({
   onStopPreview: handleStopPreview,
   onPlayShow: startPlayShow,
   onToggleLoop: (loopShow) => store.updateSettings({ loopShow }),
+  onToggleMute: () => {
+    const muted = audio.toggleMute();
+    store.updateSettings({ muted });
+    sidebar.setMuted(muted);
+    return muted;
+  },
   onEnterSandbox: () => {
     if (playback.isRunning()) {
       handleStopPreview();
@@ -950,9 +1059,9 @@ if (showDebug) {
   debugEl.style.cssText =
     'position:fixed;bottom:276px;right:12px;z-index:20;pointer-events:none;' +
     'font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;' +
-    'color:rgba(242,243,245,0.9);background:rgba(28,30,36,0.78);' +
-    'backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,0.15);' +
-    'border-radius:7px;padding:6px 8px;';
+    'color:rgba(242,243,245,0.9);background:rgba(10,12,17,0.68);' +
+    'backdrop-filter:blur(18px) saturate(145%);border:1px solid rgba(255,255,255,0.12);' +
+    'border-radius:9px;padding:6px 9px;';
   appEl.appendChild(debugEl);
 }
 

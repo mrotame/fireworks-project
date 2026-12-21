@@ -159,7 +159,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Consultar Catálogo do PyroLab',
       description:
-        'Retorna todos os 17 tipos de fogos, 9 paletas químicas, perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites do PyroLab e recomendações coreográficas.',
+        'Retorna todos os 17 tipos de fogos, 11 paletas de cor, perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites de trajetória/balanço (launchX, launchAngleDeg -60..60, swayIntensity 0..1) e recomendações coreográficas.',
       inputSchema: {},
     },
     async () => formatMcpJsonResult(getPyroLabCatalog())
@@ -211,7 +211,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Abrir Show .fw',
       description:
-        'Lê um arquivo .fw (v1 ou v2) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral e retorna o resumo completo.',
+        'Lê um arquivo .fw (v1, v2, v3 ou v4) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral e retorna o resumo completo.',
       inputSchema: {
         filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw existente'),
       },
@@ -243,7 +243,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Salvar Show em Arquivo .fw',
       description:
-        'Salva o rascunho ativo em um arquivo nativo .fw v2. REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
+        'Salva o rascunho ativo em um arquivo nativo .fw v4 (com seeds, cores livres e trajetória/balanço). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
       inputSchema: {
         filePath: z
           .string()
@@ -562,7 +562,19 @@ export function createPyroLabMcpServer(
                 .number()
                 .optional()
                 .describe('Duração customizada pós-explosão (0.35..30.0s; soma total 0.6..30.0s)'),
-              trackId: z.string().optional().describe('Preferência opcional de faixa na camada'),
+              launchX: z
+                .number()
+                .optional()
+                .describe('Ponto de partida horizontal na base em [0.04..0.96] (fixo, ignora seed); omitir = automático pela seed. Ignorado com aviso em mine.'),
+              launchAngleDeg: z
+                .number()
+                .optional()
+                .describe('Ângulo de disparo em graus em relação à vertical [-60..60] (0 = vertical para cima; fixo, ignora seed); omitir = automático pela seed. Ignorado com aviso em mine.'),
+              swayIntensity: z
+                .number()
+                .optional()
+                .describe('Intensidade do balanço lateral na subida em [0..1] (0 = totalmente reto, 1 = máximo; fixo, ignora seed); omitir = automático pela seed. Ignorado com aviso em mine.'),
+              trackId: z.string().optional().describe('Preferência opcional de faixa na camada (se omitido junto com layerId/layerName, usa automaticamente a primeira faixa livre da primeira camada visível)'),
             })
           )
           .describe('Lista de 1..200 fogos para inserir'),
@@ -608,9 +620,24 @@ export function createPyroLabMcpServer(
             y: z.number().optional(),
             customAscentSec: z.number().nullable().optional(),
             customAfterglowSec: z.number().nullable().optional(),
+            launchX: z
+              .number()
+              .nullable()
+              .optional()
+              .describe('Ponto de partida na base [0.04..0.96] (fixo) ou null para voltar ao automático pela seed'),
+            launchAngleDeg: z
+              .number()
+              .nullable()
+              .optional()
+              .describe('Ângulo de disparo [-60..60] graus (fixo) ou null para voltar ao automático pela seed'),
+            swayIntensity: z
+              .number()
+              .nullable()
+              .optional()
+              .describe('Balanço lateral [0..1] (0 = reto; fixo) ou null para voltar ao automático pela seed'),
             targetLayerId: z.string().optional(),
           })
-          .describe('Campos a modificar nos fogos selecionados (use null em customAscentSec/customAfterglowSec para restaurar padrão)'),
+          .describe('Campos a modificar nos fogos selecionados (use null em customAscentSec/customAfterglowSec/launchX/launchAngleDeg/swayIntensity para restaurar automático)'),
       },
     },
     async (args) => {

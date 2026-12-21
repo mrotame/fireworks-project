@@ -1,5 +1,6 @@
 import { FireworkTypeId } from '../types';
 import { resolveCueTiming } from './FireworkTiming';
+import { TrajectoryParamMode, resolveCueTrajectory } from './RocketTrajectory';
 import { ShowCue, ShowProject, ShowSettings } from './ShowTypes';
 
 export type DiagnosticSeverity = 'info' | 'warning';
@@ -101,6 +102,8 @@ export interface InspectedCueDetail {
   trackId: string;
   type: FireworkTypeId;
   colorPalette: ShowCue['colorPalette'];
+  customColorHex?: string;
+  seed: number;
   startTime: number;
   ascentSec: number;
   burstTime: number;
@@ -111,6 +114,12 @@ export interface InspectedCueDetail {
   y: number;
   customAscentSec?: number;
   customAfterglowSec?: number;
+  launchX: number;
+  launchAngleDeg: number;
+  swayIntensity: number;
+  launchXMode: TrajectoryParamMode;
+  launchAngleMode: TrajectoryParamMode;
+  swayMode: TrajectoryParamMode;
 }
 
 export interface ShowInspectionSummary {
@@ -285,27 +294,40 @@ export function inspectShow(
       return true;
     });
 
-    summary.cues = filtered.slice(0, limit).map((e) => ({
-      id: e.cue.id,
-      layerId: e.layerId,
-      trackId: e.cue.trackId,
-      type: e.cue.type,
-      colorPalette: e.cue.colorPalette,
-      startTime: e.startTime,
-      ascentSec: e.ascentSec,
-      burstTime: e.burstTime,
-      afterglowSec: e.afterglowSec,
-      endTime: e.endTime,
-      totalDurationSec: e.totalDurationSec,
-      x: e.cue.x,
-      y: e.cue.y,
-      ...(e.cue.customAscentSec !== undefined
-        ? { customAscentSec: e.cue.customAscentSec }
-        : {}),
-      ...(e.cue.customAfterglowSec !== undefined
-        ? { customAfterglowSec: e.cue.customAfterglowSec }
-        : {}),
-    }));
+    summary.cues = filtered.slice(0, limit).map((e) => {
+      const traj = resolveCueTrajectory(e.cue);
+      return {
+        id: e.cue.id,
+        layerId: e.layerId,
+        trackId: e.cue.trackId,
+        type: e.cue.type,
+        colorPalette: e.cue.colorPalette,
+        ...(e.cue.customColorHex !== undefined
+          ? { customColorHex: e.cue.customColorHex }
+          : {}),
+        seed: e.cue.seed,
+        startTime: e.startTime,
+        ascentSec: e.ascentSec,
+        burstTime: e.burstTime,
+        afterglowSec: e.afterglowSec,
+        endTime: e.endTime,
+        totalDurationSec: e.totalDurationSec,
+        x: e.cue.x,
+        y: e.cue.y,
+        ...(e.cue.customAscentSec !== undefined
+          ? { customAscentSec: e.cue.customAscentSec }
+          : {}),
+        ...(e.cue.customAfterglowSec !== undefined
+          ? { customAfterglowSec: e.cue.customAfterglowSec }
+          : {}),
+        launchX: traj.launchX,
+        launchAngleDeg: traj.launchAngleDeg,
+        swayIntensity: traj.swayIntensity,
+        launchXMode: traj.launchXMode,
+        launchAngleMode: traj.launchAngleMode,
+        swayMode: traj.swayMode,
+      };
+    });
   }
 
   return summary;

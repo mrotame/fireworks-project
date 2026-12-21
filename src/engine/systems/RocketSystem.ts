@@ -18,12 +18,29 @@ import {
   rngUint32,
 } from '../presets';
 import { mixSeed32 } from '../../show/SeededRandom';
+import {
+  computeQuadraticControlX,
+  swayIntensityToWorldAmp,
+} from '../../show/RocketTrajectory';
 import { SparkPool } from '../pools/SparkPool';
 import { SmokePool } from '../pools/SmokePool';
 import { ActiveRocketLight } from './LightManager';
 import { estimateRocketFlightTime } from '../../show/FireworkCatalog';
 
 export { estimateRocketFlightTime };
+
+export interface RocketTrajectoryOptions {
+  /** Resolved world-space base launch X (projected from normalized launchX) */
+  startX?: number;
+  /** Resolved departure angle in degrees from vertical in [-60, +60] */
+  launchAngleDeg?: number;
+  /** Resolved lateral sway intensity in [0, 1] (0 = zero oscillation) */
+  swayIntensity?: number;
+  /** Optional deterministic wobble frequency */
+  wobbleFreq?: number;
+  /** Optional deterministic wobble phase */
+  wobblePhase?: number;
+}
 
 export interface Rocket extends ActiveRocketLight {
   startX: number;
@@ -32,6 +49,9 @@ export interface Rocket extends ActiveRocketLight {
   targetX: number;
   targetY: number;
   targetZ: number;
+  controlX: number;
+  height: number;
+  hasQuadraticCurve: boolean;
   vx0: number;
   vy0: number;
   vz0: number;
@@ -123,7 +143,8 @@ export class RocketSystem {
     seed?: number,
     customColorHex?: string,
     silent = false,
-    forcedSpectrumIndex?: number
+    forcedSpectrumIndex?: number,
+    trajectory?: RocketTrajectoryOptions
   ): void {
     const preset =
       FIREWORK_PRESETS.find((p) => p.id === type) ?? FIREWORK_PRESETS[0];
@@ -161,17 +182,41 @@ export class RocketSystem {
     let wobblePhase = 0;
     let nextRngState = initialRngState;
     try {
-      startX = targetX + rand(-5.5, 5.5);
+      const randStartX = targetX + rand(-5.5, 5.5);
       startZ = targetZ + rand(-2.5, 2.5);
-      wobbleFreq = rand(14, 22);
-      wobbleAmp = rand(0.18, 0.42);
-      wobblePhase = rand(0, Math.PI * 2);
+      const randWobbleFreq = rand(14, 22);
+      const randWobbleAmp = rand(0.18, 0.42);
+      const randWobblePhase = rand(0, Math.PI * 2);
+
+      startX =
+        trajectory?.startX !== undefined && Number.isFinite(trajectory.startX)
+          ? trajectory.startX
+          : randStartX;
+      wobbleFreq =
+        trajectory?.wobbleFreq !== undefined && Number.isFinite(trajectory.wobbleFreq)
+          ? trajectory.wobbleFreq
+          : randWobbleFreq;
+      wobbleAmp =
+        trajectory?.swayIntensity !== undefined &&
+        Number.isFinite(trajectory.swayIntensity)
+          ? swayIntensityToWorldAmp(trajectory.swayIntensity)
+          : randWobbleAmp;
+      wobblePhase =
+        trajectory?.wobblePhase !== undefined && Number.isFinite(trajectory.wobblePhase)
+          ? trajectory.wobblePhase
+          : randWobblePhase;
     } finally {
       nextRngState = exitMulberryState();
     }
 
     const startY = bottomY - 1.5;
     const height = Math.max(finalTargetY - startY, 8);
+    const hasQuadraticCurve =
+      trajectory?.launchAngleDeg !== undefined &&
+      Number.isFinite(trajectory.launchAngleDeg);
+    const controlX = hasQuadraticCurve
+      ? computeQuadraticControlX(startX, height, trajectory!.launchAngleDeg!)
+      : 0.5 * (startX + targetX);
 
     const hasCustomFlight =
       customFlightTime !== undefined && Number.isFinite(customFlightTime);
@@ -214,6 +259,9 @@ export class RocketSystem {
       targetX,
       targetY: finalTargetY,
       targetZ,
+      controlX,
+      height,
+      hasQuadraticCurve,
       vx0,
       vy0,
       vz0,
@@ -262,15 +310,31 @@ export class RocketSystem {
 
       const wobbleEnv = Math.sin(progress * Math.PI);
       const wobbleX =
-        Math.sin(t * r.wobbleFreq + r.wobblePhase) * r.wobbleAmp * wobbleEnv;
+        r.wobbleAmp > 0
+          ? Math.sin(t * r.wobbleFreq + r.wobblePhase) * r.wobbleAmp * wobbleEnv
+          : 0;
       const wobbleZ =
-        Math.cos(t * r.wobbleFreq * 0.85 + r.wobblePhase) *
-        r.wobbleAmp *
-        0.5 *
-        wobbleEnv;
+        r.wobbleAmp > 0
+          ? Math.cos(t * r.wobbleFreq * 0.85 + r.wobblePhase) *
+            r.wobbleAmp *
+            0.5 *
+            wobbleEnv
+          : 0;
 
-      const x = r.startX + r.vx0 * t + wobbleX;
       const y = r.startY + r.vy0 * t - 0.5 * r.gravity * t * t;
+      let baseX: number;
+      if (r.hasQuadraticCurve) {
+        const rawU = (y - r.startY) / r.height;
+        const u = rawU < 0 ? 0 : rawU > 1 ? 1 : rawU;
+        const invU = 1 - u;
+        baseX =
+          invU * invU * r.startX +
+          2 * invU * u * r.controlX +
+          u * u * r.targetX;
+      } else {
+        baseX = r.startX + r.vx0 * t;
+      }
+      const x = baseX + wobbleX;
       const z = r.startZ + r.vz0 * t + wobbleZ;
 
       const invDt = 1.0 / Math.max(dt, 0.001);

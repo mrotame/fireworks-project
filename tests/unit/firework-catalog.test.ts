@@ -82,5 +82,8 @@ describe('FireworkCatalog (Three.js-free pure domain)', () => {
     expect(catalog.coordinateGuide.x).toContain('0.04');
     expect(catalog.coordinateGuide.y).toContain('0.82');
     expect(catalog.compositionGuidelines.length).toBeGreaterThan(0);
+    expect(catalog.limits.launchX).toMatchObject({ min: 0.04, max: 0.96 });
+    expect(catalog.limits.launchAngleDeg).toMatchObject({ min: -60, max: 60 });
+    expect(catalog.limits.swayIntensity).toMatchObject({ min: 0, max: 1 });
   });
 });

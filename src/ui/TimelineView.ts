@@ -6,6 +6,7 @@ import {
   resolveCueSwatchCss,
   resolveCueTiming,
 } from '../show/FireworkTiming';
+import { resolveCueTrajectory } from '../show/RocketTrajectory';
 import { getSnapStepSec, snapTime } from '../show/ShowStore';
 import {
   CueTimingProfile,
@@ -37,6 +38,9 @@ export interface TimelineViewCallbacks {
   onResizeCueDuration(cueId: string, nextTotalSec: number, peakRatio?: number): void;
   onCueStartRejected?(cueId: string): void;
   onChangeCueColor(cueId: string, colorPalette: ColorPaletteId, customColorHex?: string): void;
+  onChangeCueLaunchX?(cueId: string, launchX: number | null): void;
+  onChangeCueLaunchAngle?(cueId: string, launchAngleDeg: number | null): void;
+  onChangeCueSway?(cueId: string, swayIntensity: number | null): void;
   onOpenCueContextMenu?(cueId: string, clientX: number, clientY: number): void;
   onDuplicateCue(cueId: string, cueDurationSec: number): void;
   onDeleteCue(cueId: string): void;
@@ -102,6 +106,7 @@ export class TimelineView {
   private rulerEl!: HTMLDivElement;
   private lanesEl!: HTMLDivElement;
   private playheadEl!: HTMLDivElement;
+  private playheadPillEl!: HTMLSpanElement;
   private dropGhostEl!: HTMLDivElement;
   private dragTooltipEl!: HTMLDivElement;
 
@@ -170,6 +175,7 @@ export class TimelineView {
 
       <div class="tl-toolbar" id="tl-toolbar">
         <div class="tl-tools-left">
+          <span class="tl-section-tag">Inspetor</span>
           <button id="tl-add-layer" class="tl-btn tl-btn-accent" type="button" title="Adicionar nova camada de fogos">+ Camada</button>
 
           <label class="tl-field" title="Duração total da timeline em segundos">
@@ -202,7 +208,7 @@ export class TimelineView {
             <div class="tl-lanes" id="tl-lanes"></div>
             <div class="tl-drop-ghost" id="tl-drop-ghost" hidden></div>
             <div class="tl-playhead" id="tl-playhead">
-              <span class="tl-playhead-head"></span>
+              <span class="tl-playhead-pill" id="tl-playhead-pill">0:00.0</span>
             </div>
           </div>
         </div>
@@ -218,6 +224,7 @@ export class TimelineView {
     this.rulerEl = document.getElementById('tl-ruler') as HTMLDivElement;
     this.lanesEl = document.getElementById('tl-lanes') as HTMLDivElement;
     this.playheadEl = document.getElementById('tl-playhead') as HTMLDivElement;
+    this.playheadPillEl = document.getElementById('tl-playhead-pill') as HTMLSpanElement;
     this.dropGhostEl = document.getElementById('tl-drop-ghost') as HTMLDivElement;
     this.dragTooltipEl = document.getElementById('tl-drag-tooltip') as HTMLDivElement;
 
@@ -646,8 +653,16 @@ export class TimelineView {
 
   public setPlayheadFast(timeSec: number): void {
     if (!this.currentProject) return;
-    const x = Math.max(0, timeSec) * this.currentProject.view.zoomPxPerSec;
+    const safe = Math.max(0, timeSec);
+    const x = safe * this.currentProject.view.zoomPxPerSec;
     this.playheadEl.style.transform = `translateX(${x}px)`;
+    const shiftPct = x < 24 ? -Math.round((x / 24) * 50) : -50;
+    this.playheadPillEl.style.transform = `translateX(${shiftPct}%)`;
+    const mins = Math.floor(safe / 60);
+    const rem = safe - mins * 60;
+    const whole = Math.floor(rem);
+    const tenths = Math.floor((rem - whole) * 10 + 1e-6);
+    this.playheadPillEl.textContent = `${mins}:${String(whole).padStart(2, '0')}.${tenths}`;
   }
 
   // =========================================================================
@@ -731,6 +746,7 @@ export class TimelineView {
 
     const preset = PRESET_MAP.get(cue.type);
     const timing = resolveCueTiming(cue);
+    const traj = resolveCueTrajectory(cue);
     const colorHex = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);
 
     const timingSummary = timing.hasAscent
@@ -757,6 +773,37 @@ export class TimelineView {
           <input id="tl-cue-custom-color" class="color-picker-input" type="color" value="${customHex}" aria-label="Cor livre" />
         </label>`;
 
+    const launchPct = Math.round(traj.launchX * 100);
+    const angleDeg = Math.round(traj.launchAngleDeg);
+    const swayPct = Math.round(traj.swayIntensity * 100);
+
+    const trajectoryControlsHtml = traj.hasAscent
+      ? `
+        <div class="tl-traj-group" role="group" aria-label="Trajetória e balanço do foguete">
+          <label class="tl-field tl-field-traj ${traj.launchXMode === 'fixed' ? 'is-fixed' : ''}" title="Ponto de partida na base (${traj.launchXMode === 'fixed' ? 'Fixo manual' : 'Automático pela seed'})">
+            <span>Base</span>
+            <input id="tl-cue-launch-x" class="tl-num-input tl-num-xs" type="number" min="4" max="96" step="1" value="${launchPct}" />
+            <span class="tl-unit">%</span>
+            ${traj.launchXMode === 'fixed' ? '<button id="tl-reset-launch-x" class="tl-auto-btn" type="button" title="Voltar ponto de partida ao automático (seed)">Auto</button>' : ''}
+          </label>
+
+          <label class="tl-field tl-field-traj ${traj.launchAngleMode === 'fixed' ? 'is-fixed' : ''}" title="Ângulo de disparo em relação à vertical (${traj.launchAngleMode === 'fixed' ? 'Fixo manual' : 'Automático pela seed'})">
+            <span>Âng</span>
+            <input id="tl-cue-angle" class="tl-num-input tl-num-xs" type="number" min="-60" max="60" step="1" value="${angleDeg}" />
+            <span class="tl-unit">°</span>
+            ${traj.launchAngleMode === 'fixed' ? '<button id="tl-reset-angle" class="tl-auto-btn" type="button" title="Voltar ângulo ao automático (seed)">Auto</button>' : ''}
+          </label>
+
+          <label class="tl-field tl-field-traj ${traj.swayMode === 'fixed' ? 'is-fixed' : ''}" title="Balanço lateral na subida: 0% reto até 100% (${traj.swayMode === 'fixed' ? 'Fixo manual' : 'Automático pela seed'})">
+            <span>Balanço</span>
+            <input id="tl-cue-sway" class="tl-num-input tl-num-xs" type="number" min="0" max="100" step="5" value="${swayPct}" />
+            <span class="tl-unit">%</span>
+            ${traj.swayMode === 'fixed' ? '<button id="tl-reset-sway" class="tl-auto-btn" type="button" title="Voltar balanço ao automático (seed)">Auto</button>' : ''}
+          </label>
+        </div>
+      `
+      : `<span class="tl-traj-disabled" title="Mina de solo dispara direto da base sem fase de subida">Sem subida</span>`;
+
     this.inspectorEl.innerHTML = `
       <span class="tl-insp-badge" style="--clip-color:${colorHex}">
         <span class="tl-insp-ico">${FIREWORK_ICONS[cue.type]}</span>
@@ -769,6 +816,8 @@ export class TimelineView {
         <input id="tl-cue-start" class="tl-num-input tl-num-sm" type="number" min="0" max="3600" step="0.1" value="${cue.startTime.toFixed(2)}" />
         <span class="tl-unit">s</span>
       </label>
+
+      ${trajectoryControlsHtml}
 
       <div class="tl-insp-swatches" role="group" aria-label="Cor do evento">${swatchesHtml}${customSwatchHtml}</div>
 
@@ -793,6 +842,53 @@ export class TimelineView {
         startInput.value = cue.startTime.toFixed(2);
       }
     });
+
+    if (traj.hasAscent) {
+      const launchXInput = document.getElementById('tl-cue-launch-x') as HTMLInputElement | null;
+      launchXInput?.addEventListener('change', () => {
+        const v = Number(launchXInput.value);
+        if (Number.isFinite(v)) {
+          this.callbacks.onChangeCueLaunchX?.(cue.id, v / 100);
+        } else {
+          launchXInput.value = String(launchPct);
+        }
+      });
+      document.getElementById('tl-reset-launch-x')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacks.onChangeCueLaunchX?.(cue.id, null);
+      });
+
+      const angleInput = document.getElementById('tl-cue-angle') as HTMLInputElement | null;
+      angleInput?.addEventListener('change', () => {
+        const v = Number(angleInput.value);
+        if (Number.isFinite(v)) {
+          this.callbacks.onChangeCueLaunchAngle?.(cue.id, v);
+        } else {
+          angleInput.value = String(angleDeg);
+        }
+      });
+      document.getElementById('tl-reset-angle')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacks.onChangeCueLaunchAngle?.(cue.id, null);
+      });
+
+      const swayInput = document.getElementById('tl-cue-sway') as HTMLInputElement | null;
+      swayInput?.addEventListener('change', () => {
+        const v = Number(swayInput.value);
+        if (Number.isFinite(v)) {
+          this.callbacks.onChangeCueSway?.(cue.id, v / 100);
+        } else {
+          swayInput.value = String(swayPct);
+        }
+      });
+      document.getElementById('tl-reset-sway')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacks.onChangeCueSway?.(cue.id, null);
+      });
+    }
 
     const customInput = document.getElementById('tl-cue-custom-color') as HTMLInputElement | null;
     customInput?.addEventListener('click', (e) => {
@@ -1234,7 +1330,7 @@ export class TimelineView {
     ctx.clearRect(0, 0, w, h);
 
     // Subtle baseline
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
     ctx.fillRect(0, midY - 0.5, w, 1);
 
     for (let i = 0; i < n; i++) {
@@ -1244,13 +1340,15 @@ export class TimelineView {
       const y = midY - barH * 0.5;
 
       if (amp >= 0.72) {
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = '#fff9e6';
+        ctx.globalAlpha = 0.96;
       } else if (isMulticolor) {
         const hue = (i / n) * 320;
-        ctx.fillStyle = `hsla(${hue}, 92%, 68%, ${0.5 + amp * 0.5})`;
+        ctx.fillStyle = `hsla(${hue}, 95%, 70%, ${0.58 + amp * 0.42})`;
+        ctx.globalAlpha = 1;
       } else {
         ctx.fillStyle = colorHex;
-        ctx.globalAlpha = 0.5 + amp * 0.5;
+        ctx.globalAlpha = 0.62 + amp * 0.38;
       }
 
       ctx.fillRect(x, y, barW, barH);
@@ -1261,7 +1359,7 @@ export class TimelineView {
     const mainPeak = profile.burstPeaks[0];
     if (mainPeak) {
       const peakX = (mainPeak.offsetSec / profile.totalDurationSec) * w;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
       ctx.fillRect(Math.round(peakX), 0, 1, h);
     }
   }

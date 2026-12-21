@@ -334,3 +334,84 @@ describe('ShowStore seeds, custom colors and type switching (US3/US4)', () => {
     expect(t1.type).toBe('mine');
   });
 });
+
+describe('ShowStore sky-drop track allocation & trajectory overrides (US3/US4/US5)', () => {
+  it('allocates first free track top-to-bottom within first visible layer and creates new track when full without jumping to Layer 2', () => {
+    const store = new ShowStore();
+    const layer1Id = store.getProject().layers[0].id;
+    const layer2 = store.addLayer('Camada 2')!;
+
+    const a1 = store.findTrackForSkyDrop(2.0, 4.0);
+    expect(a1.layerId).toBe(layer1Id);
+    expect(a1.trackId).toBe(store.getTracksInLayer(layer1Id)[0].id);
+    expect(a1.createdNewTrack).toBe(false);
+    expect(a1.fellBackToHiddenLayer).toBe(false);
+    store.addCue({ trackId: a1.trackId, type: 'peony', colorPalette: 'gold', startTime: 2.0, cueDurationSec: 4.0 });
+
+    const a2 = store.findTrackForSkyDrop(2.0, 4.0);
+    expect(a2.layerId).toBe(layer1Id);
+    expect(a2.layerId).not.toBe(layer2.layer.id);
+    expect(a2.createdNewTrack).toBe(true);
+    expect(a2.trackId).not.toBe(a1.trackId);
+    store.addCue({ trackId: a2.trackId, type: 'willow', colorPalette: 'silver', startTime: 2.0, cueDurationSec: 4.0 });
+
+    const a3 = store.findTrackForSkyDrop(10.0, 4.0);
+    expect(a3.layerId).toBe(layer1Id);
+    expect(a3.trackId).toBe(a1.trackId);
+    expect(a3.createdNewTrack).toBe(false);
+
+    store.toggleLayerCollapsed(layer1Id);
+    const a4 = store.findTrackForSkyDrop(2.0, 4.0);
+    expect(a4.layerId).toBe(layer1Id);
+    expect(a4.createdNewTrack).toBe(true);
+  });
+
+  it('targets second layer when first layer is hidden, and falls back with flag when all layers are hidden', () => {
+    const store = new ShowStore();
+    const layer1Id = store.getProject().layers[0].id;
+    const layer2 = store.addLayer('Camada 2')!;
+
+    store.toggleLayerVisible(layer1Id);
+    const a1 = store.findTrackForSkyDrop(1.0, 3.0);
+    expect(a1.layerId).toBe(layer2.layer.id);
+    expect(a1.fellBackToHiddenLayer).toBe(false);
+
+    store.toggleLayerVisible(layer2.layer.id);
+    const a2 = store.findTrackForSkyDrop(1.0, 3.0);
+    expect(a2.layerId).toBe(layer1Id);
+    expect(a2.fellBackToHiddenLayer).toBe(true);
+  });
+
+  it('persists manual trajectory/sway overrides, resets individually via null, and strips ascent fields when switching to mine', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const cue = store.addCue({
+      trackId: t1,
+      type: 'chrysanthemum',
+      colorPalette: 'gold',
+      startTime: 0,
+      launchX: 0.2,
+      launchAngleDeg: 35,
+      swayIntensity: 0,
+    })!;
+
+    expect(cue.launchX).toBe(0.2);
+    expect(cue.launchAngleDeg).toBe(35);
+    expect(cue.swayIntensity).toBe(0);
+
+    store.updateCue(cue.id, { launchAngleDeg: null });
+    expect(cue.launchAngleDeg).toBeUndefined();
+    expect(cue.launchX).toBe(0.2);
+    expect(cue.swayIntensity).toBe(0);
+
+    const dup = store.duplicateCue(cue.id)!;
+    expect(dup.launchX).toBe(0.2);
+    expect(dup.launchAngleDeg).toBeUndefined();
+    expect(dup.swayIntensity).toBe(0);
+
+    store.updateCue(cue.id, { type: 'mine' });
+    expect(cue.launchX).toBeUndefined();
+    expect(cue.launchAngleDeg).toBeUndefined();
+    expect(cue.swayIntensity).toBeUndefined();
+  });
+});

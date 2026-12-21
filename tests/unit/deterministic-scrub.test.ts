@@ -332,4 +332,40 @@ describe('Deterministic Seed Replay, Pause Freeze & Scrubbing (US1)', () => {
     expect(engine.getSparkPool().count).toBeGreaterThan(500);
     expect(elapsedMs).toBeLessThan(100);
   });
+
+  it('keeps rocket ascent position invariant to seed changes when launchX, launchAngleDeg, and swayIntensity=0 are fixed (US4/US5)', () => {
+    const { renderer } = createHeadlessMockRenderer();
+    const engine = new FireworkEngine(renderer, undefined, { forceCpu: true });
+    engine.setDeterministicMode(true);
+
+    const cueA = makeCue({
+      id: 'fixed-traj',
+      type: 'peony',
+      seed: 11111,
+      startTime: 0,
+      x: 0.65,
+      y: 0.22,
+      customAscentSec: 1.5,
+      launchX: 0.2,
+      launchAngleDeg: 45,
+      swayIntensity: 0,
+    });
+    const cueB = { ...cueA, seed: 888888 };
+
+    // Scrub mid-ascent at t = 0.75s
+    engine.seekShowToTime([cueA], 0.75, true);
+    const rocketsA = (engine as unknown as { rockets: { rockets: Array<{ prevX: number; prevY: number; wobbleAmp: number }> } }).rockets.rockets;
+    expect(rocketsA.length).toBe(1);
+    const posA = { x: rocketsA[0].prevX, y: rocketsA[0].prevY, amp: rocketsA[0].wobbleAmp };
+
+    engine.seekShowToTime([cueB], 0.75, true);
+    const rocketsB = (engine as unknown as { rockets: { rockets: Array<{ prevX: number; prevY: number; wobbleAmp: number }> } }).rockets.rockets;
+    expect(rocketsB.length).toBe(1);
+    const posB = { x: rocketsB[0].prevX, y: rocketsB[0].prevY, amp: rocketsB[0].wobbleAmp };
+
+    expect(posA.amp).toBe(0);
+    expect(posB.amp).toBe(0);
+    expect(posA.x).toBeCloseTo(posB.x, 5);
+    expect(posA.y).toBeCloseTo(posB.y, 5);
+  });
 });

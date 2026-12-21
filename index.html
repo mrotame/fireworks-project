@@ -3,7 +3,53 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
     <title>PyroLab — Construtor de Shows Pirotécnicos</title>
+    <style>
+      html,
+      body,
+      #app {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #000000;
+        color: #eef0f4;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      }
+      #fireworks-canvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        display: block;
+        background: #000000;
+      }
+      [hidden],
+      #app.mode-builder #sandbox-return-btn,
+      #app.mode-builder #launch-hint {
+        display: none !important;
+      }
+      #sidebar svg,
+      #sidebar-toggle svg,
+      #top-bar svg {
+        max-width: 24px;
+        max-height: 24px;
+      }
+    </style>
+    <script>
+      (function () {
+        try {
+          var raw = window.localStorage.getItem('pyrolab.timelineHeightPx');
+          var h = Number(raw);
+          if (Number.isFinite(h) && h >= 176 && h <= 900) {
+            document.documentElement.style.setProperty('--timeline-height', Math.round(h) + 'px');
+          }
+        } catch (_) {}
+      })();
+    </script>
+    <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div id="app" class="mode-builder">
@@ -56,19 +102,20 @@
           </button>
         </header>
 
-        <section class="section">
+        <section class="section section-palette">
           <div class="section-title">
-            <span>Tipos de Fogos</span>
-            <span class="section-hint" id="firework-list-hint">Arraste p/ timeline</span>
-          </div>
-          <div id="firework-list" class="firework-list" role="radiogroup" aria-label="Tipo de fogo de artifício"></div>
-        </section>
-
-        <section class="section">
-          <div class="section-title">
-            <span>Composição Química (Cor)</span>
+            <span>Paleta de Cores</span>
+            <span class="section-hint" id="color-section-hint">Autêntica</span>
           </div>
           <div id="color-palette" class="color-palette" role="radiogroup" aria-label="Paleta de cor"></div>
+        </section>
+
+        <section class="section section-fireworks">
+          <div class="section-title">
+            <span>Tipos de Fogos <span class="section-count">(17)</span></span>
+            <span class="section-hint" id="firework-list-hint">Arraste p/ céu ou timeline</span>
+          </div>
+          <div id="firework-list" class="firework-list" role="radiogroup" aria-label="Tipo de fogo de artifício"></div>
         </section>
 
         <footer class="sidebar-footer">
@@ -81,8 +128,7 @@
             <span class="water-dot" aria-hidden="true"></span>
             <span>Reflexo / Horizonte</span>
           </button>
-          <p class="tip" id="sidebar-tip">Arraste um fogo para a timeline inferior</p>
-          <p class="tip-sub" id="sidebar-tip-sub">Clique no bloco para posicionar o alvo no céu</p>
+          <p class="tip" id="sidebar-tip">Arraste um fogo para o céu ou para a timeline</p>
         </footer>
       </aside>
 

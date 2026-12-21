@@ -16,6 +16,11 @@ import {
   sanitizeSeed,
 } from './SeededRandom';
 import {
+  sanitizeLaunchAngleDeg,
+  sanitizeLaunchX,
+  sanitizeSwayIntensity,
+} from './RocketTrajectory';
+import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
   SHOW_LIMITS,
@@ -47,6 +52,9 @@ export interface AddCueInput {
   cueDurationSec?: number;
   customAscentSec?: number;
   customAfterglowSec?: number;
+  launchX?: number;
+  launchAngleDeg?: number;
+  swayIntensity?: number;
 }
 
 export interface UpdateCuePatch {
@@ -61,6 +69,16 @@ export interface UpdateCuePatch {
   cueDurationSec?: number;
   customAscentSec?: number;
   customAfterglowSec?: number;
+  launchX?: number | null;
+  launchAngleDeg?: number | null;
+  swayIntensity?: number | null;
+}
+
+export interface SkyDropTrackAllocation {
+  layerId: string;
+  trackId: string;
+  createdNewTrack: boolean;
+  fellBackToHiddenLayer: boolean;
 }
 
 const OVERLAP_EPS = 0.005;
@@ -699,6 +717,66 @@ export class ShowStore {
     );
   }
 
+  /**
+   * Allocates a free track for sky-drop / auto-track placement:
+   * - Targets `preferredLayerId` if valid; otherwise the first visible layer
+   *   (falling back to `layers[0]` with `fellBackToHiddenLayer = true` if all layers are hidden).
+   * - Scans tracks top-to-bottom strictly inside that target layer (never jumps across layers).
+   * - Automatically creates a new track inside that same layer when all its tracks collide.
+   */
+  public findTrackForSkyDrop(
+    startTime: number,
+    durationSec: number,
+    preferredLayerId?: string
+  ): SkyDropTrackAllocation {
+    let targetLayer =
+      preferredLayerId !== undefined
+        ? this.getLayerById(preferredLayerId)
+        : null;
+    let fellBackToHiddenLayer = false;
+
+    if (!targetLayer) {
+      const firstVisible = this.project.layers.find((l) => l.visible) ?? null;
+      if (firstVisible) {
+        targetLayer = firstVisible;
+      } else {
+        targetLayer = this.project.layers[0];
+        fellBackToHiddenLayer = true;
+      }
+    } else if (!targetLayer.visible) {
+      fellBackToHiddenLayer = true;
+    }
+
+    const layerTracks = this.getTracksInLayer(targetLayer.id);
+    for (const track of layerTracks) {
+      if (!this.hasTrackOverlap(track.id, startTime, durationSec)) {
+        return {
+          layerId: targetLayer.id,
+          trackId: track.id,
+          createdNewTrack: false,
+          fellBackToHiddenLayer,
+        };
+      }
+    }
+
+    const created = this.addTrack(targetLayer.id);
+    if (created) {
+      return {
+        layerId: targetLayer.id,
+        trackId: created.id,
+        createdNewTrack: true,
+        fellBackToHiddenLayer,
+      };
+    }
+
+    return {
+      layerId: targetLayer.id,
+      trackId: layerTracks[0].id,
+      createdNewTrack: false,
+      fellBackToHiddenLayer,
+    };
+  }
+
   public moveCueNonOverlapping(
     cueId: string,
     targetTrackId: string,
@@ -827,6 +905,24 @@ export class ShowStore {
       );
     }
 
+    if (hasRocketAscent(cue.type)) {
+      if (input.launchX !== undefined && Number.isFinite(input.launchX)) {
+        cue.launchX = sanitizeLaunchX(input.launchX);
+      }
+      if (
+        input.launchAngleDeg !== undefined &&
+        Number.isFinite(input.launchAngleDeg)
+      ) {
+        cue.launchAngleDeg = sanitizeLaunchAngleDeg(input.launchAngleDeg);
+      }
+      if (
+        input.swayIntensity !== undefined &&
+        Number.isFinite(input.swayIntensity)
+      ) {
+        cue.swayIntensity = sanitizeSwayIntensity(input.swayIntensity);
+      }
+    }
+
     const resolvedDuration = input.cueDurationSec ?? resolveCueTiming(cue).totalDurationSec;
     this.project.cues.push(cue);
     this.ensureDurationFits(cue.startTime, resolvedDuration);
@@ -916,6 +1012,11 @@ export class ShowStore {
       }
 
       cue.type = nextType;
+      if (!hasRocketAscent(nextType)) {
+        delete cue.launchX;
+        delete cue.launchAngleDeg;
+        delete cue.swayIntensity;
+      }
       if (nextAscent === undefined) {
         delete cue.customAscentSec;
       } else {
@@ -997,6 +1098,53 @@ export class ShowStore {
           }
         }
         changed = true;
+      }
+    }
+
+    if (hasRocketAscent(cue.type)) {
+      if (patch.launchX === null) {
+        if (cue.launchX !== undefined) {
+          delete cue.launchX;
+          changed = true;
+        }
+      } else if (patch.launchX !== undefined && Number.isFinite(patch.launchX)) {
+        const nextLaunchX = sanitizeLaunchX(patch.launchX);
+        if (cue.launchX !== nextLaunchX) {
+          cue.launchX = nextLaunchX;
+          changed = true;
+        }
+      }
+
+      if (patch.launchAngleDeg === null) {
+        if (cue.launchAngleDeg !== undefined) {
+          delete cue.launchAngleDeg;
+          changed = true;
+        }
+      } else if (
+        patch.launchAngleDeg !== undefined &&
+        Number.isFinite(patch.launchAngleDeg)
+      ) {
+        const nextAngle = sanitizeLaunchAngleDeg(patch.launchAngleDeg);
+        if (cue.launchAngleDeg !== nextAngle) {
+          cue.launchAngleDeg = nextAngle;
+          changed = true;
+        }
+      }
+
+      if (patch.swayIntensity === null) {
+        if (cue.swayIntensity !== undefined) {
+          delete cue.swayIntensity;
+          changed = true;
+        }
+      } else if (
+        patch.swayIntensity !== undefined &&
+        Number.isFinite(patch.swayIntensity)
+      ) {
+        const nextSway = sanitizeSwayIntensity(patch.swayIntensity);
+        if (cue.swayIntensity !== nextSway) {
+          cue.swayIntensity = nextSway;
+          changed = true;
+        }
       }
     }
 
@@ -1112,6 +1260,9 @@ export class ShowStore {
       cueDurationSec: durationSec,
       customAscentSec: src.customAscentSec,
       customAfterglowSec: src.customAfterglowSec,
+      launchX: src.launchX,
+      launchAngleDeg: src.launchAngleDeg,
+      swayIntensity: src.swayIntensity,
     });
   }
 

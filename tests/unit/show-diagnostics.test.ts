@@ -121,5 +121,23 @@ describe('ShowDiagnostics (7 categories & inspectShow)', () => {
     expect(summary.timelineBuckets.length).toBeGreaterThan(0);
     expect(summary.cues).toHaveLength(6);
     expect(summary.cues![0].burstTime).toBeGreaterThan(summary.cues![0].startTime);
+    expect(summary.cues![0].launchXMode).toBe('auto');
+    expect(summary.cues![0].launchAngleMode).toBe('auto');
+    expect(summary.cues![0].swayMode).toBe('auto');
+
+    // Verify fixed overrides reflect explicitly in inspectShow
+    store.updateCue(summary.cues![0].id, {
+      launchX: 0.15,
+      launchAngleDeg: -30,
+      swayIntensity: 0,
+    });
+    const updatedSummary = inspectShow(store.getProject(), { includeCues: true });
+    const first = updatedSummary.cues!.find((c) => c.id === summary.cues![0].id)!;
+    expect(first.launchX).toBe(0.15);
+    expect(first.launchXMode).toBe('fixed');
+    expect(first.launchAngleDeg).toBe(-30);
+    expect(first.launchAngleMode).toBe('fixed');
+    expect(first.swayIntensity).toBe(0);
+    expect(first.swayMode).toBe('fixed');
   });
 });

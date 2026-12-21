@@ -19,6 +19,7 @@ const SENTINEL = [0x46, 0x57, 0x45, 0x4e] as const; // "FWEN"
 const FORMAT_VERSION_V1 = 1;
 const FORMAT_VERSION_V2 = 2;
 const FORMAT_VERSION_V3 = 3;
+const FORMAT_VERSION_V4 = 4;
 const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
 const SENTINEL_SIZE = 4;
@@ -35,8 +36,16 @@ const LAYER_FLAG_VISIBLE = 0x02;
 const CUE_FLAG_CUSTOM_ASCENT = 0x01;
 const CUE_FLAG_CUSTOM_AFTERGLOW = 0x02;
 const CUE_FLAG_CUSTOM_COLOR = 0x04;
-const CUE_FLAGS_KNOWN_MASK =
+const CUE_FLAG_CUSTOM_LAUNCH_X = 0x08;
+const CUE_FLAG_CUSTOM_LAUNCH_ANGLE = 0x10;
+const CUE_FLAG_CUSTOM_SWAY = 0x20;
+const CUE_FLAGS_V3_MASK =
   CUE_FLAG_CUSTOM_ASCENT | CUE_FLAG_CUSTOM_AFTERGLOW | CUE_FLAG_CUSTOM_COLOR;
+const CUE_FLAGS_V4_MASK =
+  CUE_FLAGS_V3_MASK |
+  CUE_FLAG_CUSTOM_LAUNCH_X |
+  CUE_FLAG_CUSTOM_LAUNCH_ANGLE |
+  CUE_FLAG_CUSTOM_SWAY;
 
 export type FwFileErrorCode =
   | 'INVALID_SIZE'
@@ -244,6 +253,39 @@ function validateCustomCueTiming(
   }
 }
 
+function validateCustomCueTrajectory(
+  type: ShowCue['type'],
+  launchX?: number,
+  launchAngleDeg?: number,
+  swayIntensity?: number
+): void {
+  const hasAscent = hasRocketAscent(type);
+  if (launchX !== undefined) {
+    assertData(
+      hasAscent &&
+        Number.isFinite(launchX) &&
+        launchX >= SHOW_LIMITS.MIN_LAUNCH_X &&
+        launchX <= SHOW_LIMITS.MAX_LAUNCH_X
+    );
+  }
+  if (launchAngleDeg !== undefined) {
+    assertData(
+      hasAscent &&
+        Number.isFinite(launchAngleDeg) &&
+        launchAngleDeg >= SHOW_LIMITS.MIN_LAUNCH_ANGLE_DEG &&
+        launchAngleDeg <= SHOW_LIMITS.MAX_LAUNCH_ANGLE_DEG
+    );
+  }
+  if (swayIntensity !== undefined) {
+    assertData(
+      hasAscent &&
+        Number.isFinite(swayIntensity) &&
+        swayIntensity >= SHOW_LIMITS.MIN_SWAY_INTENSITY &&
+        swayIntensity <= SHOW_LIMITS.MAX_SWAY_INTENSITY
+    );
+  }
+}
+
 export function encodeFwFile(project: ShowProject): ArrayBuffer {
   assertData(
     project.title.trim().length > 0 && project.title.length <= SHOW_LIMITS.MAX_TITLE_LEN
@@ -342,7 +384,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     payload.writeString(track.name);
   }
 
-  // 5. Cues (v3)
+  // 5. Cues (v4)
   payload.writeUint32(project.cues.length);
   const seenCueIds = new Set<string>();
   for (const cue of project.cues) {
@@ -368,6 +410,12 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     }
 
     validateCustomCueTiming(cue.type, cue.customAscentSec, cue.customAfterglowSec);
+    validateCustomCueTrajectory(
+      cue.type,
+      cue.launchX,
+      cue.launchAngleDeg,
+      cue.swayIntensity
+    );
 
     payload.writeString(cue.id);
     payload.writeUint16(trackIndex!);
@@ -382,6 +430,9 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     if (cue.customAscentSec !== undefined) cueFlags |= CUE_FLAG_CUSTOM_ASCENT;
     if (cue.customAfterglowSec !== undefined) cueFlags |= CUE_FLAG_CUSTOM_AFTERGLOW;
     if (isCustomColor) cueFlags |= CUE_FLAG_CUSTOM_COLOR;
+    if (cue.launchX !== undefined) cueFlags |= CUE_FLAG_CUSTOM_LAUNCH_X;
+    if (cue.launchAngleDeg !== undefined) cueFlags |= CUE_FLAG_CUSTOM_LAUNCH_ANGLE;
+    if (cue.swayIntensity !== undefined) cueFlags |= CUE_FLAG_CUSTOM_SWAY;
     payload.writeUint8(cueFlags);
 
     if (cue.customAscentSec !== undefined) {
@@ -395,6 +446,15 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
       payload.writeUint8(parseInt(normalized.slice(1, 3), 16));
       payload.writeUint8(parseInt(normalized.slice(3, 5), 16));
       payload.writeUint8(parseInt(normalized.slice(5, 7), 16));
+    }
+    if (cue.launchX !== undefined) {
+      payload.writeFloat64(cue.launchX);
+    }
+    if (cue.launchAngleDeg !== undefined) {
+      payload.writeFloat64(cue.launchAngleDeg);
+    }
+    if (cue.swayIntensity !== undefined) {
+      payload.writeFloat64(cue.swayIntensity);
     }
   }
 
@@ -410,7 +470,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   out[3] = MAGIC[3];
 
   // Header metadata bytes 4..11
-  headerView.setUint16(4, FORMAT_VERSION_V3, true);
+  headerView.setUint16(4, FORMAT_VERSION_V4, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -556,11 +616,15 @@ function decodePayloadV1(reader: BinaryReader): ShowProject {
   };
 }
 
-function decodePayloadV2OrV3(
+function decodePayloadV2OrHigher(
   reader: BinaryReader,
-  version: typeof FORMAT_VERSION_V2 | typeof FORMAT_VERSION_V3
+  version:
+    | typeof FORMAT_VERSION_V2
+    | typeof FORMAT_VERSION_V3
+    | typeof FORMAT_VERSION_V4
 ): ShowProject {
-  const isV3 = version === FORMAT_VERSION_V3;
+  const hasV3Fields = version >= FORMAT_VERSION_V3;
+  const hasV4Fields = version >= FORMAT_VERSION_V4;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -650,14 +714,14 @@ function decodePayloadV2OrV3(
     const startTime = reader.readFloat64();
     const x = reader.readFloat64();
     const y = reader.readFloat64();
-    const seed = isV3 ? reader.readUint32() : deriveLegacyCueSeed(id, i);
+    const seed = hasV3Fields ? reader.readUint32() : deriveLegacyCueSeed(id, i);
     const cueFlags = reader.readUint8();
 
     assertData(id.length > 0 && !cueIds.has(id));
     assertData(trackIndex < tracks.length);
     assertData(typeCode < FIREWORK_TYPE_ORDER.length);
     assertData(
-      isV3
+      hasV3Fields
         ? colorCode < COLOR_PALETTE_ORDER.length
         : colorCode <= LEGACY_MAX_COLOR_CODE
     );
@@ -673,8 +737,10 @@ function decodePayloadV2OrV3(
       Number.isFinite(y) && y >= SHOW_LIMITS.MIN_NORM_Y && y <= SHOW_LIMITS.MAX_NORM_Y
     );
     assertData(seed >= SHOW_LIMITS.MIN_SEED && seed <= SHOW_LIMITS.MAX_SEED);
-    if (isV3) {
-      assertData((cueFlags & ~CUE_FLAGS_KNOWN_MASK) === 0);
+    if (hasV4Fields) {
+      assertData((cueFlags & ~CUE_FLAGS_V4_MASK) === 0);
+    } else if (hasV3Fields) {
+      assertData((cueFlags & ~CUE_FLAGS_V3_MASK) === 0);
     }
 
     const type = FIREWORK_TYPE_ORDER[typeCode];
@@ -682,6 +748,9 @@ function decodePayloadV2OrV3(
     let customAscentSec: number | undefined;
     let customAfterglowSec: number | undefined;
     let customColorHex: string | undefined;
+    let launchX: number | undefined;
+    let launchAngleDeg: number | undefined;
+    let swayIntensity: number | undefined;
 
     if ((cueFlags & CUE_FLAG_CUSTOM_ASCENT) !== 0) {
       customAscentSec = reader.readFloat64();
@@ -690,7 +759,7 @@ function decodePayloadV2OrV3(
       customAfterglowSec = reader.readFloat64();
     }
 
-    if (isV3) {
+    if (hasV3Fields) {
       const hasCustomColor = (cueFlags & CUE_FLAG_CUSTOM_COLOR) !== 0;
       assertData(hasCustomColor === (colorPalette === 'custom'));
       if (hasCustomColor) {
@@ -701,7 +770,20 @@ function decodePayloadV2OrV3(
       }
     }
 
+    if (hasV4Fields) {
+      if ((cueFlags & CUE_FLAG_CUSTOM_LAUNCH_X) !== 0) {
+        launchX = reader.readFloat64();
+      }
+      if ((cueFlags & CUE_FLAG_CUSTOM_LAUNCH_ANGLE) !== 0) {
+        launchAngleDeg = reader.readFloat64();
+      }
+      if ((cueFlags & CUE_FLAG_CUSTOM_SWAY) !== 0) {
+        swayIntensity = reader.readFloat64();
+      }
+    }
+
     validateCustomCueTiming(type, customAscentSec, customAfterglowSec);
+    validateCustomCueTrajectory(type, launchX, launchAngleDeg, swayIntensity);
 
     cueIds.add(id);
     const cue: ShowCue = {
@@ -717,6 +799,9 @@ function decodePayloadV2OrV3(
     if (customColorHex !== undefined) cue.customColorHex = customColorHex;
     if (customAscentSec !== undefined) cue.customAscentSec = customAscentSec;
     if (customAfterglowSec !== undefined) cue.customAfterglowSec = customAfterglowSec;
+    if (launchX !== undefined) cue.launchX = launchX;
+    if (launchAngleDeg !== undefined) cue.launchAngleDeg = launchAngleDeg;
+    if (swayIntensity !== undefined) cue.swayIntensity = swayIntensity;
     cues.push(cue);
   }
 
@@ -777,7 +862,8 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
   if (
     version !== FORMAT_VERSION_V1 &&
     version !== FORMAT_VERSION_V2 &&
-    version !== FORMAT_VERSION_V3
+    version !== FORMAT_VERSION_V3 &&
+    version !== FORMAT_VERSION_V4
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',
@@ -823,7 +909,7 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
   if (version === FORMAT_VERSION_V1) {
     return decodePayloadV1(reader);
   }
-  return decodePayloadV2OrV3(reader, version);
+  return decodePayloadV2OrHigher(reader, version);
 }
 
 export function buildFwFilename(title: string): string {

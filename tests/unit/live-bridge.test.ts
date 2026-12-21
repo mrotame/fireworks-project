@@ -231,9 +231,21 @@ describe('LiveBridgeServer (127.0.0.1 loopback HTTP+SSE)', () => {
       expect(synced.synced).toBe(true);
       expect(synced.undoSnapshotSaved).toBe(true);
 
-      // Browser manual edit MUST immediately update MCP session
+      // Browser manual edit with fixed trajectory & sway=0 MUST immediately update MCP session (FR-023)
       const editedStore = new ShowStore();
       editedStore.setTitle('Editado Manualmente');
+      const trackId = editedStore.getProject().tracks[0].id;
+      editedStore.addCue({
+        trackId,
+        type: 'chrysanthemum',
+        colorPalette: 'gold',
+        startTime: 1.0,
+        x: 0.65,
+        y: 0.24,
+        launchX: 0.2,
+        launchAngleDeg: 38,
+        swayIntensity: 0,
+      });
       const editedB64 = Buffer.from(encodeFwFile(editedStore.getProject())).toString(
         'base64'
       );
@@ -249,6 +261,11 @@ describe('LiveBridgeServer (127.0.0.1 loopback HTTP+SSE)', () => {
       });
       expect(session.getProject().title).toBe('Editado Manualmente');
       expect(session.lastMutationSource).toBe('browser');
+      expect(session.getProject().cues[0]).toMatchObject({
+        launchX: 0.2,
+        launchAngleDeg: 38,
+        swayIntensity: 0,
+      });
 
       // Preview command round-trip
       const prevPromise = bridge.controlBrowserPreview('play_preview', 5.0);

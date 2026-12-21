@@ -148,9 +148,15 @@ describe('FireworkTiming', () => {
     expect(isCueMarkerVisible(cue, true, 16.0)).toBe(true);
     expect(isCueMarkerVisible(cue, true, 16.01)).toBe(false);
 
-    // Hidden layer always hides sky marker even when playhead intersects
+    // Hidden layer always hides sky marker when not selected
     expect(isCueMarkerVisible(cue, false, 6.0)).toBe(false);
     expect(isCueMarkerVisible(cue, false, 11.0)).toBe(false);
     expect(isCueMarkerVisible(cue, false, 16.0)).toBe(false);
+
+    // Selected cue is ALWAYS visible regardless of playhead or layer visibility (FR-003)
+    expect(isCueMarkerVisible(cue, true, 0.0, true)).toBe(true);
+    expect(isCueMarkerVisible(cue, true, 25.0, true)).toBe(true);
+    expect(isCueMarkerVisible(cue, false, 0.0, true)).toBe(true);
+    expect(isCueMarkerVisible(cue, false, 11.0, true)).toBe(true);
   });
 });

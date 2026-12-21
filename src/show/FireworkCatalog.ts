@@ -71,6 +71,19 @@ export interface PyroLabCatalog {
     maxTrackNameLen: number;
     minSeed: number;
     maxSeed: number;
+    launchX: { min: number; max: number; autoSpread: number };
+    launchAngleDeg: {
+      min: number;
+      max: number;
+      zeroMeaning: string;
+      autoMaxAbsDeg: number;
+    };
+    swayIntensity: {
+      min: number;
+      max: number;
+      zeroMeaning: string;
+      autoRange: readonly [number, number];
+    };
   };
   coordinateGuide: {
     x: string;
@@ -587,6 +600,26 @@ export function getPyroLabCatalog(): PyroLabCatalog {
       maxTrackNameLen: SHOW_LIMITS.MAX_TRACK_NAME_LEN,
       minSeed: SHOW_LIMITS.MIN_SEED,
       maxSeed: SHOW_LIMITS.MAX_SEED,
+      launchX: {
+        min: SHOW_LIMITS.MIN_LAUNCH_X,
+        max: SHOW_LIMITS.MAX_LAUNCH_X,
+        autoSpread: SHOW_LIMITS.AUTO_LAUNCH_X_SPREAD,
+      },
+      launchAngleDeg: {
+        min: SHOW_LIMITS.MIN_LAUNCH_ANGLE_DEG,
+        max: SHOW_LIMITS.MAX_LAUNCH_ANGLE_DEG,
+        zeroMeaning: 'vertical upward',
+        autoMaxAbsDeg: SHOW_LIMITS.AUTO_LAUNCH_ANGLE_MAX_DEG,
+      },
+      swayIntensity: {
+        min: SHOW_LIMITS.MIN_SWAY_INTENSITY,
+        max: SHOW_LIMITS.MAX_SWAY_INTENSITY,
+        zeroMeaning: 'completely straight (0%)',
+        autoRange: [
+          SHOW_LIMITS.AUTO_SWAY_MIN,
+          SHOW_LIMITS.AUTO_SWAY_MAX,
+        ],
+      },
     },
     coordinateGuide: {
       x: '0.04 (extrema esquerda) → 0.50 (centro do céu) → 0.96 (extrema direita)',
@@ -607,6 +640,7 @@ export function getPyroLabCatalog(): PyroLabCatalog {
       'Equilibre o céu entre esquerda, centro e direita e varie alturas (y alto para kamuro/brocade, médio para peony/heart, baixo/solo para mines).',
       'Para efeito dramático em câmera lenta, aumente customAfterglowSec (ex.: 6s–10s em willow, kamuro ou falling-leaves) e opcionalmente customAscentSec (ex.: 2.0s–3.5s).',
       'Antes de finalizar, execute diagnose_show para detectar lacunas longas, acúmulo espacial, desequilíbrio horizontal ou camadas ocultas com fogos.',
+      'Para trajetórias coreografadas em foguetes (leques, arcos curvos, disparos retos), informe launchX (0.04..0.96), launchAngleDeg (-60..60, onde 0 = vertical para cima) e swayIntensity (0 = totalmente reto até 1 = balanço máximo). Omitir mantém automático pela seed; em update_cues use null para voltar à seed.',
     ],
   };
 

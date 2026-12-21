@@ -125,8 +125,10 @@ export function resolveCueTiming(
 export function isCueMarkerVisible(
   cue: Pick<ShowCue, 'type' | 'y' | 'startTime' | 'customAscentSec' | 'customAfterglowSec'>,
   layerVisible: boolean,
-  playheadSec: number
+  playheadSec: number,
+  isSelected = false
 ): boolean {
+  if (isSelected) return true;
   if (!layerVisible) return false;
   const { totalDurationSec } = resolveCueTiming(cue);
   const eps = 1e-4;

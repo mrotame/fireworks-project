@@ -24,6 +24,7 @@ import { RocketSystem } from './systems/RocketSystem';
 import { PhysicsSystem } from './systems/PhysicsSystem';
 import { BURST_REGISTRY, BurstContext } from './bursts';
 import { resolveCueTiming } from '../show/FireworkTiming';
+import { resolveCueTrajectory } from '../show/RocketTrajectory';
 import { mixSeed32 } from '../show/SeededRandom';
 import { ShowCue } from '../show/ShowTypes';
 
@@ -40,6 +41,9 @@ export interface CueLaunchOptions {
   customColorHex?: string;
   silent?: boolean;
   forcedSpectrumIndex?: number;
+  launchX?: number;
+  launchAngleDeg?: number;
+  swayIntensity?: number;
 }
 
 export type CueLaunchTiming = CueLaunchOptions;
@@ -272,6 +276,20 @@ export class FireworkEngine {
     const bottomY = this.renderer.getBottomWorldY(targetZ);
     const pan = THREE.MathUtils.clamp((clampedX * 2 - 1) * 0.8, -0.8, 0.8);
 
+    const resolvedTraj = resolveCueTrajectory({
+      type,
+      x: clampedX,
+      y: clampedY,
+      seed: options?.seed ?? 1,
+      launchX: options?.launchX,
+      launchAngleDeg: options?.launchAngleDeg,
+      swayIntensity: options?.swayIntensity,
+    });
+
+    const baseWorld = resolvedTraj.hasAscent
+      ? this.renderer.normalizedToWorld(resolvedTraj.launchX, 1.0, targetZ)
+      : null;
+
     this.rockets.launch(
       target.x,
       target.y,
@@ -289,7 +307,16 @@ export class FireworkEngine {
       options?.seed,
       options?.customColorHex,
       options?.silent ?? false,
-      options?.forcedSpectrumIndex
+      options?.forcedSpectrumIndex,
+      resolvedTraj.hasAscent
+        ? {
+            startX: baseWorld!.x,
+            launchAngleDeg: resolvedTraj.launchAngleDeg,
+            swayIntensity: resolvedTraj.swayIntensity,
+            wobbleFreq: resolvedTraj.wobbleFreq,
+            wobblePhase: resolvedTraj.wobblePhase,
+          }
+        : undefined
     );
   }
 
@@ -460,6 +487,9 @@ export class FireworkEngine {
       seed: cue.seed,
       customColorHex: cue.customColorHex,
       silent,
+      launchX: cue.launchX,
+      launchAngleDeg: cue.launchAngleDeg,
+      swayIntensity: cue.swayIntensity,
     });
   }
 
@@ -468,7 +498,7 @@ export class FireworkEngine {
     for (let i = 0; i < cues.length; i++) {
       const c = cues[i];
       parts.push(
-        `${c.id}|${c.type}|${c.colorPalette}|${c.customColorHex ?? ''}|${c.seed}|${c.startTime}|${c.x}|${c.y}|${c.customAscentSec ?? ''}|${c.customAfterglowSec ?? ''}`
+        `${c.id}|${c.type}|${c.colorPalette}|${c.customColorHex ?? ''}|${c.seed}|${c.startTime}|${c.x}|${c.y}|${c.customAscentSec ?? ''}|${c.customAfterglowSec ?? ''}|${c.launchX ?? ''}|${c.launchAngleDeg ?? ''}|${c.swayIntensity ?? ''}`
       );
     }
     return parts.join(';');

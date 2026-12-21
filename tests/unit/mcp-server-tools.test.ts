@@ -634,4 +634,187 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
 
     ac.abort();
   });
+
+  it('Feature 008 (US6): exposes trajectory/sway limits, sets/resets fixed params, warns on mine, auto-allocates first visible layer, and round-trips .fw v4', async () => {
+    const catalog = parseToolJson(
+      await client.callTool({ name: 'get_pyrolab_catalog', arguments: {} })
+    );
+    const limits = catalog.limits as {
+      launchX: { min: number; max: number };
+      launchAngleDeg: { min: number; max: number };
+      swayIntensity: { min: number; max: number };
+    };
+    expect(limits.launchX).toMatchObject({ min: 0.04, max: 0.96 });
+    expect(limits.launchAngleDeg).toMatchObject({ min: -60, max: 60 });
+    expect(limits.swayIntensity).toMatchObject({ min: 0, max: 1 });
+
+    await client.callTool({
+      name: 'create_show',
+      arguments: {
+        title: 'Trajetórias Coreografadas',
+        durationSec: 30,
+        initialLayers: ['Oculta', 'Principal', 'Finale'],
+      },
+    });
+
+    const initShow = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const layers = initShow.layers as Array<{ id: string; name: string }>;
+    // Hide Layer 1 so first visible layer is "Principal" (layers[1])
+    await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'set_visibility', layerId: layers[0].id, visible: false },
+    });
+
+    // Insert 3 simultaneous cues WITHOUT layerId/trackId:
+    // 1) Fixed curved straight-sway rocket, 2) Automatic seed rocket, 3) Mine with ascent params (should warn, NOT fail!)
+    const added = parseToolJson(
+      await client.callTool({
+        name: 'add_cues',
+        arguments: {
+          cues: [
+            {
+              type: 'chrysanthemum',
+              colorPalette: 'gold',
+              seed: 10001,
+              startTime: 2.0,
+              x: 0.72,
+              y: 0.24,
+              launchX: 0.18,
+              launchAngleDeg: 42,
+              swayIntensity: 0,
+            },
+            {
+              type: 'peony',
+              colorPalette: 'copper',
+              seed: 20002,
+              startTime: 2.0,
+              x: 0.45,
+              y: 0.28,
+            },
+            {
+              type: 'mine',
+              colorPalette: 'strontium',
+              startTime: 2.0,
+              x: 0.5,
+              y: 0.75,
+              launchX: 0.2,
+              launchAngleDeg: 30,
+              swayIntensity: 0.5,
+            },
+          ],
+        },
+      })
+    );
+
+    expect(added.layerId).toBe(layers[1].id); // auto-targeted first visible layer
+    expect(added.createdCount).toBe(3);
+    expect(Array.isArray(added.warnings)).toBe(true);
+    expect((added.warnings as string[])[0]).toContain('mine');
+
+    const createdCues = added.cues as Array<{
+      id: string;
+      trackId: string;
+      launchX: number;
+      launchAngleDeg: number;
+      swayIntensity: number;
+      launchXMode: string;
+      launchAngleMode: string;
+      swayMode: string;
+    }>;
+    // All 3 allocated to distinct tracks inside "Principal" (did not jump into "Finale")
+    expect(new Set(createdCues.map((c) => c.trackId)).size).toBe(3);
+    expect(createdCues[0]).toMatchObject({
+      launchX: 0.18,
+      launchAngleDeg: 42,
+      swayIntensity: 0,
+      launchXMode: 'fixed',
+      launchAngleMode: 'fixed',
+      swayMode: 'fixed',
+    });
+    expect(createdCues[1]).toMatchObject({
+      launchXMode: 'auto',
+      launchAngleMode: 'auto',
+      swayMode: 'auto',
+    });
+
+    // Update cue 0: reset launchAngleDeg to auto via null, keep launchX & swayIntensity=0 fixed
+    const updated = parseToolJson(
+      await client.callTool({
+        name: 'update_cues',
+        arguments: {
+          cueIds: [createdCues[0].id],
+          patch: { launchAngleDeg: null, seed: 555555 },
+        },
+      })
+    );
+    expect(updated.updatedCount).toBe(1);
+
+    // Update mine with swayIntensity -> non-blocking warning
+    const mineUpd = parseToolJson(
+      await client.callTool({
+        name: 'update_cues',
+        arguments: {
+          cueIds: [createdCues[2].id],
+          patch: { swayIntensity: 0.8 },
+        },
+      })
+    );
+    expect(mineUpd.updatedCount).toBe(1);
+    expect((mineUpd.warnings as string[])[0]).toContain('swayIntensity');
+
+    // Inspect verifies resolved values and auto/fixed modes
+    const inspected = parseToolJson(
+      await client.callTool({
+        name: 'inspect_show',
+        arguments: { includeCues: true },
+      })
+    );
+    const inspectedCues = inspected.cues as Array<{
+      id: string;
+      launchX: number;
+      launchAngleDeg: number;
+      swayIntensity: number;
+      launchXMode: string;
+      launchAngleMode: string;
+      swayMode: string;
+    }>;
+    const c0 = inspectedCues.find((c) => c.id === createdCues[0].id)!;
+    expect(c0.launchX).toBe(0.18);
+    expect(c0.launchXMode).toBe('fixed');
+    expect(c0.launchAngleMode).toBe('auto');
+    expect(c0.swayIntensity).toBe(0);
+    expect(c0.swayMode).toBe('fixed');
+
+    // Save & reopen .fw v4 preserves fixed/auto state 100%
+    const outPath = path.join(tmpDir, 'traj-v4.fw');
+    await client.callTool({
+      name: 'save_fw_show',
+      arguments: { filePath: outPath },
+    });
+    await client.callTool({
+      name: 'create_show',
+      arguments: { title: 'Temp' },
+    });
+    await client.callTool({
+      name: 'open_fw_show',
+      arguments: { filePath: outPath },
+    });
+
+    const reopened = parseToolJson(
+      await client.callTool({
+        name: 'inspect_show',
+        arguments: { includeCues: true },
+      })
+    );
+    const c0After = (reopened.cues as typeof inspectedCues).find(
+      (c) => c.id === createdCues[0].id
+    )!;
+    expect(c0After.launchX).toBe(0.18);
+    expect(c0After.launchXMode).toBe('fixed');
+    expect(c0After.launchAngleMode).toBe('auto');
+    expect(c0After.swayIntensity).toBe(0);
+    expect(c0After.swayMode).toBe('fixed');
+  });
 });

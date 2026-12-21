@@ -1,4 +1,5 @@
 import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../engine/presets';
+import { resolveCueTrajectory } from '../show/RocketTrajectory';
 import { DEFAULT_CUSTOM_COLOR_HEX, generateRandomSeed, sanitizeSeed } from '../show/SeededRandom';
 import { SHOW_LIMITS, ShowCue } from '../show/ShowTypes';
 import { ColorPaletteId, FireworkTypeId } from '../types';
@@ -8,6 +9,9 @@ export interface CueContextMenuCallbacks {
   onChangeType(cueId: string, nextType: FireworkTypeId): boolean;
   onChangeSeed(cueId: string, nextSeed: number): void;
   onChangeColor(cueId: string, palette: ColorPaletteId, customColorHex?: string): void;
+  onChangeLaunchX?(cueId: string, launchX: number | null): void;
+  onChangeLaunchAngle?(cueId: string, launchAngleDeg: number | null): void;
+  onChangeSway?(cueId: string, swayIntensity: number | null): void;
   onDuplicate(cueId: string): void;
   onDelete(cueId: string): void;
   getCue(cueId: string): ShowCue | null;
@@ -77,6 +81,29 @@ export class CueContextMenu {
         <input id="ccm-seed-num" class="ccm-num" type="number" min="${SHOW_LIMITS.MIN_SEED}" max="${SHOW_LIMITS.MAX_SEED}" step="1" value="${cue.seed}" />
         <button id="ccm-seed-rand" class="ccm-icon-btn" type="button" title="Sortear nova seed" aria-label="Sortear nova seed">&#x21BB;</button>
       </div>
+      <div class="ccm-traj-section" id="ccm-traj-section">
+        <div class="ccm-row ccm-traj-row" id="ccm-launch-row">
+          <label class="ccm-label" for="ccm-launch-num">Base</label>
+          <input id="ccm-launch-range" class="ccm-range" type="range" min="4" max="96" step="1" aria-label="Ponto de partida na base (%)" />
+          <input id="ccm-launch-num" class="ccm-num ccm-num-sm" type="number" min="4" max="96" step="1" />
+          <button id="ccm-launch-auto" class="ccm-auto-btn" type="button" title="Restaurar ponto de partida para automático (seed)">Auto</button>
+        </div>
+        <div class="ccm-row ccm-traj-row" id="ccm-angle-row">
+          <label class="ccm-label" for="ccm-angle-num">Ângulo</label>
+          <input id="ccm-angle-range" class="ccm-range" type="range" min="-60" max="60" step="1" aria-label="Ângulo de disparo (graus)" />
+          <input id="ccm-angle-num" class="ccm-num ccm-num-sm" type="number" min="-60" max="60" step="1" />
+          <button id="ccm-angle-auto" class="ccm-auto-btn" type="button" title="Restaurar ângulo para automático (seed)">Auto</button>
+        </div>
+        <div class="ccm-row ccm-traj-row" id="ccm-sway-row">
+          <label class="ccm-label" for="ccm-sway-num">Balanço</label>
+          <input id="ccm-sway-range" class="ccm-range" type="range" min="0" max="100" step="1" aria-label="Balanço lateral (0% reto até 100%)" />
+          <input id="ccm-sway-num" class="ccm-num ccm-num-sm" type="number" min="0" max="100" step="1" />
+          <button id="ccm-sway-auto" class="ccm-auto-btn" type="button" title="Restaurar balanço lateral para automático (seed)">Auto</button>
+        </div>
+        <div class="ccm-traj-mine-note" id="ccm-mine-note" hidden>
+          Mina de solo — sem fase de subida nem balanço lateral
+        </div>
+      </div>
       <div class="ccm-row ccm-color-row">
         <span class="ccm-label">Cor</span>
         <div class="ccm-swatches">${swatches}
@@ -100,11 +127,65 @@ export class CueContextMenu {
     const range = q<HTMLInputElement>('#ccm-seed-range');
     const num = q<HTMLInputElement>('#ccm-seed-num');
 
+    const launchRow = q<HTMLDivElement>('#ccm-launch-row');
+    const angleRow = q<HTMLDivElement>('#ccm-angle-row');
+    const swayRow = q<HTMLDivElement>('#ccm-sway-row');
+    const mineNote = q<HTMLDivElement>('#ccm-mine-note');
+
+    const launchRange = q<HTMLInputElement>('#ccm-launch-range');
+    const launchNum = q<HTMLInputElement>('#ccm-launch-num');
+    const launchAuto = q<HTMLButtonElement>('#ccm-launch-auto');
+
+    const angleRange = q<HTMLInputElement>('#ccm-angle-range');
+    const angleNum = q<HTMLInputElement>('#ccm-angle-num');
+    const angleAuto = q<HTMLButtonElement>('#ccm-angle-auto');
+
+    const swayRange = q<HTMLInputElement>('#ccm-sway-range');
+    const swayNum = q<HTMLInputElement>('#ccm-sway-num');
+    const swayAuto = q<HTMLButtonElement>('#ccm-sway-auto');
+
+    const syncTrajectoryFields = (): void => {
+      const current = this.callbacks.getCue(cueId);
+      if (!current) return;
+      const traj = resolveCueTrajectory(current);
+
+      launchRow.hidden = !traj.hasAscent;
+      angleRow.hidden = !traj.hasAscent;
+      swayRow.hidden = !traj.hasAscent;
+      mineNote.hidden = traj.hasAscent;
+
+      if (!traj.hasAscent) return;
+
+      const lxPct = String(Math.round(traj.launchX * 100));
+      launchRange.value = lxPct;
+      launchNum.value = lxPct;
+      launchRow.classList.toggle('is-fixed', traj.launchXMode === 'fixed');
+      launchAuto.disabled = traj.launchXMode === 'auto';
+      launchAuto.textContent = traj.launchXMode === 'fixed' ? 'Auto' : 'Seed';
+
+      const angDeg = String(Math.round(traj.launchAngleDeg));
+      angleRange.value = angDeg;
+      angleNum.value = angDeg;
+      angleRow.classList.toggle('is-fixed', traj.launchAngleMode === 'fixed');
+      angleAuto.disabled = traj.launchAngleMode === 'auto';
+      angleAuto.textContent = traj.launchAngleMode === 'fixed' ? 'Auto' : 'Seed';
+
+      const swPct = String(Math.round(traj.swayIntensity * 100));
+      swayRange.value = swPct;
+      swayNum.value = swPct;
+      swayRow.classList.toggle('is-fixed', traj.swayMode === 'fixed');
+      swayAuto.disabled = traj.swayMode === 'auto';
+      swayAuto.textContent = traj.swayMode === 'fixed' ? 'Auto' : 'Seed';
+    };
+
+    syncTrajectoryFields();
+
     const commitSeed = (raw: unknown): void => {
       const seed = sanitizeSeed(raw, cue.seed);
       range.value = String(seed);
       num.value = String(seed);
       this.callbacks.onChangeSeed(cueId, seed);
+      syncTrajectoryFields();
     };
 
     typeSel.addEventListener('change', () => {
@@ -113,12 +194,61 @@ export class CueContextMenu {
         const current = this.callbacks.getCue(cueId);
         if (current) typeSel.value = current.type;
       }
+      syncTrajectoryFields();
     });
     range.addEventListener('input', () => commitSeed(range.value));
     num.addEventListener('change', () => commitSeed(num.value));
     q<HTMLButtonElement>('#ccm-seed-rand').addEventListener('click', () =>
       commitSeed(generateRandomSeed(Number(num.value)))
     );
+
+    const commitLaunchX = (raw: unknown): void => {
+      const n = Number(raw);
+      if (!Number.isFinite(n)) {
+        syncTrajectoryFields();
+        return;
+      }
+      this.callbacks.onChangeLaunchX?.(cueId, n / 100);
+      syncTrajectoryFields();
+    };
+    launchRange.addEventListener('input', () => commitLaunchX(launchRange.value));
+    launchNum.addEventListener('change', () => commitLaunchX(launchNum.value));
+    launchAuto.addEventListener('click', () => {
+      this.callbacks.onChangeLaunchX?.(cueId, null);
+      syncTrajectoryFields();
+    });
+
+    const commitAngle = (raw: unknown): void => {
+      const n = Number(raw);
+      if (!Number.isFinite(n)) {
+        syncTrajectoryFields();
+        return;
+      }
+      this.callbacks.onChangeLaunchAngle?.(cueId, n);
+      syncTrajectoryFields();
+    };
+    angleRange.addEventListener('input', () => commitAngle(angleRange.value));
+    angleNum.addEventListener('change', () => commitAngle(angleNum.value));
+    angleAuto.addEventListener('click', () => {
+      this.callbacks.onChangeLaunchAngle?.(cueId, null);
+      syncTrajectoryFields();
+    });
+
+    const commitSway = (raw: unknown): void => {
+      const n = Number(raw);
+      if (!Number.isFinite(n)) {
+        syncTrajectoryFields();
+        return;
+      }
+      this.callbacks.onChangeSway?.(cueId, n / 100);
+      syncTrajectoryFields();
+    };
+    swayRange.addEventListener('input', () => commitSway(swayRange.value));
+    swayNum.addEventListener('change', () => commitSway(swayNum.value));
+    swayAuto.addEventListener('click', () => {
+      this.callbacks.onChangeSway?.(cueId, null);
+      syncTrajectoryFields();
+    });
 
     menu.querySelectorAll<HTMLButtonElement>('.ccm-swatch[data-color]').forEach((btn) => {
       btn.addEventListener('click', () => {

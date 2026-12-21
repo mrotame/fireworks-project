@@ -4,6 +4,13 @@ import {
   hasRocketAscent,
   resolveCueTiming,
 } from '../show/FireworkTiming';
+import {
+  TrajectoryParamMode,
+  resolveCueTrajectory,
+  sanitizeLaunchAngleDeg,
+  sanitizeLaunchX,
+  sanitizeSwayIntensity,
+} from '../show/RocketTrajectory';
 import { decodeFwFile, encodeFwFile } from '../show/FwFormat';
 import {
   ShowStore,
@@ -64,6 +71,9 @@ export interface McpAddCueItem {
   y?: number;
   customAscentSec?: number;
   customAfterglowSec?: number;
+  launchX?: number;
+  launchAngleDeg?: number;
+  swayIntensity?: number;
   trackId?: string;
 }
 
@@ -93,6 +103,9 @@ export interface McpUpdateCuePatch {
   y?: number;
   customAscentSec?: number | null;
   customAfterglowSec?: number | null;
+  launchX?: number | null;
+  launchAngleDeg?: number | null;
+  swayIntensity?: number | null;
   targetLayerId?: string;
 }
 
@@ -117,6 +130,12 @@ export interface AddedCueSummary {
   endTime: number;
   x: number;
   y: number;
+  launchX: number;
+  launchAngleDeg: number;
+  swayIntensity: number;
+  launchXMode: TrajectoryParamMode;
+  launchAngleMode: TrajectoryParamMode;
+  swayMode: TrajectoryParamMode;
 }
 
 function round3(v: number): number {
@@ -192,6 +211,51 @@ export function validateCoordinateOrThrow(
     );
   }
   return round3(value);
+}
+
+export function validateLaunchXOrThrow(value: number): number {
+  if (
+    !Number.isFinite(value) ||
+    value < SHOW_LIMITS.MIN_LAUNCH_X ||
+    value > SHOW_LIMITS.MAX_LAUNCH_X
+  ) {
+    throw new McpDomainError(
+      'COORDINATE_OUT_OF_RANGE',
+      `launchX fora dos limites válidos (${value}).`,
+      `Informe launchX entre ${SHOW_LIMITS.MIN_LAUNCH_X} e ${SHOW_LIMITS.MAX_LAUNCH_X}.`
+    );
+  }
+  return sanitizeLaunchX(value);
+}
+
+export function validateLaunchAngleDegOrThrow(value: number): number {
+  if (
+    !Number.isFinite(value) ||
+    value < SHOW_LIMITS.MIN_LAUNCH_ANGLE_DEG ||
+    value > SHOW_LIMITS.MAX_LAUNCH_ANGLE_DEG
+  ) {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `launchAngleDeg fora do intervalo permitido (${value}°).`,
+      `Informe launchAngleDeg entre ${SHOW_LIMITS.MIN_LAUNCH_ANGLE_DEG} e ${SHOW_LIMITS.MAX_LAUNCH_ANGLE_DEG} graus.`
+    );
+  }
+  return sanitizeLaunchAngleDeg(value);
+}
+
+export function validateSwayIntensityOrThrow(value: number): number {
+  if (
+    !Number.isFinite(value) ||
+    value < SHOW_LIMITS.MIN_SWAY_INTENSITY ||
+    value > SHOW_LIMITS.MAX_SWAY_INTENSITY
+  ) {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `swayIntensity fora do intervalo permitido (${value}).`,
+      `Informe swayIntensity entre ${SHOW_LIMITS.MIN_SWAY_INTENSITY} (reto) e ${SHOW_LIMITS.MAX_SWAY_INTENSITY} (máximo).`
+    );
+  }
+  return sanitizeSwayIntensity(value);
 }
 
 export function validateCustomTimingOrThrow(
@@ -729,7 +793,8 @@ export class McpShowSession {
       return created.layer;
     }
 
-    return this.store.getProject().layers[0];
+    const firstVisible = this.store.getProject().layers.find((l) => l.visible);
+    return firstVisible ?? this.store.getProject().layers[0];
   }
 
   public addCues(input: McpAddCuesInput): {
@@ -737,6 +802,7 @@ export class McpShowSession {
     layerId: string;
     createdCount: number;
     cues: AddedCueSummary[];
+    warnings?: string[];
   } {
     if (!Array.isArray(input.cues) || input.cues.length === 0) {
       throw new McpDomainError(
@@ -833,7 +899,27 @@ export class McpShowSession {
         );
       }
 
+      const hasAscent = hasRocketAscent(type);
+      let launchX: number | undefined;
+      let launchAngleDeg: number | undefined;
+      let swayIntensity: number | undefined;
+      const ignoredAscentFields: string[] = [];
+
+      if (item.launchX !== undefined) {
+        if (hasAscent) launchX = validateLaunchXOrThrow(item.launchX);
+        else ignoredAscentFields.push('launchX');
+      }
+      if (item.launchAngleDeg !== undefined) {
+        if (hasAscent) launchAngleDeg = validateLaunchAngleDegOrThrow(item.launchAngleDeg);
+        else ignoredAscentFields.push('launchAngleDeg');
+      }
+      if (item.swayIntensity !== undefined) {
+        if (hasAscent) swayIntensity = validateSwayIntensityOrThrow(item.swayIntensity);
+        else ignoredAscentFields.push('swayIntensity');
+      }
+
       return {
+        index: idx + 1,
         type,
         colorPalette,
         customColorHex:
@@ -846,29 +932,47 @@ export class McpShowSession {
         y,
         customAscentSec: timing.customAscentSec,
         customAfterglowSec: timing.customAfterglowSec,
+        launchX,
+        launchAngleDeg,
+        swayIntensity,
+        ignoredAscentFields,
         trackId: item.trackId,
         totalDurationSec: resolvedPreview.totalDurationSec,
       };
     });
 
+    const explicitLayerRequested =
+      input.layerId !== undefined || input.layerName !== undefined;
     const targetLayer = this.resolveTargetLayer(
       input.layerId,
       input.layerName,
       input.createLayerIfMissing ?? true
     );
 
+    const warnings: string[] = [];
+    if (!explicitLayerRequested && !targetLayer.visible) {
+      warnings.push(
+        `Todas as camadas estavam ocultas; fogos inseridos na camada "${targetLayer.name}" (${targetLayer.id}).`
+      );
+    }
+
     const created: AddedCueSummary[] = [];
     for (const item of validated) {
       const preferredTrack = item.trackId
         ? this.store.getTrackById(item.trackId)
         : null;
-      const trackId = this.store.findTrackInLayerForDrop(
+      const trackId =
         preferredTrack && preferredTrack.layerId === targetLayer.id
-          ? { trackId: preferredTrack.id }
-          : { layerId: targetLayer.id },
-        item.startTime,
-        item.totalDurationSec
-      );
+          ? this.store.findTrackInLayerForDrop(
+              { trackId: preferredTrack.id },
+              item.startTime,
+              item.totalDurationSec
+            )
+          : this.store.findTrackForSkyDrop(
+              item.startTime,
+              item.totalDurationSec,
+              targetLayer.id
+            ).trackId;
 
       const added = this.store.addCue({
         trackId,
@@ -881,6 +985,9 @@ export class McpShowSession {
         y: item.y,
         customAscentSec: item.customAscentSec,
         customAfterglowSec: item.customAfterglowSec,
+        launchX: item.launchX,
+        launchAngleDeg: item.launchAngleDeg,
+        swayIntensity: item.swayIntensity,
       });
 
       if (!added) {
@@ -890,7 +997,14 @@ export class McpShowSession {
         );
       }
 
+      if (item.ignoredAscentFields.length > 0) {
+        warnings.push(
+          `Fogo #${item.index} (${added.id}, tipo "${added.type}") não possui fase de subida: parâmetro(s) ${item.ignoredAscentFields.join(', ')} ignorado(s).`
+        );
+      }
+
       const resolved = resolveCueTiming(added);
+      const traj = resolveCueTrajectory(added);
       created.push({
         id: added.id,
         trackId: added.trackId,
@@ -901,6 +1015,12 @@ export class McpShowSession {
         endTime: round3(added.startTime + resolved.totalDurationSec),
         x: added.x,
         y: added.y,
+        launchX: traj.launchX,
+        launchAngleDeg: traj.launchAngleDeg,
+        swayIntensity: traj.swayIntensity,
+        launchXMode: traj.launchXMode,
+        launchAngleMode: traj.launchAngleMode,
+        swayMode: traj.swayMode,
       });
     }
 
@@ -910,6 +1030,7 @@ export class McpShowSession {
       layerId: targetLayer.id,
       createdCount: created.length,
       cues: created,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
 
@@ -972,6 +1093,7 @@ export class McpShowSession {
     revision: number;
     updatedCount: number;
     updatedCueIds: string[];
+    warnings?: string[];
   } {
     const targets = this.selectCuesByIdsOrFilter(input.cueIds, input.filter);
     const patch = input.patch;
@@ -994,6 +1116,25 @@ export class McpShowSession {
         : undefined;
     const patchY =
       patch.y !== undefined ? validateCoordinateOrThrow('y', patch.y) : undefined;
+
+    const patchLaunchX =
+      patch.launchX === null
+        ? null
+        : patch.launchX !== undefined
+          ? validateLaunchXOrThrow(patch.launchX)
+          : undefined;
+    const patchLaunchAngleDeg =
+      patch.launchAngleDeg === null
+        ? null
+        : patch.launchAngleDeg !== undefined
+          ? validateLaunchAngleDegOrThrow(patch.launchAngleDeg)
+          : undefined;
+    const patchSwayIntensity =
+      patch.swayIntensity === null
+        ? null
+        : patch.swayIntensity !== undefined
+          ? validateSwayIntensityOrThrow(patch.swayIntensity)
+          : undefined;
 
     if (
       patch.targetLayerId !== undefined &&
@@ -1097,6 +1238,31 @@ export class McpShowSession {
         );
       }
 
+      const hasAscent = hasRocketAscent(nextType);
+      const ignoredAscentFields: string[] = [];
+      let nextLaunchX: number | undefined = hasAscent ? cue.launchX : undefined;
+      let nextLaunchAngleDeg: number | undefined = hasAscent ? cue.launchAngleDeg : undefined;
+      let nextSwayIntensity: number | undefined = hasAscent ? cue.swayIntensity : undefined;
+
+      if (patchLaunchX === null) {
+        nextLaunchX = undefined;
+      } else if (patchLaunchX !== undefined) {
+        if (hasAscent) nextLaunchX = patchLaunchX;
+        else ignoredAscentFields.push('launchX');
+      }
+      if (patchLaunchAngleDeg === null) {
+        nextLaunchAngleDeg = undefined;
+      } else if (patchLaunchAngleDeg !== undefined) {
+        if (hasAscent) nextLaunchAngleDeg = patchLaunchAngleDeg;
+        else ignoredAscentFields.push('launchAngleDeg');
+      }
+      if (patchSwayIntensity === null) {
+        nextSwayIntensity = undefined;
+      } else if (patchSwayIntensity !== undefined) {
+        if (hasAscent) nextSwayIntensity = patchSwayIntensity;
+        else ignoredAscentFields.push('swayIntensity');
+      }
+
       return {
         cueId: cue.id,
         originalTrackId: cue.trackId,
@@ -1107,6 +1273,10 @@ export class McpShowSession {
         nextStartTime,
         customAscentSec: validatedTiming.customAscentSec,
         customAfterglowSec: validatedTiming.customAfterglowSec,
+        nextLaunchX,
+        nextLaunchAngleDeg,
+        nextSwayIntensity,
+        ignoredAscentFields,
         totalDurationSec: resolved.totalDurationSec,
       };
     });
@@ -1116,10 +1286,17 @@ export class McpShowSession {
     const nextProject = cloneShowProject(this.store.getProject());
     const tempStore = new ShowStore(nextProject);
     const updatedCueIds: string[] = [];
+    const warnings: string[] = [];
 
     for (const plan of computedPlan) {
       const cue = tempStore.getProject().cues.find((c) => c.id === plan.cueId);
       if (!cue) continue;
+
+      if (plan.ignoredAscentFields.length > 0) {
+        warnings.push(
+          `Fogo "${cue.id}" (tipo "${plan.nextType}") não possui fase de subida: parâmetro(s) ${plan.ignoredAscentFields.join(', ')} ignorado(s).`
+        );
+      }
 
       const currentTrack = tempStore.getTrackById(cue.trackId);
       const destLayerId =
@@ -1148,6 +1325,21 @@ export class McpShowSession {
         cue.customAfterglowSec = plan.customAfterglowSec;
       } else {
         delete cue.customAfterglowSec;
+      }
+      if (plan.nextLaunchX !== undefined) {
+        cue.launchX = plan.nextLaunchX;
+      } else {
+        delete cue.launchX;
+      }
+      if (plan.nextLaunchAngleDeg !== undefined) {
+        cue.launchAngleDeg = plan.nextLaunchAngleDeg;
+      } else {
+        delete cue.launchAngleDeg;
+      }
+      if (plan.nextSwayIntensity !== undefined) {
+        cue.swayIntensity = plan.nextSwayIntensity;
+      } else {
+        delete cue.swayIntensity;
       }
 
       // Ensure non-overlapping track occupancy in destLayerId
@@ -1207,6 +1399,7 @@ export class McpShowSession {
       revision,
       updatedCount: updatedCueIds.length,
       updatedCueIds,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
 

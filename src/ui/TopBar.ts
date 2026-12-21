@@ -7,6 +7,7 @@ export interface TopBarCallbacks {
   onStopPreview(): void;
   onPlayShow(): void;
   onToggleLoop(enabled: boolean): void;
+  onToggleMute(): boolean;
   onEnterSandbox(): void;
   onReturnToBuilder(): void;
   onNewShow(): void;
@@ -34,11 +35,14 @@ export class TopBar {
 
   private titleInput!: HTMLInputElement;
   private dirtyDot!: HTMLSpanElement;
+  private saveStatusEl!: HTMLSpanElement;
   private previewBtn!: HTMLButtonElement;
   private stopBtn!: HTMLButtonElement;
-  private timeReadout!: HTMLSpanElement;
+  private timeCurEl!: HTMLSpanElement;
+  private timeTotEl!: HTMLSpanElement;
   private playShowBtn!: HTMLButtonElement;
   private loopBtn!: HTMLButtonElement;
+  private muteBtn!: HTMLButtonElement;
   private fileInput!: HTMLInputElement;
 
   private mcpBtn!: HTMLButtonElement;
@@ -73,8 +77,20 @@ export class TopBar {
   private render(): void {
     this.container.innerHTML = `
       <div class="tb-group tb-left">
+        <div class="tb-brand" aria-label="PyroLab">
+          <span class="tb-brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M12 2.5v4.5M12 17v4.5M2.5 12H7M17 12h4.5"/>
+              <path d="M5.3 5.3l3.2 3.2M15.5 15.5l3.2 3.2M18.7 5.3l-3.2 3.2M8.5 15.5l-3.2 3.2"/>
+              <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
+            </svg>
+          </span>
+          <span class="tb-brand-name">PyroLab</span>
+        </div>
+
+        <span class="tb-sep" aria-hidden="true"></span>
+
         <div class="tb-title-wrap">
-          <span class="tb-dirty-dot" id="tb-dirty-dot" title="Alterações não salvas" hidden></span>
           <input
             id="tb-show-title"
             class="tb-title-input"
@@ -84,38 +100,86 @@ export class TopBar {
             aria-label="Título do show"
             title="Clique para renomear o show"
           />
+          <span class="tb-save-pill" id="tb-save-pill">
+            <span class="tb-dirty-dot" id="tb-dirty-dot" title="Alterações não salvas" hidden></span>
+            <span id="tb-save-status">Salvo</span>
+          </span>
         </div>
       </div>
 
       <div class="tb-group tb-center">
-        <button id="tb-preview-btn" class="tb-btn tb-btn-preview" type="button" title="Pré-visualizar cena no editor (Espaço)">
-          <svg class="tb-ico" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-          <span class="tb-btn-label">Play Preview</span>
-        </button>
-
-        <button id="tb-stop-btn" class="tb-btn tb-btn-icon" type="button" title="Parar pré-visualização" aria-label="Parar pré-visualização" disabled>
-          <svg class="tb-ico" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>
-        </button>
-
-        <span id="tb-time-readout" class="tb-time" aria-label="Tempo atual do show">00:00.0 / 00:30.0</span>
+        <div class="tb-mode-pill" role="group" aria-label="Modo de operação">
+          <button
+            id="tb-builder-btn"
+            class="tb-seg-btn active"
+            type="button"
+            aria-pressed="true"
+            title="Modo Planejador de Shows"
+          >
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="4" width="18" height="16" rx="2"/>
+              <path d="M3 10h18M9 10v10"/>
+            </svg>
+            <span>Planejador</span>
+          </button>
+          <button
+            id="tb-sandbox-btn"
+            class="tb-seg-btn"
+            type="button"
+            aria-pressed="false"
+            title="Alternar para Modo Teste livre (idêntico ao MVP)"
+          >
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 15 8.5 22 9.3 17 14 18.2 21 12 17.6 5.8 21 7 14 2 9.3 9 8.5 12 2"/>
+            </svg>
+            <span>Modo Teste</span>
+          </button>
+        </div>
 
         <span class="tb-sep" aria-hidden="true"></span>
 
-        <button id="tb-playshow-btn" class="tb-btn tb-btn-show" type="button" title="Apresentar show em tela cheia sem HUD (ESC 2x para sair)">
-          <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>
-            <line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
-          </svg>
-          <span>Play Show</span>
-        </button>
+        <div class="tb-transport">
+          <button id="tb-preview-btn" class="tb-play-circle" type="button" title="Pré-visualizar cena no editor (Espaço)" aria-label="Play Preview">
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="currentColor"><polygon points="7 5 19 12 7 19 7 5"/></svg>
+          </button>
 
-        <button id="tb-loop-btn" class="tb-btn tb-btn-toggle" type="button" aria-pressed="false" title="Repetir show em loop no Play Show (aguarda céu limpo + 3s)">
-          <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
-            <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
-          </svg>
-          <span>Loop</span>
-        </button>
+          <button id="tb-stop-btn" class="tb-icon-flat" type="button" title="Parar pré-visualização" aria-label="Parar pré-visualização" disabled>
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.8"/></svg>
+          </button>
+
+          <button id="tb-loop-btn" class="tb-icon-flat tb-btn-toggle" type="button" aria-pressed="false" title="Repetir show em loop no Play Show (aguarda céu limpo + 3s)" aria-label="Alternar Loop">
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+              <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+            </svg>
+          </button>
+
+          <span id="tb-time-readout" class="tb-time" aria-label="Tempo atual do show">
+            <span id="tb-time-cur" class="tb-time-cur">00:00.0</span>
+            <span class="tb-time-sep">/</span>
+            <span id="tb-time-tot" class="tb-time-tot">00:30.0</span>
+          </span>
+
+          <button
+            id="tb-mute-btn"
+            class="tb-icon-flat"
+            type="button"
+            title="Alternar áudio (M)"
+            aria-label="Alternar áudio"
+            aria-pressed="false"
+          >
+            <svg class="tb-ico icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+            </svg>
+            <svg class="tb-ico icon-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+              <line x1="23" y1="9" x2="17" y2="15"/>
+              <line x1="17" y1="9" x2="23" y2="15"/>
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="tb-group tb-right">
@@ -212,26 +276,33 @@ export class TopBar {
           </div>
         </div>
 
-        <button id="tb-sandbox-btn" class="tb-btn tb-btn-secondary" type="button" title="Alternar para Modo Teste livre (idêntico ao MVP)">
-          <span>Modo Teste</span>
-        </button>
-
-        <span class="tb-sep" aria-hidden="true"></span>
-
-        <button id="tb-new-btn" class="tb-btn tb-btn-secondary" type="button" title="Criar novo show em branco">Novo</button>
-        <button id="tb-open-btn" class="tb-btn tb-btn-secondary" type="button" title="Abrir arquivo de show .fw">Abrir .fw</button>
-        <button id="tb-save-btn" class="tb-btn tb-btn-primary" type="button" title="Salvar show localmente em .fw (Ctrl+S)">Salvar .fw</button>
+        <div class="tb-file-group" role="group" aria-label="Arquivo do show">
+          <button id="tb-new-btn" class="tb-btn tb-btn-ghost" type="button" title="Criar novo show em branco">Novo</button>
+          <button id="tb-open-btn" class="tb-btn tb-btn-ghost" type="button" title="Abrir arquivo de show .fw">Abrir</button>
+          <button id="tb-save-btn" class="tb-btn tb-btn-ghost" type="button" title="Salvar show localmente em .fw (Ctrl+S)">Salvar .fw</button>
+        </div>
         <input id="tb-file-input" type="file" accept=".fw" hidden />
+
+        <button id="tb-playshow-btn" class="tb-btn tb-btn-show" type="button" title="Apresentar show em tela cheia sem HUD (ESC 2x para sair)">
+          <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/>
+            <line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
+          </svg>
+          <span>Play Show</span>
+        </button>
       </div>
     `;
 
     this.titleInput = document.getElementById('tb-show-title') as HTMLInputElement;
     this.dirtyDot = document.getElementById('tb-dirty-dot') as HTMLSpanElement;
+    this.saveStatusEl = document.getElementById('tb-save-status') as HTMLSpanElement;
     this.previewBtn = document.getElementById('tb-preview-btn') as HTMLButtonElement;
     this.stopBtn = document.getElementById('tb-stop-btn') as HTMLButtonElement;
-    this.timeReadout = document.getElementById('tb-time-readout') as HTMLSpanElement;
+    this.timeCurEl = document.getElementById('tb-time-cur') as HTMLSpanElement;
+    this.timeTotEl = document.getElementById('tb-time-tot') as HTMLSpanElement;
     this.playShowBtn = document.getElementById('tb-playshow-btn') as HTMLButtonElement;
     this.loopBtn = document.getElementById('tb-loop-btn') as HTMLButtonElement;
+    this.muteBtn = document.getElementById('tb-mute-btn') as HTMLButtonElement;
     this.fileInput = document.getElementById('tb-file-input') as HTMLInputElement;
 
     this.mcpBtn = document.getElementById('tb-mcp-btn') as HTMLButtonElement;
@@ -277,6 +348,11 @@ export class TopBar {
     this.loopBtn.addEventListener('click', () => {
       const next = this.loopBtn.getAttribute('aria-pressed') !== 'true';
       this.callbacks.onToggleLoop(next);
+    });
+
+    this.muteBtn.addEventListener('click', () => {
+      const muted = this.callbacks.onToggleMute();
+      this.setMuted(muted);
     });
 
     this.mcpBtn.addEventListener('click', (e) => {
@@ -412,6 +488,11 @@ export class TopBar {
     }
   }
 
+  public setMuted(muted: boolean): void {
+    this.muteBtn.classList.toggle('muted', muted);
+    this.muteBtn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+  }
+
   public syncProject(project: ShowProject, isDirty: boolean): void {
     const titleChangedExternally = project.title !== this.currentTitle;
     this.currentTitle = project.title;
@@ -421,6 +502,8 @@ export class TopBar {
       this.titleInput.value = project.title;
     }
     this.dirtyDot.hidden = !isDirty;
+    this.saveStatusEl.textContent = isDirty ? 'Editado' : 'Salvo';
+    this.saveStatusEl.classList.toggle('dirty', isDirty);
 
     this.loopBtn.classList.toggle('active', project.settings.loopShow);
     this.loopBtn.setAttribute('aria-pressed', project.settings.loopShow ? 'true' : 'false');
@@ -437,26 +520,29 @@ export class TopBar {
   }
 
   public updateTimeReadout(currentSec: number): void {
-    this.timeReadout.textContent = `${formatTimeDisplay(currentSec)} / ${formatTimeDisplay(this.currentDuration)}`;
+    this.timeCurEl.textContent = formatTimeDisplay(currentSec);
+    this.timeTotEl.textContent = formatTimeDisplay(this.currentDuration);
   }
 
   public syncPlaybackState(state: PlaybackState): void {
-    const label = this.previewBtn.querySelector('.tb-btn-label')!;
     const ico = this.previewBtn.querySelector('.tb-ico')!;
 
     if (state === 'playing') {
-      label.textContent = 'Pausar';
-      ico.innerHTML = '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>';
+      this.previewBtn.title = 'Pausar pré-visualização (Espaço)';
+      this.previewBtn.setAttribute('aria-label', 'Pausar pré-visualização');
+      ico.innerHTML = '<rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/>';
       this.previewBtn.classList.add('active');
       this.stopBtn.disabled = false;
     } else if (state === 'paused') {
-      label.textContent = 'Retomar';
-      ico.innerHTML = '<polygon points="6 4 20 12 6 20 6 4"/>';
+      this.previewBtn.title = 'Retomar pré-visualização (Espaço)';
+      this.previewBtn.setAttribute('aria-label', 'Retomar pré-visualização');
+      ico.innerHTML = '<polygon points="7 5 19 12 7 19 7 5"/>';
       this.previewBtn.classList.add('active');
       this.stopBtn.disabled = false;
     } else {
-      label.textContent = 'Play Preview';
-      ico.innerHTML = '<polygon points="6 4 20 12 6 20 6 4"/>';
+      this.previewBtn.title = 'Pré-visualizar cena no editor (Espaço)';
+      this.previewBtn.setAttribute('aria-label', 'Play Preview');
+      ico.innerHTML = '<polygon points="7 5 19 12 7 19 7 5"/>';
       this.previewBtn.classList.remove('active');
       this.stopBtn.disabled = true;
     }

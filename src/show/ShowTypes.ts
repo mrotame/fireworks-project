@@ -50,6 +50,12 @@ export interface ShowCue {
   customAscentSec?: number;
   /** Optional custom post-burst afterglow duration in seconds ([0.35, 30.0]) */
   customAfterglowSec?: number;
+  /** Optional fixed horizontal launch origin on the ground line in [0.04, 0.96]; undefined = automatic from seed */
+  launchX?: number;
+  /** Optional fixed departure angle in degrees from vertical in [-60, +60] (0 = straight up); undefined = automatic from seed */
+  launchAngleDeg?: number;
+  /** Optional fixed lateral sway intensity in [0, 1] (0 = completely straight, 1 = max sway); undefined = automatic from seed */
+  swayIntensity?: number;
 }
 
 export interface TimelineViewState {
@@ -155,6 +161,17 @@ export const SHOW_LIMITS = {
   MAX_NORM_X: 0.96,
   MIN_NORM_Y: 0.06,
   MAX_NORM_Y: 0.82,
+  MIN_LAUNCH_X: 0.04,
+  MAX_LAUNCH_X: 0.96,
+  MIN_LAUNCH_ANGLE_DEG: -60,
+  MAX_LAUNCH_ANGLE_DEG: 60,
+  MIN_SWAY_INTENSITY: 0,
+  MAX_SWAY_INTENSITY: 1,
+  AUTO_LAUNCH_X_SPREAD: 0.06,
+  AUTO_LAUNCH_ANGLE_JITTER_DEG: 8,
+  AUTO_LAUNCH_ANGLE_MAX_DEG: 18,
+  AUTO_SWAY_MIN: 0.14,
+  AUTO_SWAY_MAX: 0.38,
   MIN_ASCENT_SEC: 0.25,
   MAX_ASCENT_SEC: 29.65,
   MIN_AFTERGLOW_SEC: 0.35,

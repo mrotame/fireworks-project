@@ -166,7 +166,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const headerView = new DataView(buf);
 
     expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('PYFW');
-    expect(headerView.getUint16(4, true)).toBe(3);
+    expect(headerView.getUint16(4, true)).toBe(4);
     const n = bytes.length;
     expect(
       String.fromCharCode(bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1])
@@ -215,9 +215,9 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     });
 
-    // Re-saving upgrades cleanly to v3
+    // Re-saving upgrades cleanly to v4
     const reEncoded = encodeFwFile(decoded);
-    expect(new DataView(reEncoded).getUint16(4, true)).toBe(3);
+    expect(new DataView(reEncoded).getUint16(4, true)).toBe(4);
     expect(decodeFwFile(reEncoded)).toEqual(decoded);
   });
 
@@ -292,6 +292,66 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const badHex = makeRichV2Project();
     badHex.cues[1].customColorHex = 'nope';
     expect(() => encodeFwFile(badHex)).toThrowError(FwFileError);
+  });
+
+  it('round-trips v4 trajectory and sway fields distinguishing explicit 0 from undefined auto mode and rejecting invalid values', () => {
+    const p = makeRichV2Project();
+    // Rocket cue-3 with explicit zero angle and zero sway (straight vertical) + fixed launchX
+    p.cues[2].launchX = 0.22;
+    p.cues[2].launchAngleDeg = 0;
+    p.cues[2].swayIntensity = 0;
+    // Rocket cue-4 with negative angle and max sway, launchX left automatic (undefined)
+    p.cues[3].launchAngleDeg = -48.5;
+    p.cues[3].swayIntensity = 1;
+
+    const encoded = encodeFwFile(p);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(4);
+    const decoded = decodeFwFile(encoded);
+
+    expect(decoded.cues[2].launchX).toBe(0.22);
+    expect(decoded.cues[2].launchAngleDeg).toBe(0);
+    expect(decoded.cues[2].swayIntensity).toBe(0);
+
+    expect(decoded.cues[3].launchX).toBeUndefined();
+    expect(decoded.cues[3].launchAngleDeg).toBe(-48.5);
+    expect(decoded.cues[3].swayIntensity).toBe(1);
+
+    // Mine cues remain without ascent trajectory fields
+    expect(decoded.cues[0].launchX).toBeUndefined();
+    expect(decoded.cues[0].launchAngleDeg).toBeUndefined();
+    expect(decoded.cues[0].swayIntensity).toBeUndefined();
+
+    // Rejects ascent trajectory fields on mine
+    const badMine = makeRichV2Project();
+    badMine.cues[0].swayIntensity = 0.5;
+    expect(() => encodeFwFile(badMine)).toThrowError(FwFileError);
+
+    // Rejects out-of-range angle or sway
+    const badAngle = makeRichV2Project();
+    badAngle.cues[2].launchAngleDeg = 95;
+    expect(() => encodeFwFile(badAngle)).toThrowError(FwFileError);
+
+    const badSway = makeRichV2Project();
+    badSway.cues[2].swayIntensity = 1.5;
+    expect(() => encodeFwFile(badSway)).toThrowError(FwFileError);
+
+    // Backward-compatible decoding of a v3 buffer (same payload without v4 flags)
+    const cleanV3Project = makeRichV2Project();
+    const v4Clean = encodeFwFile(cleanV3Project);
+    const v3Bytes = new Uint8Array(v4Clean.slice(0));
+    const v3View = new DataView(v3Bytes.buffer);
+    v3View.setUint16(4, 3, true); // rewrite header version to 3
+    const payloadLen = v3View.getUint32(8, true);
+    const crc = computeCrc32([
+      v3Bytes.subarray(4, 12),
+      v3Bytes.subarray(16, 16 + payloadLen),
+    ]);
+    v3View.setUint32(12, crc, true);
+    const decodedV3 = decodeFwFile(v3Bytes.buffer);
+    expect(decodedV3).toEqual(cleanV3Project);
+    expect(decodedV3.cues[2].launchX).toBeUndefined();
+    expect(decodedV3.cues[2].launchAngleDeg).toBeUndefined();
+    expect(decodedV3.cues[2].swayIntensity).toBeUndefined();
   });
 
   it('keeps legacy seeds stable across repeated opens', () => {
