@@ -1,0 +1,396 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CLIPBOARD_APP_ID,
+  CLIPBOARD_ENVELOPE_VERSION,
+  parseClipboardText,
+  serializeCuesToClipboard,
+} from '../../src/show/ShowClipboard';
+import { hexToRgb } from '../../src/show/SeededRandom';
+import { SHOW_LIMITS, ShowCue } from '../../src/show/ShowTypes';
+
+function makeCue(overrides: Partial<ShowCue> = {}): ShowCue {
+  return {
+    id: 'cue-1',
+    trackId: 'track-1',
+    type: 'peony',
+    colorPalette: 'gold',
+    seed: 42,
+    startTime: 2.5,
+    x: 0.5,
+    y: 0.3,
+    ...overrides,
+  };
+}
+
+function envelopeJson(cues: unknown[], extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    app: CLIPBOARD_APP_ID,
+    format: 'cues',
+    version: CLIPBOARD_ENVELOPE_VERSION,
+    cues,
+    ...extra,
+  });
+}
+
+function validCueRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    type: 'peony',
+    colorPalette: 'gold',
+    seed: 7,
+    startTime: 1.5,
+    x: 0.5,
+    y: 0.4,
+    ...overrides,
+  };
+}
+
+describe('ShowClipboard — roundtrip (contrato: serializar → desserializar)', () => {
+  it('serializes a selection and parses it back with semantic equality (ids are store-level, never in the payload)', () => {
+    const selection = [
+      makeCue({ id: 'cue-a', startTime: 2.5 }),
+      makeCue({
+        id: 'cue-b',
+        trackId: 'track-2',
+        type: 'willow',
+        colorPalette: 'custom',
+        customColorHex: '#ff8800',
+        seed: 999999,
+        startTime: 4,
+        x: 0.62,
+        y: 0.45,
+        swayIntensity: 0.3,
+      }),
+    ];
+
+    const text = serializeCuesToClipboard(selection);
+    const result = parseClipboardText(text);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.format).toBe('cues');
+    expect(result.envelope.version).toBe(1);
+    expect(result.envelope.cues).toHaveLength(2);
+    expect(result.envelope.cues[0]).toEqual({
+      type: 'peony',
+      colorPalette: 'gold',
+      seed: 42,
+      startTime: 2.5,
+      x: 0.5,
+      y: 0.3,
+    });
+    expect(result.envelope.cues[1]).toEqual({
+      type: 'willow',
+      colorPalette: 'custom',
+      customColorHex: '#ff8800',
+      seed: 999999,
+      startTime: 4,
+      x: 0.62,
+      y: 0.45,
+      swayIntensity: 0.3,
+    });
+  });
+
+  it('never serializes id/trackId — those are always regenerated at paste time', () => {
+    const text = serializeCuesToClipboard([makeCue()]);
+    expect(text).not.toContain('"id"');
+    expect(text).not.toContain('"trackId"');
+    const parsed = JSON.parse(text) as { cues: Array<Record<string, unknown>> };
+    expect(Object.keys(parsed.cues[0]).sort()).toEqual(
+      ['colorPalette', 'seed', 'startTime', 'type', 'x', 'y'].sort()
+    );
+  });
+
+  it('roundtrips optional trajectory/timing fields faithfully', () => {
+    const cue = makeCue({
+      type: 'palm',
+      customAscentSec: 1.25,
+      customAfterglowSec: 4.5,
+      launchX: 0.3,
+      launchAngleDeg: -12,
+      swayIntensity: 0.8,
+    });
+    const result = parseClipboardText(serializeCuesToClipboard([cue]));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.cues[0]).toMatchObject({
+      customAscentSec: 1.25,
+      customAfterglowSec: 4.5,
+      launchX: 0.3,
+      launchAngleDeg: -12,
+      swayIntensity: 0.8,
+    });
+  });
+});
+
+describe('ShowClipboard — envelope-level rejections (atômicas)', () => {
+  it('rejects empty/non-text clipboard content', () => {
+    const result = parseClipboardText('   ');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('INVALID_JSON');
+  });
+
+  it('rejects malformed JSON', () => {
+    const result = parseClipboardText('{app: "pyrolab", oops');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('INVALID_JSON');
+  });
+
+  it('rejects payloads from other apps (app mismatch)', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw()], { app: 'outro-app' })
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('NOT_PYROLAB');
+  });
+
+  it('rejects future versions with the contract toast message', () => {
+    const result = parseClipboardText(
+      JSON.stringify({
+        app: CLIPBOARD_APP_ID,
+        format: 'cues',
+        version: 2,
+        cues: [validCueRaw()],
+      })
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('FUTURE_VERSION');
+    expect(result.message).toContain('versão futura');
+  });
+
+  it('rejects non-integer and outdated versions', () => {
+    for (const version of [0, -1, 1.5, '1']) {
+      const result = parseClipboardText(
+        JSON.stringify({ app: CLIPBOARD_APP_ID, format: 'cues', version, cues: [] })
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('INVALID_ENVELOPE');
+    }
+  });
+
+  it('rejects the layer format until T024 lands, with a dedicated reason', () => {
+    const result = parseClipboardText(
+      JSON.stringify({ app: CLIPBOARD_APP_ID, format: 'layer', version: 1 })
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('UNSUPPORTED_FORMAT');
+  });
+
+  it('rejects missing/unknown format and non-array or empty cues', () => {
+    const noFormat = parseClipboardText(
+      JSON.stringify({ app: CLIPBOARD_APP_ID, version: 1, cues: [validCueRaw()] })
+    );
+    expect(noFormat.ok).toBe(false);
+    if (noFormat.ok) return;
+    expect(noFormat.reason).toBe('INVALID_ENVELOPE');
+
+    const badFormat = parseClipboardText(
+      JSON.stringify({ app: CLIPBOARD_APP_ID, format: 'show', version: 1, cues: [] })
+    );
+    expect(badFormat.ok).toBe(false);
+    if (badFormat.ok) return;
+    expect(badFormat.reason).toBe('INVALID_ENVELOPE');
+
+    const notArray = parseClipboardText(
+      JSON.stringify({ app: CLIPBOARD_APP_ID, format: 'cues', version: 1, cues: {} })
+    );
+    expect(notArray.ok).toBe(false);
+    if (notArray.ok) return;
+    expect(notArray.reason).toBe('INVALID_ENVELOPE');
+
+    const empty = parseClipboardText(
+      JSON.stringify({ app: CLIPBOARD_APP_ID, format: 'cues', version: 1, cues: [] })
+    );
+    expect(empty.ok).toBe(false);
+    if (empty.ok) return;
+    expect(empty.reason).toBe('INVALID_ENVELOPE');
+  });
+
+  it('ignores unknown extra fields at envelope level (evolution tolerance)', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw()], { futureField: { a: 1 }, source: 'janela-2' })
+    );
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe('ShowClipboard — cue-level validation (uma rejeição atômica por regra da tabela)', () => {
+  it('rejects unknown firework type', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw({ type: 'nova-categoria' })])
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('INVALID_CUE');
+    expect(result.detail?.field).toBe('type');
+    expect(result.detail?.cueIndex).toBe(0);
+  });
+
+  it('rejects unknown color palette', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw({ colorPalette: 'neon' })])
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.detail?.field).toBe('colorPalette');
+  });
+
+  it('requires customColorHex for the custom palette and rejects invalid hex', () => {
+    const missing = parseClipboardText(
+      envelopeJson([validCueRaw({ colorPalette: 'custom' })])
+    );
+    expect(missing.ok).toBe(false);
+    if (missing.ok) return;
+    expect(missing.detail?.field).toBe('customColorHex');
+
+    const invalid = parseClipboardText(
+      envelopeJson([validCueRaw({ colorPalette: 'custom', customColorHex: '#12GHIJ' })])
+    );
+    expect(invalid.ok).toBe(false);
+    if (invalid.ok) return;
+    expect(invalid.detail?.field).toBe('customColorHex');
+  });
+
+  it('normalizes #rgb shorthand and applies the luminance floor to dark custom colors', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw({ colorPalette: 'custom', customColorHex: '#F0A' })])
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.cues[0].customColorHex).toBe('#ff00aa');
+
+    const dark = parseClipboardText(
+      envelopeJson([validCueRaw({ colorPalette: 'custom', customColorHex: '#010203' })])
+    );
+    expect(dark.ok).toBe(true);
+    if (!dark.ok) return;
+    const floored = dark.envelope.cues[0].customColorHex as string;
+    expect(floored).toMatch(/^#[0-9a-f]{6}$/);
+    const rgb = hexToRgb(floored);
+    expect(Math.max(rgb.r, rgb.g, rgb.b)).toBeGreaterThanOrEqual(0.3 - 1e-6);
+  });
+
+  it('keeps already-bright custom colors unchanged through the floor', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw({ colorPalette: 'custom', customColorHex: '#ff8800' })])
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.cues[0].customColorHex).toBe('#ff8800');
+  });
+
+  it('rejects seeds outside [MIN_SEED, MAX_SEED] or non-integers', () => {
+    for (const seed of [0, -3, SHOW_LIMITS.MAX_SEED + 1, 2.5, '7']) {
+      const result = parseClipboardText(envelopeJson([validCueRaw({ seed })]));
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('INVALID_CUE');
+      expect(result.detail?.field).toBe('seed');
+    }
+  });
+
+  it('accepts boundary seeds', () => {
+    for (const seed of [SHOW_LIMITS.MIN_SEED, SHOW_LIMITS.MAX_SEED]) {
+      const result = parseClipboardText(envelopeJson([validCueRaw({ seed })]));
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  it('rejects negative startTime but accepts unbounded large values (FR-025)', () => {
+    const negative = parseClipboardText(
+      envelopeJson([validCueRaw({ startTime: -0.5 })])
+    );
+    expect(negative.ok).toBe(false);
+    if (negative.ok) return;
+    expect(negative.detail?.field).toBe('startTime');
+
+    const huge = parseClipboardText(
+      envelopeJson([validCueRaw({ startTime: 99999 })])
+    );
+    expect(huge.ok).toBe(true);
+  });
+
+  it('clamps x/y into normalized ranges instead of rejecting (contract rule)', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw({ x: 1.5, y: -0.2 })])
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.cues[0].x).toBe(SHOW_LIMITS.MAX_NORM_X);
+    expect(result.envelope.cues[0].y).toBe(SHOW_LIMITS.MIN_NORM_Y);
+  });
+
+  it('rejects non-numeric x/y', () => {
+    const badX = parseClipboardText(envelopeJson([validCueRaw({ x: 'meio' })]));
+    expect(badX.ok).toBe(false);
+    if (badX.ok) return;
+    expect(badX.detail?.field).toBe('x');
+
+    const badY = parseClipboardText(envelopeJson([validCueRaw({ y: null })]));
+    expect(badY.ok).toBe(false);
+    if (badY.ok) return;
+    expect(badY.detail?.field).toBe('y');
+  });
+
+  it('rejects optional numeric fields outside their ranges', () => {
+    const cases: Array<[string, unknown]> = [
+      ['customAscentSec', SHOW_LIMITS.MAX_ASCENT_SEC + 1],
+      ['customAfterglowSec', SHOW_LIMITS.MIN_AFTERGLOW_SEC - 0.1],
+      ['launchX', SHOW_LIMITS.MAX_LAUNCH_X + 0.05],
+      ['launchAngleDeg', SHOW_LIMITS.MAX_LAUNCH_ANGLE_DEG + 5],
+      ['swayIntensity', 1.2],
+    ];
+    for (const [field, value] of cases) {
+      const result = parseClipboardText(envelopeJson([validCueRaw({ [field]: value })]));
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('INVALID_CUE');
+      expect(result.detail?.field).toBe(field);
+    }
+  });
+
+  it('normalizes mine ascent to 0 (mirrors ShowStore.addCue)', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw({ type: 'mine', customAscentSec: 5 })])
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.cues[0].customAscentSec).toBe(0);
+  });
+
+  it('rejects non-object cue items', () => {
+    const result = parseClipboardText(envelopeJson(['peony']));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('INVALID_CUE');
+    expect(result.detail?.cueIndex).toBe(0);
+  });
+
+  it('is ATOMIC: one invalid cue rejects the entire payload, no partial results', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw(), validCueRaw({ seed: 0 }), validCueRaw()])
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('INVALID_CUE');
+    expect(result.detail?.cueIndex).toBe(1);
+    // No envelope/success payload leaked alongside the failure.
+    expect('envelope' in result).toBe(false);
+  });
+
+  it('ignores unknown extra fields inside cues', () => {
+    const result = parseClipboardText(
+      envelopeJson([validCueRaw({ layerName: 'Camada X', futureFlag: true })])
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(Object.keys(result.envelope.cues[0]).sort()).toEqual(
+      ['colorPalette', 'seed', 'startTime', 'type', 'x', 'y'].sort()
+    );
+  });
+});
