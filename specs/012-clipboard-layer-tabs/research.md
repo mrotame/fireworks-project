@@ -1,0 +1,75 @@
+# Research: Clipboard JSON entre janelas + abas de camadas (012)
+
+Fase 0 do `/speckit-plan`. Nenhuma `[NEEDS CLARIFICATION]` restou da spec (Q1–Q7 resolvidas em `## Clarifications`); esta fase resolve as decisões técnicas e de plataforma necessárias ao desenho. Formato: **Decision / Rationale / Alternatives considered**.
+
+## R1 — Undo global por snapshot estrutural (não command pattern)
+
+- **Decision**: `Ctrl+Z` restaura o último estado **estrutural** do projeto (título, duração, settings, camadas, faixas, cues) capturado com `structuredClone` antes de cada mutação do usuário. Módulo novo e puro: `src/show/UndoHistory.ts`.
+- **Rationale**: as ~20 entradas de mutação do `ShowStore` (`addCue`, `updateCue`, `moveCueNonOverlapping`, `duplicateCue`, `removeCue`, `resizeCueDuration`, `addLayer`, `removeLayer`, `renameLayer/Track`, `toggleLayer*`, `setLayerLaunchDepth`, `setTitle`, `setDuration`, `updateSettings`, …) todas convergem em um punhado de pontos de UI. Um command pattern exigiria operação inversa + registro em cada ponto; o snapshot exige apenas "capturar antes de mutar" nos entry points de UI. A restauração reaproveita a semântica de `ShowStore.loadProject` (clone defensivo + sanitização + `dirty=false` + `emit`). Restaurações < 200 ms para shows de milhares de cues são factíveis (clone de objetos planos pequenos).
+- **Alternatives considered**: command pattern com inversas por operação (rejeitado: escopo de refactor muito maior e risco de inversas incorretas em 20+ mutações); patches estruturais/diff JSON (rejeitado: frágil para reordenação de arrays e remoções em massa).
+
+## R2 — Política do histórico: piso de 50 ações + orçamento de memória; view fora do undo
+
+- **Decision**: o `UndoHistory` mantém no máximo ~50 entradas ou um orçamento de ~256 MB (o que ocorrer primeiro), com **evicção das entradas mais antigas apenas quando o piso de 50 for alcançado** (FR-008: "ao menos 50 ações" + limite por orçamento). Estimativa de custo por snapshot via `JSON.stringify(project).length × 2` (heurística barata, computada na captura). Captura única por ação de UI: **drags colapsam em uma entrada** (captura no primeiro movimento após pointerdown, commit no pointerup). Estado puramente de visão (playhead, zoom, altura da timeline, aba ativa) **não** entra no histórico; ao desfazer, a view atual é preservada e a seleção é restaurada por id apenas se os ids ainda existirem. `loadProject`/`resetNew` limpam o histórico.
+- **Rationale**: FR-009 exige que view não participe do undo; o piso de 50 é letra da lei da spec, então ele tem precedência sobre o orçamento quando conflitam (shows extremos com dezenas de milhares de cues podem estourar o orçamento — trade-off aceito pela decisão do usuário de "sem teto" na Q6/FR-025).
+- **Alternatives considered**: orçamento acima do piso (rejeitado: violaria o "ao menos 50"); sem limite de memória (rejeitado: risco real de OOM em sessões longas); undo por comandos (ver R1).
+
+## R3 — Transporte do clipboard: Async Clipboard API com `text/plain`
+
+- **Decision**: copiar = `navigator.clipboard.writeText(JSON.stringify(envelope))` dentro do gesto de teclado `Ctrl+C`; colar = `navigator.clipboard.readText()` chamado **sincronamente dentro do keydown** `Ctrl+V`. Erros `NotAllowedError`/`SecurityError` viram toast orientando o usuário (conceder permissão de área de transferência / repetir o Ctrl+V). Nada de fallback via `document.execCommand('paste')`.
+- **Rationale**: é o único caminho web-padrão para ler a área de transferência. Escrita: Chrome ≥ 107 concede *clipboard-sanitized-write* automaticamente para documento focado e o keydown fornece transient activation; Firefox exige transient activation (o keydown atende). Leitura: no Chrome, `readText()` sem permissão concedida dispara o prompt de permissão `clipboard-read` (concedível uma vez/para sempre); no Firefox 125+, o gesto de colar exibe o prompt temporário de "Colar" — ambos são comportamentos nativos esperados e devem ser cobertos no quickstart. O envelope JSON em texto puro também é legível se colado em outro app (dano nulo). Entre duas janelas do mesmo app o clipboard do SO é compartilhado — requisito "entre janelas" atendido sem infra adicional.
+- **Alternatives considered**: `execCommand('paste')` com textarea oculta (rejeitado: bloqueado por segurança em Chrome/Firefox modernos); custom URL scheme/handlers (rejeitado: não local-first, adiciona registro no SO); File System Access API como transporte (rejeitado: exige escolha manual de arquivo a cada transferência, não cobre "entre janelas" com Ctrl+V).
+
+## R4 — Modelo de multi-seleção: `selectedCueIds: string[]` substituindo `selectedCueId`
+
+- **Decision**: `TimelineViewState.selectedCueId: string | null` vira `selectedCueIds: string[]` (ordem estável; a **primária** é o último elemento clicado). Accessors no store: `getPrimarySelectedCue()`, `isSelected(cueId)`. Interação: clique simples seleciona um (limpa os demais); Shift+clique adiciona/remove do conjunto; arrasto do mouse sobre as lanes desenha um **marquee** que seleciona blocos intersectados (estende o handler de clique-em-vazio já existente em `TimelineView.ts:551`, que hoje apenas limpa a seleção); arrastar um bloco da seleção move a seleção inteira.
+- **Rationale**: estado único elimina dessincronização entre "seleção primária" e "lista"; ordenação importa para determinismo do inspector e do `.fw`; o marquee reusa a superfície de ponteiro já existe em `lanesEl`. Persistência no `.fw` v7 como lista (contrato `contracts/fw-format-v7.md`).
+- **Alternatives considered**: manter `selectedCueId` + array extra (rejeitado: dois estados sempre precisariam de sync); `Set<string>` em view state (rejeitado: serialização JSON e ordem da primária mais trabalhosas).
+
+## R5 — Movimento rígido de N cues (FR-023)
+
+- **Decision**: `moveCues(ids, deltaSec)` no store aplica, em ordem crescente de `startTime`, o mesmo delta temporal a cada cue selecionado usando a lógica **já testada** de `moveCueNonOverlapping` (resolução de colisão por flush de candidatos na faixa de destino da camada ativa); cues já movidos na mesma operação servem de obstáculo para os seguintes. O resultado é **uma única entrada de undo**.
+- **Rationale**: reaproveita a lógica de ocupação exclusiva testada em vez de inventar resolução analítica conjunta; preserva o invariante "duas metades nunca se sobrepõem" por construção.
+- **Alternatives considered**: empurrar todos os cues rigidamente com detecção global de colisão (rejeitado: duplicaria lógica existente e arriscaria divergir do comportamento single-cue testado).
+
+## R6 — Âncora de colagem e alocação de faixas (FR-004/FR-019/Q2)
+
+- **Decision**: colagem de **seleção** (`format: "cues"`) → o menor `startTime` do payload é remontado para `playheadSec`; os intervalos relativos entre cues são preservados. Colagem de **camada inteira** (`format: "layer"`, FR-019) → cria **nova** camada (não mescla) com clone fiel dos tempos **absolutos** (Q2). Alocação de faixas via `findTrackForSkyDrop` existente, que **já aceita `preferredLayerId`** (`ShowStore.ts:917`): a UI passa a camada ativa da aba; se não couber, cria faixa nova nessa camada; nunca salta entre camadas (regra do usuário). Encaixe automático de duração: `addCue` já chama `ensureDurationFits`, então colar herda a auto-extensão do show.
+- **Rationale**: zero mudança na assinatura de `findTrackForSkyDrop`; o MCP headless continua omitindo `preferredLayerId` e mantém o comportamento "primeira camada visível" (FR-020) sem tocar em código.
+- **Alternatives considered**: colar sempre no cursor do mouse (rejeitado: spec fixou playhead/primeira faixa livre da camada ativa); colar camada mesclando na ativa (rejeitado explicitamente pela Q3/FR-019).
+
+## R7 — Abas de camadas: `LayerTabsBar.ts` + reordenação DnD nativa
+
+- **Decision**: novo módulo UI `src/ui/LayerTabsBar.ts`, composto pelo `main.ts`, posicionado no canto inferior direito da área do Planejador (acima/na borda da timeline). Renderiza uma aba por camada na **ordem canônica** de `project.layers`; somente a aba ativa renderiza seus blocos na timeline. Overflow: scroll horizontal (roda do mouse converte `deltaY` em `scrollLeft`) com rótulos completos + auto-scroll da aba ativa para visão (`scrollIntoView({ inline: 'nearest' })`, FR-024). Camada oculta: aba esmaecida com badge de olho desligado. Botão "+" cria camada e a torna ativa. Reordenação (FR-026): HTML5 drag-and-drop nativo (`draggable` nas abas, indicador de drop entre abas, `drop` → `store.moveLayer(layerId, toIndex)`). Recolher/expandir por camada perde função com uma camada por vez — campo permanece no formato para compatibilidade; controles migram adaptados (FR-013).
+- **Rationale**: DnD nativo dá auto-scroll durante o arraste, preview e acessibilidade sem código próprio de ponteiro; a timeline continua sendo a única superfície de edição (decisão do usuário: "única coisa que estamos alterando é a barra da timeline").
+- **Alternatives considered**: reordenação com pointer events customizados (rejeitado: reimplementaria o que o nativo resolve); persistir ordem ativa por índice no `.fw` (rejeitado: quebraria com reordenação — id é robusto, ver R8).
+
+## R8 — `.fw` v7: view state estendido, sem novos flag bits
+
+- **Decision**: bump de versão (`FORMAT_VERSION_V6` → `V7`, `uint16` no offset 4 do cabeçalho). No ramo v7 do payload, o bloco de view state passa a gravar, além dos campos existentes: `activeLayerId` como string (`''` → fallback para a primeira camada no decode) e `selectedCueIds` como `uint16` de contagem + N strings (substitui o `selectedCueId` único). Nenhuma flag nova é necessária (os bits 0x01–0x20 continuam usados apenas pelas settings). Decoders v1–v6 permanecem byte-a-byte idênticos; mapeamento único→lista na borda. Os asserts de `MAX_CUES` no encode (~linha 327) e nos decoders (~linhas 603/804) são **removidos em todas as versões**: arquivos antigos com > 2000 cues nunca existiram (o encoder os rejeitava), logo a compatibilidade não é afetada.
+- **Rationale**: versão no cabeçalho já discrimina layout; adicionar campos ao fim do bloco de view state do ramo v7 não altera offsets dos demais dados. Persistir `activeLayerId` por **id** (não índice) sobrevive à reordenação do FR-026.
+- **Alternatives considered**: persistir aba ativa por índice (rejeitado: ordem muda com DnD); manter `selectedCueId` e acrescentar lista extra (rejeitado: estado redundante).
+
+## R9 — Remoção completa do teto `MAX_CUES` (FR-025)
+
+- **Decision**: remover a constante `SHOW_LIMITS.MAX_CUES` (`ShowTypes.ts:170`) e todos os pontos de enforcement: guard em `ShowStore.addCue` (~linha 1052), erros `MAX_CUES_EXCEEDED` em `ShowSession.ts` (~1052/~1225), recusa de lotes excedentes em `ShowChoreography.ts` (~673/~709), asserts em `FwFormat.ts` (~327/603/804) e o espelho `maxCues` do catálogo MCP (`FireworkCatalog.ts:610` + tipos + teste `firework-catalog.test.ts:71`). Limites que **permanecem**: duração 5–3600 s, seed, coordenadas normalizadas, comprimentos de nome, camadas/faixas 65535 (binário `uint16`) e corpo HTTP de 2 MB da ponte local.
+- **Rationale**: decisão explícita do usuário ("remover o limite completamente"; era guard acidental do MVP — introduzido no commit `6859c93`, sem justificativa técnica). O `.fw` grava `cueCount` como `uint32` e a engine limita faíscas simultâneas, não cues totais. Sem teto, o paste gigante de um agente deixa de ter guard-rail — mitigado pelo feedback claro de contagem já exigido na spec e pelo orçamento do undo (R2).
+- **Alternatives considered**: teto de sanidade (~50k) recomendado pelo assistente (rejeitado pelo usuário); manter apenas no encoder (rejeitado: incoerente com "sem teto").
+
+## R10 — Ctrl+PageUp/PageDown é reservado pelo navegador → alternativa equivalente documentada
+
+- **Decision**: manter `Alt+1..9` como atalho global de abas (FR-014, funciona em todos os alvos) e implementar navegação sequencial anterior/próxima com: (a) botões ‹ › nas bordas da barra; (b) scroll horizontal na roda do mouse; (c) **PageUp/PageDown "pelos" com escopo de foco** — ativos apenas quando a barra de abas ou a timeline têm foco de teclado (a tecla nua chega à página e `preventDefault` evita surpresa de scroll); (d) listener **oportunistico** para `Ctrl+PageUp/Down` (se alguma plataforma/os entregar o evento à página, ele é tratado com `preventDefault`; nunca depender dele).
+- **Rationale**: verificação de plataforma desta fase confirma que navegadores reservam Ctrl+PageUp/PageDown para trocar abas do navegador e **não entregam confiavelmente o evento à página** (Chrome nem faz dispatch; Firefox intercepta em nível de browser; `preventDefault` é ineficaz). Fontes: análise do devicetests.com sobre limitações de teclado web; StackOverflow ("Ctrl+PageUp not working on web page"); Streamlit community #15216; Mozilla Bugzilla 1008772. O edge case da spec já previa exatamente este desfecho: "a fase de plano deve validar e, se necessário, documentar uma alternativa equivalente" — este é esse registro.
+- **Alternatives considered**: `Ctrl+Shift+PageUp/Down` (rejeitado: também reservado — Firefox move abas); depender só de Alt+1..9 (rejeitado: não cobre > 9 abas nem navegação sequencial); bind global de PageUp/PageDown sem foco (rejeitado: sequestro de teclas inesperado).
+
+## R11 — `duplicate_layer` no domínio e no MCP (FR-022) + paste de camada (FR-019)
+
+- **Decision**: operação pura `ShowStore.duplicateLayer(layerId): ShowLayer | null` — clona camada, faixas e cues com ids regenerados (`generateUniqueId`), posiciona a nova camada **imediatamente após a original** na ordem canônica, nome = `<original> cópia` truncado a `MAX_LAYER_NAME_LEN` com sufixo numérico único em colisão. A tool MCP `duplicate_layer` (18ª de `createMcpServer.ts`) é uma chamada única e atômica sobre `ShowSession`; erro estruturado `LAYER_NOT_FOUND` quando não existe. O paste de camada inteira do UI (FR-019) reutiliza o mesmo clone via `ShowClipboard.ts` (deserializar envelope → nova camada). Undo do bridge MCP permanece intocado (FR-021).
+- **Rationale**: uma única operação de domínio cobrindo UI e MCP garante paridade de comportamento (exigência da Q3) e testabilidade pura.
+- **Alternatives considered**: tool MCP compondo `add_layer` + `add_cues` em várias chamadas (rejeitado: não atômico, viola FR-022).
+
+## R12 — Seleção atravessa troca de aba (FR-017)
+
+- **Decision**: a seleção (`selectedCueIds`) persiste ao trocar de aba. Como a timeline só renderiza cues da camada ativa, seleção de fora da aba exibida não aparece como blocos — o **inspetor** passa a mostrar a camada dona da seleção e marca "camada oculta"/fora da aba ativa quando aplicável (padrão visual esmaecido já existente para camadas ocultas). Marcadores do `SkyStageOverlay` permanecem inalterados (decisão do usuário).
+- **Rationale**: atende FR-017 ("manter seleção + inspetor indica camada") sem ambiguidade na superfície de edição.
+- **Alternatives considered**: limpar seleção ao trocar de aba (rejeitado: Q1 escolheu manter); renderizar marcadores de todas as camadas (rejeitado: decisão explícita do usuário).
