@@ -19,6 +19,7 @@
 - Q3 (`FR-022`): Paridade MCP — incluir capacidade programática de duplicar camada inteira nesta feature? → A: **Sim** — ferramenta MCP dedicada que reaproveita a mesma operação de domínio da UI (1 chamada atômica). Demais decisões de paridade permanecem: encaixe headless na primeira camada visível (FR-020) e mecanismo de undo do bridge inalterado (FR-021).
 - Q4 (`FR-023`): Com a multi-seleção ativa, o que acontece com as operações já existentes — excluir (`Delete`/`Backspace`), duplicar (`Ctrl+D`) e arrastar para mover? → A: **Todas as operações agem sobre a seleção inteira**, inclusive arrastar/mover vários blocos de uma só vez (movimento rígido que preserva os espaçamentos relativos, respeitando a ocupação exclusiva de faixas na camada ativa).
 - Q5 (`FR-024`): Com mais camadas do que cabem na largura, como a barra de abas deve se comportar? → A: **Scroll horizontal** mantendo rótulos completos (roda do mouse/arraste), com auto-scroll até deixar a aba ativa visível ao trocar de camada por qualquer meio.
+- Q6 (`FR-006`/`FR-025`): O que fazer sobre o teto `MAX_CUES=2000` ao colar/duplicar em lote? → A: **Remover o limite completamente** (contrato "sem teto"): era guard arbitrário do MVP sem justificativa técnica — o `.fw` já grava a contagem de cues em `uint32` e os pools da engine limitam faíscas simultâneas, não cues totais. Colar, duplicar camada e coreografias ficam sem teto de contagem; guards explícitos alternativos desta feature: undo com orçamento de memória (FR-008) e o limite de corpo de 2 MB da ponte local permanece.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -39,6 +40,7 @@ No Planejador, o usuário seleciona um ou mais blocos da timeline e os copia com
 5. **Given** há uma seleção ativa, **When** o usuário pressiona `Esc` ou clica em área vazia da timeline, **Then** a seleção é limpa e o destaque visual desaparece.
 6. **Given** há 5 blocos selecionados, **When** o usuário pressiona `Delete`, **Then** os 5 blocos são excluídos de uma só vez e um único `Ctrl+Z` restaura todos (Clarifications Q4).
 7. **Given** há 3 blocos com espaçamentos temporais distintos selecionados, **When** o usuário arrasta um deles para outro instante e solta o botão, **Then** os 3 se movem juntos preservando os espaçamentos relativos; conflitos no destino são acomodados em faixas distintas da mesma camada (ocupação exclusiva), sem migrar para outra camada.
+8. **Given** o projeto já contém mais de 2000 elementos e o usuário cola um lote de 50, **When** o paste é executado, **Then** os 50 elementos são colados integralmente — sem qualquer rejeição por contagem (FR-025) — e um único `Ctrl+Z` reverte o lote.
 
 ---
 
@@ -120,7 +122,7 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 - **Arraste múltiplo com colisão no destino**: mover vários blocos selecionados para uma região já ocupada MUST redistribuir os conflitantes em faixas distintas da mesma camada (ocupação exclusiva), preservando o espaçamento relativo entre eles; nunca migra para outra camada e conta como uma única ação de desfazer.
 - **Clipboard com conteúdo não-PyroLab ou JSON corrompido/incompleto**: `Ctrl+V` não altera o show, informa discretamente e mantém a seleção anterior intacta.
 - **Valores válidos em formato porém fora dos limites do projeto** (seed, durações, coordenadas): corrigidos para os limites vigentes ou payload rejeitado com mensagem; nenhum estado inválido entra no show.
-- **Paste excedendo o limite máximo de elementos do projeto (2000)**: colagem parcial com feedback claro do que foi colado e do que excedeu — ou rejeição total, desde que a mensagem seja inequívoca (decidir na fase de plano, mantendo o show válido em qualquer caso).
+- **Lote gigante sem teto de contagem**: colar/duplicar milhares de elementos não é rejeitado por contagem (FR-025) — o paste conclui respeitando ocupação exclusiva e os limites restantes (durações/seed/coordenadas), e o histórico aplica orçamento de memória (FR-008) em vez de crescer sem limite; a ponte local mantém o corpo máximo de 2 MB.
 - **`Ctrl+Z` com histórico vazio**: nada acontece, sem erro; não há "desfazer" de mudança de aba/scroll/zoom.
 - **Troca de show (Novo/Abrir/drag-and-drop de `.fw`)**: histórico de desfazer reinicia; seleções e estado de paste anterior são descartados.
 - **Camada ativa salva que deixou de existir** (arquivo editado externamente): fallback para a primeira camada, sem erro.
@@ -141,13 +143,13 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 - **FR-003**: Com uma ou mais seleções ativas, `Ctrl+C` MUST copiar os elementos selecionados para a área de transferência do sistema; sem seleção ativa, `Ctrl+C` MUST copiar a camada de trabalho inteira (ver FR-018).
 - **FR-004**: `Ctrl+V` MUST colar os elementos copiados ancorados no instante atual do cursor de tempo, preservando o espaçamento temporal relativo entre os elementos copiados.
 - **FR-005**: O paste MUST usar a primeira faixa livre da camada de trabalho (camada ativa na barra de abas), criando faixas novas quando necessário e NUNCA distribuindo elementos entre camadas diferentes; elementos colados que se sobrepõem no tempo MUST ocupar faixas distintas (ocupação exclusiva).
-- **FR-006**: O paste MUST respeitar todos os limites vigentes do projeto (máximo de elementos, durações, seed, coordenadas) e produzir feedback discreto do resultado da operação.
+- **FR-006**: O paste MUST respeitar todos os limites vigentes do projeto (durações, seed, coordenadas) e produzir feedback discreto do resultado da operação; não existe teto de contagem de elementos para colar/duplicar (ver FR-025). A operação em lote conta como uma única ação de desfazer.
 - **FR-023**: Com uma ou mais seleções ativas, as operações de edição MUST agir sobre TODOS os elementos selecionados: excluir (`Delete`/`Backspace`), duplicar (`Ctrl+D`) e arrastar/mover. O movimento múltiplo MUST ser rígido (preservar o espaçamento temporal relativo entre os blocos) e MUST respeitar a ocupação exclusiva de faixas na camada ativa — elementos que ficarem sobrepostos no destino MUST ocupar faixas distintas, criadas quando necessário, sem migrar para outra camada. Cada operação em lote conta como uma única ação no histórico de desfazer (Clarifications Q4).
 
 **Desfazer global (US2)**
 
 - **FR-007**: O sistema MUST oferecer desfazer global via `Ctrl+Z` cobrindo todas as ações de edição do Planejador (criar/excluir/duplicar/mover/redimensionar/editar propriedades de elementos, colagens em lote, criação/edição/exclusão/reordenação de camadas e faixas), restaurando o estado exato anterior à ação.
-- **FR-008**: Operações contínuas (arrastos e redimensionamentos por arraste) MUST contar como uma única ação recuperável registrada ao concluir o arraste; o histórico MUST suportar ao menos 50 ações e MUST ser reiniciado ao criar ou abrir outro show.
+- **FR-008**: Operações contínuas (arrastos e redimensionamentos por arraste) MUST contar como uma única ação recuperável registrada ao concluir o arraste; o histórico MUST suportar ao menos 50 ações, MUST ser reiniciado ao criar ou abrir outro show e MUST limitar seu consumo de memória por orçamento — evictando os estados mais antigos quando o orçamento for atingido — porque, sem teto de contagem de elementos (FR-025), snapshots de shows muito grandes podem ser caros (Clarifications Q6).
 - **FR-009**: Estado puramente de visão (scroll, zoom, cursor de tempo, aba ativa) NÃO MUST fazer parte do histórico de desfazer; com histórico vazio, `Ctrl+Z` não produz efeito nem erro.
 
 **Formato interoperável de área de transferência (US3)**
@@ -174,7 +176,11 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 
 - **FR-020**: As regras de encaixe automático do MCP MUST permanecerem determinísticas e inalteradas por esta feature: quando camada/faixa são omitidas, o encaixe continua mirando a primeira camada visível (regra headless), jamais dependa de qual aba está ativa no navegador; a interface MCP não ganha conceito de "aba ativa".
 - **FR-021**: O histórico global de desfazer do editor MUST ser independente do mecanismo de desfazer existente da ponte local MCP (snapshot + ação "Desfazer" no bridge/Toast), que permanece inalterado; alterações originadas via ponte não devem corromper nem ser revertidas pelo `Ctrl+Z` do editor de forma inesperada.
-- **FR-022**: A paridade MCP MUST incluir capacidade programática de **duplicar camada inteira** (Clarifications Q3): ferramenta dedicada que reaproveita a mesma operação de domínio da UI, criando em uma única chamada atômica uma nova camada com nome, visibilidade, profundidade própria, faixas e elementos da origem (clone fiel dos tempos absolutos), regenerando identificadores internos; MUST respeitar os limites vigentes do projeto (máximo de camadas/faixas/elementos) e reportar erro estruturado e acionável quando a camada de origem não existir ou os limites forem excedidos.
+- **FR-022**: A paridade MCP MUST incluir capacidade programática de **duplicar camada inteira** (Clarifications Q3): ferramenta dedicada que reaproveita a mesma operação de domínio da UI, criando em uma única chamada atômica uma nova camada com nome, visibilidade, profundidade própria, faixas e elementos da origem (clone fiel dos tempos absolutos), regenerando identificadores internos; MUST respeitar os limites vigentes do projeto (máximo de camadas/faixas — contagem de elementos sem teto, ver FR-025) e reportar erro estruturado e acionável quando a camada de origem não existir ou os limites remanescentes forem excedidos.
+
+**Sem teto de contagem de elementos (Clarifications Q6)**
+
+- **FR-025**: Esta feature MUST remover o teto de contagem de elementos (`SHOW_LIMITS.MAX_CUES = 2000`, guard arbitrário do MVP sem justificativa técnica — a contagem de cues no `.fw` já é `uint32` e os pools da engine limitam faíscas simultâneas, não cues totais): colar, duplicar camada, `add_cues`, compositores coreográficos e as validações de encode/decode do `.fw` deixam de rejeitar por contagem total (contrato "sem teto"). Limites reais permanecem (camadas/faixas `65535`, duração `5–3600s`) e o catálogo MCP (`get_pyrolab_catalog`) MUST deixar de anunciar teto de cues; nenhum ajuste estrutural no `.fw` é necessário para isso — a nova versão do formato segue valendo apenas pela camada ativa (FR-015) (Clarifications Q6).
 
 ### Key Entities
 
@@ -182,14 +188,14 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 - **Payload de área de transferência**: texto JSON versionado que transporta conteúdo autoral entre janelas/aplicativos — envelope de identificação (app, formato, versão) + corpo (seleção de elementos ou camada inteira com faixas e configurações).
 - **Camada copiada**: instantâneo completo de uma camada (nome, visibilidade, profundidade própria, faixas, elementos e estrutura interna), regenerado com identificadores novos no paste.
 - **Aba/camada ativa**: estado de visão que define qual camada a timeline exibe e onde colagens/drops são acomodados; persistido no show e no arquivo `.fw`.
-- **Histórico de desfazer**: pilha ordenada de ações de edição reversíveis do Planejador, com profundidade limitada, reinício por troca de show e granularidade de "ação" (não de quadro).
+- **Histórico de desfazer**: pilha ordenada de ações de edição reversíveis do Planejador, com profundidade limitada por contagem de ações e por orçamento de memória, reinício por troca de show e granularidade de "ação" (não de quadro).
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
 - **SC-001**: O usuário consegue selecionar 20 ou mais blocos via marquee em menos de 2 segundos e completar o ciclo copiar → mover cursor → colar em menos de 5 segundos no total.
-- **SC-002**: Em 100% dos testes de paste (inclusive com elementos sobrepostos e colagens próximas do limite de 2000 elementos), zero blocos se sobrepõem na mesma faixa, zero elementos migraram para outra camada e o show permanece válido (abre, reproduz e salva sem erros).
+- **SC-002**: Em 100% dos testes de paste (inclusive com elementos sobrepostos e lotes que levam o show a ultrapassar a antiga contagem de 2000 elementos, hoje sem teto — FR-025), zero blocos se sobrepõem na mesma faixa, zero elementos migraram para outra camada e o show permanece válido (abre, reproduz e salva sem erros).
 - **SC-003**: Cópia entre duas janelas do PyroLab e cópia passando por aplicativo intermediário de texto funcionam em 100% dos testes; colar conteúdo não-PyroLab nunca corrompe o show (0% de falhas) e produz feedback discreto.
 - **SC-004**: `Ctrl+Z` restaura o estado exato anterior em 100% das ações verificadas (incluindo paste em lote de 15+ elementos e arrasto contínuo como passo único); o histórico mantém ao menos 50 níveis sem degradação perceptível de fluidez.
 - **SC-005**: Em um show com 10 camadas × 40 faixas, o usuário alcança qualquer camada visível na largura atual da barra em no máximo 2 interações (clique ou atalho); camadas além da visão são alcançadas por scroll horizontal ou navegação sequencial (`Ctrl+PageUp/PageDown`), a timeline nunca exibe mais de uma camada por vez e a troca de aba é percebida como instantânea (sem travamento perceptível).
@@ -207,5 +213,6 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 - Redo (`Ctrl+Y`/`Ctrl+Shift+Z`) está fora do escopo desta versão — o usuário pediu apenas "desfazer a última ação"; a abordagem de histórico escolhida na fase de plano deve tornar redo barato se um dia for desejado.
 - O undo global cobre edições da interface do Planejador; mudanças vindas da ponte MCP local mantêm o mecanismo próprio de snapshot/"Desfazer" (FR-021).
 - Atalhos seguem as guardas já existentes no app (inativos com foco em campos de texto); possíveis colisões com atalhos do navegador (Ctrl+PageUp/PageDown) serão validadas na fase de plano com alternativa documentada se necessário.
+- O teto `MAX_CUES=2000` nasceu como guard do MVP (Show Builder/`.fw` v2) sem justificativa técnica documentada; nesta feature ele é removido por decisão do usuário (FR-025), com guards explícitos onde o consumo real pode crescer: undo por orçamento de memória (FR-008) e limite de 2 MB no corpo da ponte local.
 - Nenhuma mudança em física, engine 3D, áudio, cenários ou formatos de fogos; o escopo é edição (seleção/cópia/cola/undo), navegação de camadas e formato de arquivo (nova versão com retrocompatibilidade).
 - Usuário-alvo: mesmo público atual do Planejador (criadores de shows pirotécnicos avançados que já usam dezenas de camadas/faixas).
