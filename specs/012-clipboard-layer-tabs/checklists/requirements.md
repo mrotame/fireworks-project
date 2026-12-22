@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -32,5 +32,6 @@
 ## Notes
 
 - Iteração 1 (2026-12-22): 3 marcadores [NEEDS CLARIFICATION] pendentes (Q1 seleção ao trocar de aba → FR-017; Q2 timing do paste de camada inteira → US5/FR-019; Q3 ferramenta MCP de duplicar camada → FR-022). Perguntas apresentadas ao usuário; spec a ser atualizada com as respostas antes de `/speckit-plan`.
+- Iteração 2 (2026-12-22): respostas do usuário aplicadas à spec — Q1: manter seleção + inspetor indica a camada (FR-017); Q2: clone fiel dos tempos absolutos na cópia de camada inteira (US5 cenário 5, FR-019); Q3: incluir ferramenta MCP dedicada de duplicar camada (FR-022). Seção `## Clarifications` (Session 2026-12-22) registrada; correções de digitação e de referência cruzada (FR-003 → FR-018) aplicadas. Todos os itens do checklist passam.
 - Referências a dados de domínio já existentes no produto (limites do projeto, ocupação exclusiva por faixa, `.fw`, MCP) são intencionais: especificam contratos de dados/compatibilidade do projeto, não detalhes de implementação.
-- Itens marcados incompletos exigem atualização da spec antes de `/speckit-clarify` ou `/speckit-plan`.
+- Spec pronta para `/speckit-plan` (`/speckit-clarify` é opcional — não há mais marcadores pendentes).

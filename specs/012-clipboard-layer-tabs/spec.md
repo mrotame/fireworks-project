@@ -1,4 +1,4 @@
-# Feature Specification: Cópia e Cola Multiplos na Timeline, Desfazer Global e Camadas em Abas
+# Feature Specification: Cópia e Cola Múltiplos na Timeline, Desfazer Global e Camadas em Abas
 
 **Feature Branch**: `012-clipboard-layer-tabs` (criada a partir de `main` em 2026-12-22)
 
@@ -9,6 +9,14 @@
 **Status**: Draft
 
 **Input**: User description: "Não conseguimos copiar um ou mais elementos da timeline usando CTRL+C/CTRL+V — precisamos ser capazes de copiar elementos e colá-los na tela, inclusive entre janelas, usando um formato comum (JSON). O sistema de camadas está bagunçado: com dezenas de camadas e dezenas de faixas fica impossível navegar; cada camada deve virar uma aba (como Photoshot/Illustrator e terminais do VS Code), em uma barra separada no canto inferior direito, exibindo somente 1 camada na timeline por vez. Além disso: multi-seleção com shift-click e arrasto do mouse; desfazer global com Ctrl+Z; copiar a camada inteira (configurações + faixas + elementos) com Ctrl+C direto; cola/drop usa a primeira faixa livre da camada ativa, cria faixa se necessário e nunca pula entre camadas; atalhos Alt+1..9 e Ctrl+PageUp/PageDown; camada ativa persistida (activeLayerId). Checagem de quais dessas features são importantes para o MCP."
+
+## Clarifications
+
+### Session 2026-12-22
+
+- Q1 (`FR-017`): Ao trocar de aba de camada, o que acontece com a seleção de elementos ativa na camada anterior? → A: **Manter a seleção** — o inspetor passa a indicar a que camada o elemento selecionado pertence; a troca de aba nunca limpa a seleção.
+- Q2 (`FR-019`/US5): Ao colar uma cópia de camada inteira, os tempos dos elementos devem ser...? → A: **Clone fiel** — preserva os tempos absolutos originais da composição; a reancoragem relativa ao cursor de tempo vale apenas para a cópia de seleção de elementos.
+- Q3 (`FR-022`): Paridade MCP — incluir capacidade programática de duplicar camada inteira nesta feature? → A: **Sim** — ferramenta MCP dedicada que reaproveita a mesma operação de domínio da UI (1 chamada atômica). Demais decisões de paridade permanecem: encaixe headless na primeira camada visível (FR-020) e mecanismo de undo do bridge inalterado (FR-021).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -36,7 +44,7 @@ Após qualquer ação de edição no Planejador — criar, excluir, duplicar (`C
 
 **Why this priority**: O usuário pediu explicitamente ("precisaremos do ctrl+z para desfazer a última ação... aproveitar para criar um desfazer global"). Protege todas as operações destrutivas, sobretudo colagens em lote, e beneficia imediatamente ações já existentes (`Ctrl+D`, exclusão).
 
-**Independent Test**: Executar 10 ações de edição variadas (incluindo uma colagem em lote e um arrasto contínuo de bloco); desfazer com `Ctrl+Z` uma a uma, confirmando que cada passo restaura o estado ex anterior e que o arrasto conta como um único passo; abrir outro show e confirmar que o histórico começa vazio.
+**Independent Test**: Executar 10 ações de edição variadas (incluindo uma colagem em lote e um arrasto contínuo de bloco); desfazer com `Ctrl+Z` uma a uma, confirmando que cada passo restaura o estado exato anterior e que o arrasto conta como um único passo; abrir outro show e confirmar que o histórico começa vazio.
 
 **Acceptance Scenarios**:
 
@@ -68,7 +76,7 @@ O `Ctrl+C` grava na área de transferência do sistema operacional um texto JSON
 
 A timeline do Planejador passa a exibir somente uma camada por vez. Uma barra de abas de camadas — posicionada conforme descrito pelo usuário como barra separada no canto inferior direito — lista todas as camadas do show; clicar em uma aba troca a timeline inteira para os blocos/faixas daquela camada. A barra permite criar camadas novas e dá acesso, adaptado ao novo modelo, aos controles que hoje vivem no cabeçalho de cada camada: visibilidade (olhinho), renomear, profundidade de disparo por camada, excluir e reordenar. Camadas ocultas continuam aparecendo como abas esmaecidas com indicação de invisibilidade — nenhuma camada fica inacessível. Atalhos de teclado trocam de aba: `Alt+1`..`Alt+9` para as nove primeiras camadas e `Ctrl+PageUp`/`Ctrl+PageDown` para anterior/próxima; os atalhos não atuam quando o foco está em campos de texto (título, seed). A camada ativa faz parte do estado de visão do show e é salva no arquivo `.fw` (nova versão do formato, com compatibilidade total com v1–v6: arquivos antigos abrem normalmente e assumem a primeira camada). Scroll, zoom, cursor de tempo e reprodução permanecem globais: trocar de aba nunca afeta Play Preview, Play Show, Marcadores no céu, Modo Teste ou a apresentação — muda apenas a superfície de edição da timeline.
 
-**Why this priority**: É a segunda melhoria central pedida pelo usuário. Com dezenas de camadas, um scroll por camada é muito mais administrável que uma pilha única gigante (ex.: 10 camadas × 40 faixas = 400 linhas hoje vs. no máximo 40 por vez), e a renderização da timeline passa a ficar limitada a uma camada, eliminando pressão de desempenho sem trabajo extra.
+**Why this priority**: É a segunda melhoria central pedida pelo usuário. Com dezenas de camadas, um scroll por camada é muito mais administrável que uma pilha única gigante (ex.: 10 camadas × 40 faixas = 400 linhas hoje vs. no máximo 40 por vez), e a renderização da timeline passa a ficar limitada a uma camada, eliminando pressão de desempenho sem trabalho extra.
 
 **Independent Test**: Criar um show com 10+ camadas e várias faixas/blocos em cada uma; navegar clicando nas abas e pelos atalhos `Alt+1..9` e `Ctrl+PageUp/PageDown`; confirmar que a timeline exibe sempre somente a camada ativa, que os controles de camada seguem acessíveis e adaptados, que salvar/reabrir restaura a aba ativa, e que marcadores no céu, reprodução e Play Show não mudam de comportamento.
 
@@ -76,7 +84,7 @@ A timeline do Planejador passa a exibir somente uma camada por vez. Uma barra de
 
 1. **Given** um show com 5 camadas poboadas, **When** o usuário clica na aba da camada 3, **Then** a timeline exibe apenas as faixas e blocos da camada 3, com cursor, zoom e scroll mantidos.
 2. **Given** o show tem 12 camadas, **When** o usuário pressiona `Alt+4` e depois `Ctrl+PageDown`, **Then** a timeline alterna para a camada 4 e em seguida para a 5; pressionando os atalhos com foco em um campo de texto (ex.: edição de título), nada muda.
-3. **Given** uma camada está com o olho desligado (oculta), **When** o usuário olha a barra de abas, **Then** a camada aparece como aba esmaecida com indicação de oculta, clicável para edi-los e reativáveis pelos controles adaptados.
+3. **Given** uma camada está com o olho desligado (oculta), **When** o usuário olha a barra de abas, **Then** a camada aparece como aba esmaecida com indicação de oculta, clicável para editá-la e reativá-la pelos controles adaptados.
 4. **Given** o usuário está na aba da camada 2 com Play Preview em reprodução, **When** troca para a aba da camada 4, **Then** a reprodução continua normalmente (todas as camadas visíveis seguem tocando) e apenas a timeline editável muda de camada.
 5. **Given** o usuário ativa a camada 3, salva o `.fw` e reabre o arquivo, **When** o show é restaurado, **Then** a aba ativa é a camada 3; ao abrir um `.fw` de versão anterior (sem informação de aba), a primeira camada é assumida sem erro.
 6. **Given** o usuário cria uma nova camada pela barra de abas, **When** a criação é concluída, **Then** a nova camada vira a aba ativa e aparece na timeline pronta para receber edição, colagens e drops.
@@ -85,7 +93,7 @@ A timeline do Planejador passa a exibir somente uma camada por vez. Uma barra de
 
 ### User Story 5 - Copiar e colar a camada inteira (configurações + faixas + elementos) (Priority: P2)
 
-Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e pressiona `Ctrl+C` direto: a camada inteira é copiada — nome, visibilidade, profundidade de disparo própria, todas as faixas e todos os elementos, preservando a estrutura interna (qual elemento está em qual faixa). Colando com `Ctrl+V`, o resultado é uma NOVA camada independente (criada após a camada atual na barra de abas), nunca uma mesclagem na camada existente, com identificadores internos regenerados para não colidir. Isso permite clonar rapidamente um conjunto autoral (ex.: duplicar um salvo e ajustar profundidade/cor da cópia) dentro do mesmo show ou em outro show/janela via US3. [NEEDS CLARIFICATION: o paste de camada inteira deve preservar os tempos absolutos originais dos elementos (clone fiel da composição, recomendação do brainstorm) ou reposicionar tudo de forma relativa ao cursor de tempo no destino, como a cópia de seleção?]
+Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e pressiona `Ctrl+C` direto: a camada inteira é copiada — nome, visibilidade, profundidade de disparo própria, todas as faixas e todos os elementos, preservando a estrutura interna (qual elemento está em qual faixa). Colando com `Ctrl+V`, o resultado é uma NOVA camada independente (criada após a camada atual na barra de abas), nunca uma mesclagem na camada existente, com identificadores internos regenerados para não colidir. Isso permite clonar rapidamente um conjunto autoral (ex.: duplicar um salvo e ajustar profundidade/cor da cópia) dentro do mesmo show ou em outro show/janela via US3. O paste preserva os tempos absolutos originais dos elementos — clone fiel da composição; a reancoragem relativa ao cursor de tempo vale apenas para a cópia de seleção de elementos (Clarifications Q2).
 
 **Why this priority**: Extensão natural e de alto valor criativo (clonagem de camadas com configurações), porém depende de US3 (formato interoperável) e US4 (noção de "clicar na camada" via aba), portanto P2.
 
@@ -97,6 +105,7 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 2. **Given** uma camada foi copiada, **When** o usuário edita qualquer elemento da camada colada, **Then** a camada original não é alterada (independência total).
 3. **Given** a cópia de camada inteira foi feita em uma janela, **When** colada em outra janela/show via clipboard, **Then** o comportamento é o mesmo da US5 no show de destino.
 4. **Given** a camada ativa está oculta (olhinho desligado), **When** copiada e colada, **Then** a nova camada herda a visibilidade oculta e pode ser reativada pelos controles adaptados da aba.
+5. **Given** a camada de origem possui elementos nos instantes 3,0 s, 6,5 s e 9,0 s, **When** a cópia é colada, **Then** os elementos da nova camada permanecem exatamente nesses mesmos instantes (clone fiel dos tempos absolutos — Clarifications Q2).
 
 ---
 
@@ -104,13 +113,13 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 
 - **Blocos colados que se sobrepõem no tempo**: paste de seleção com elementos sobrepostos deve acomodá-los em faixas distintas (ocupação exclusiva), criando faixas novas dentro da mesma camada — nunca sobrepondo nem pulando de camada.
 - **Clipboard com conteúdo não-PyroLab ou JSON corrompido/incompleto**: `Ctrl+V` não altera o show, informa discretamente e mantém a seleção anterior intacta.
-- **Valores válidos em formato porém fora dos limites do projeto** (seed, durações, coordinates): corrigidos para os limites vigentes ou payload rejeitado com mensagem; nenhum estado inválido entra no show.
+- **Valores válidos em formato porém fora dos limites do projeto** (seed, durações, coordenadas): corrigidos para os limites vigentes ou payload rejeitado com mensagem; nenhum estado inválido entra no show.
 - **Paste excedendo o limite máximo de elementos do projeto (2000)**: colagem parcial com feedback claro do que foi colado e do que excedeu — ou rejeição total, desde que a mensagem seja inequívoca (decidir na fase de plano, mantendo o show válido em qualquer caso).
 - **`Ctrl+Z` com histórico vazio**: nada acontece, sem erro; não há "desfazer" de mudança de aba/scroll/zoom.
 - **Troca de show (Novo/Abrir/drag-and-drop de `.fw`)**: histórico de desfazer reinicia; seleções e estado de paste anterior são descartados.
 - **Camada ativa salva que deixou de existir** (arquivo editado externamente): fallback para a primeira camada, sem erro.
 - **Cópia de camada vazia** (0 elementos): permitida — copia configurações e faixas; o paste cria a nova camada vazia.
-- **Seleção nunca atravessa camadas**: como a timeline exibe uma camada por vez, shift-clique e marquee selecionam apenas blocos da camada exibida; ao trocar de aba, o comportamento da seleção é o definido naclarificação Q1 abaixo.
+- **Seleção nunca atravessa camadas**: como a timeline exibe uma camada por vez, shift-clique e marquee selecionam apenas blocos da camada exibida; ao trocar de aba, a seleção é mantida e o inspetor indica a que camada o elemento selecionado pertence (Clarifications Q1).
 - **Conflito de atalhos com o navegador**: `Ctrl+PageUp/PageDown` são usados por alguns navegadores para alternar abas da janela; se o evento não puder ser interceptado de forma confiável no alvo, a fase de plano deve validar e, se necessário, documentar uma alternativa equivalente — os atalhos nunca devem "vazar" para trocarem abas do navegador sem o usuário saber.
 - **Paste/drop em camada oculta**: permitido (a camada foi explicitamente escolhida na aba); marcadores no céu mantêm a indicação "Camada oculta" já existente.
 - **Undo vs. alterações vindas da ponte MCP local**: o mecanismo de desfazer próprio da ponte/bridge permanece inalterado por esta feature; o histórico global do editor cobre edições da interface do Planejador (detalhe nas Assunções e na paridade MCP).
@@ -123,7 +132,7 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 
 - **FR-001**: O sistema MUST permitir seleção múltipla de blocos da timeline via `Shift` + clique (adicionar/remover individualmente) e via arraste do mouse em área vazia (retângulo de seleção tocando blocos), restrita à camada exibida na timeline.
 - **FR-002**: O sistema MUST destacar visualmente todos os elementos selecionados e permitir limpar a seleção com `Esc` ou clique em área vazia.
-- **FR-003**: Com uma ou mais seleções ativas, `Ctrl+C` MUST copiar os elementos selecionados para a área de transferência do sistema; sem seleção ativa, `Ctrl+C` MUST copiar a camada de trabalho inteira (ver FR-012).
+- **FR-003**: Com uma ou mais seleções ativas, `Ctrl+C` MUST copiar os elementos selecionados para a área de transferência do sistema; sem seleção ativa, `Ctrl+C` MUST copiar a camada de trabalho inteira (ver FR-018).
 - **FR-004**: `Ctrl+V` MUST colar os elementos copiados ancorados no instante atual do cursor de tempo, preservando o espaçamento temporal relativo entre os elementos copiados.
 - **FR-005**: O paste MUST usar a primeira faixa livre da camada de trabalho (camada ativa na barra de abas), criando faixas novas quando necessário e NUNCA distribuindo elementos entre camadas diferentes; elementos colados que se sobrepõem no tempo MUST ocupar faixas distintas (ocupação exclusiva).
 - **FR-006**: O paste MUST respeitar todos os limites vigentes do projeto (máximo de elementos, durações, seed, coordenadas) e produzir feedback discreto do resultado da operação.
@@ -146,18 +155,18 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 - **FR-014**: O sistema MUST oferecer atalhos de teclado para trocar de camada: `Alt+1`..`Alt+9` para as nove primeiras camadas e `Ctrl+PageUp`/`Ctrl+PageDown` para anterior/próxima; os atalhos MUST ser inativos quando o foco estiver em campos de texto.
 - **FR-015**: A camada ativa MUST fazer parte do estado de visão do show e MUST ser persistida no arquivo `.fw` em nova versão do formato, com leitura retrocompatível integral (arquivos v1–v6 abrem sem erro e assumem a primeira camada quando a informação não existe).
 - **FR-016**: Trocar de aba MUST afetar apenas a superfície de edição da timeline: reprodução (Play Preview/Play Show/Loop), marcadores no céu, Modo Teste, apresentação em tela cheia, cenário, câmera e física MUST permanecem inalterados; cursor, zoom e scroll são globais entre abas.
-- **FR-017**: [NEEDS CLARIFICATION: ao trocar de aba, a seleção de elementos ativa deve ser mantida (com o inspetor indicando a que camada o elemento selecionado pertence, recomendação do brainstorm) ou limpa automaticamente?]
+- **FR-017**: Ao trocar de aba, a seleção de elementos ativa MUST ser mantida (a troca de aba nunca a limpa automaticamente), e o inspetor MUST indicar a que camada o elemento selecionado pertence, deixando visível onde está a seleção quando sua camada de origem não estiver exibida na timeline (Clarifications Q1).
 
 **Cópia de camada inteira (US5)**
 
 - **FR-018**: Sem seleção de elementos, `Ctrl+C` MUST copiar a camada ativa inteira: nome, visibilidade, profundidade de disparo própria, todas as faixas e todos os elementos, preservando a estrutura interna de qual elemento pertence a qual faixa; identificadores internos MUST ser regenerados no paste para evitar colisões.
-- **FR-019**: O paste de uma cópia de camada inteira MUST criar uma NOVA camada independente (posicionada após a camada ativa na barra de abas) com todas as configurações copiadas, nunca mesclando em camada existente; a camada de origem MUST permanecer intacta. [NEEDS CLARIFICATION: tempos dos elementos colados — clone fiel com os tempos absolutos originais (recomendação) ou reancoragem relativa ao cursor de tempo no destino?]
+- **FR-019**: O paste de uma cópia de camada inteira MUST criar uma NOVA camada independente (posicionada após a camada ativa na barra de abas) com todas as configurações copiadas, nunca mesclando em camada existente; os tempos dos elementos MUST preservar os valores absolutos originais (clone fiel da composição — Clarifications Q2); a camada de origem MUST permanecer intacta.
 
 **Paridade MCP (análise solicitada pelo usuário)**
 
-- **FR-020**: As regras de encaixe automático do MCP MUST permanecerem determinísticas e inalteradas por esta feature: quando camada/faixa são omitidas, o encaixe continua mirando a primeira camada visível (regra headless), jamais dependoendo de qual aba está ativa no navegador; a interface MCP não ganha conceito de "aba ativa".
-- **FR-021**: O histórico global de desfazer do editor MUST ser independente do mecanismo de desfazer existente da ponte local MCP (snapshot + ação "Desfazer" no bridge/Toast), que permanece inalterado; alterações originadas via ponte não devem corromper nem ser revertidas pelo `Ctrl+Z` do editor de forma surprising.
-- **FR-022**: [NEEDS CLARIFICATION: a paridade MCP desta feature deve incluir uma capacidade programática de "duplicar camada inteira" (equivalente MCP da cópia/cola de camada), ou ficar restrita à interface, já que as ferramentas existentes (catálogo + inspeção + adição em lote) permitem reconstruir uma camada programaticamente?]
+- **FR-020**: As regras de encaixe automático do MCP MUST permanecerem determinísticas e inalteradas por esta feature: quando camada/faixa são omitidas, o encaixe continua mirando a primeira camada visível (regra headless), jamais dependa de qual aba está ativa no navegador; a interface MCP não ganha conceito de "aba ativa".
+- **FR-021**: O histórico global de desfazer do editor MUST ser independente do mecanismo de desfazer existente da ponte local MCP (snapshot + ação "Desfazer" no bridge/Toast), que permanece inalterado; alterações originadas via ponte não devem corromper nem ser revertidas pelo `Ctrl+Z` do editor de forma inesperada.
+- **FR-022**: A paridade MCP MUST incluir capacidade programática de **duplicar camada inteira** (Clarifications Q3): ferramenta dedicada que reaproveita a mesma operação de domínio da UI, criando em uma única chamada atômica uma nova camada com nome, visibilidade, profundidade própria, faixas e elementos da origem (clone fiel dos tempos absolutos), regenerando identificadores internos; MUST respeitar os limites vigentes do projeto (máximo de camadas/faixas/elementos) e reportar erro estruturado e acionável quando a camada de origem não existir ou os limites forem excedidos.
 
 ### Key Entities
 
@@ -177,7 +186,7 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 - **SC-004**: `Ctrl+Z` restaura o estado exato anterior em 100% das ações verificadas (incluindo paste em lote de 15+ elementos e arrasto contínuo como passo único); o histórico mantém ao menos 50 níveis sem degradação perceptível de fluidez.
 - **SC-005**: Em um show com 10 camadas × 40 faixas, o usuário alcança qualquer camada em no máximo 2 interações (clique na aba ou atalho) e a timeline nunca exibe mais de uma camada por vez; a troca de aba é percebida como instantânea (sem travamento perceptível).
 - **SC-006**: 100% dos arquivos `.fw` v1–v6 existentes abrem sem erros na nova versão; um show salvo com aba ativa restaura exatamente essa aba ao reabrir; arquivos antigos sem a informação assumem a primeira camada.
-- **SC-007**: A cópia de camada inteira reproduz 100% das configurações (nome, visibilidade, profundidade), da estrutura de faixas e de todos os elementos, verificável por inspeção e por ciclo salvar → reabrir; a camada de origem permanece byte-idêntica em conteúdo após o paste.
+- **SC-007**: A cópia de camada inteira reproduz 100% das configurações (nome, visibilidade, profundidade), da estrutura de faixas e de todos os elementos, verificável por inspeção e por ciclo salvar → reabrir; a camada de origem permanece com conteúdo idêntico após o paste, e a capacidade equivalente do MCP (duplicar camada, FR-022) produz resultado igual ao fluxo da interface.
 - **SC-008**: Nenhuma regressão nos fluxos existentes: Play Preview, Play Show com Loop, Modo Teste, marcadores no céu e drop da biblioteca continuam funcionando de forma idêntica ou com a única mudança esperada (alvo de drop/cola passando a ser a camada ativa).
 
 ## Assumptions
