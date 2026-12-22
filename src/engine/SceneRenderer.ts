@@ -23,14 +23,26 @@ import {
 } from './shaders';
 import { CurlField3D } from './CurlField3D';
 import { GpuSparkRenderPass, GpuSparkSystem } from './GpuSparkSystem';
+import {
+  AdaptiveLightingTier,
+  PlanarReflectionPass,
+} from './PlanarReflectionPass';
 import { RibbonRenderer } from './RibbonRenderer';
 import { NightBeachScenario } from './scenarios/NightBeachScenario';
 import {
   CameraPose,
   DEFAULT_CAMERA_POSE,
   clampCameraPose,
+  getNightBeachHorizonDistance,
+  getNightBeachHorizonSlope,
   getNightBeachSurfaceY,
 } from '../show/CameraState';
+import {
+  LAUNCH_DEPTH_LIMITS,
+  getScenarioSurfaceY,
+  sanitizeLaunchDepthCm,
+  worldZToLaunchDepthCm,
+} from '../show/LaunchDepth';
 import { DEFAULT_SCENARIO_ID, ScenarioId } from '../show/ScenarioCatalog';
 import { SHOW_LIMITS } from '../show/ShowTypes';
 
@@ -106,6 +118,19 @@ export class SceneRenderer {
   private readonly statelessMat: THREE.ShaderMaterial;
   private readonly waterMat: THREE.ShaderMaterial;
   private readonly waterMesh: THREE.Mesh;
+  private readonly smokeMesh: THREE.Mesh;
+  private readonly flashMesh: THREE.Mesh;
+  private readonly sparkMesh: THREE.Mesh;
+  private readonly statelessMesh: THREE.Mesh;
+  private readonly planarReflection: PlanarReflectionPass;
+  private readonly gpuPlanarOpts = {
+    viewportW: 0,
+    viewportH: 0,
+    overrideWaterEnabled: true,
+    overrideWaterY: WATER_Y,
+    overrideSoftScale: SOFT_PARTICLE_SCALE,
+    overrideDepthTest: false,
+  };
   private nightBeachScenario: NightBeachScenario | null = null;
 
   private readonly sparkPosAttr: THREE.InstancedBufferAttribute;
@@ -153,10 +178,17 @@ export class SceneRenderer {
 
   private readonly lightPosUniform: THREE.Vector4[];
   private readonly lightColorUniform: THREE.Vector3[];
+  private readonly lightMetaUniform: THREE.Vector4[];
+  private readonly lightCountUniform: { value: number } = { value: 0 };
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
   private readonly targetPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  private readonly surfacePlane = new THREE.Plane(
+    new THREE.Vector3(0, 1, 0),
+    -WATER_Y
+  );
+  private readonly tmpVec3C = new THREE.Vector3();
 
   constructor(canvas: HTMLCanvasElement, options?: { forceCpu?: boolean }) {
     this.forceCpu = options?.forceCpu ?? false;
@@ -179,11 +211,11 @@ export class SceneRenderer {
     this.scene.background = new THREE.Color(0x000000);
 
     const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
-    // 75° vertical FOV (+25% over 60°) and 16000 far plane for true wide-angle 10km coastal horizons
-    this.camera = new THREE.PerspectiveCamera(75, aspect, 0.8, 16000);
+    // 75° vertical FOV and 24000 far plane to cover 10km curved coastal horizons & far offshore bursts
+    this.camera = new THREE.PerspectiveCamera(75, aspect, 0.8, 24000);
     this.camera.rotation.order = 'YXZ';
 
-    this.stageRefCamera = new THREE.PerspectiveCamera(75, aspect, 0.8, 16000);
+    this.stageRefCamera = new THREE.PerspectiveCamera(75, aspect, 0.8, 24000);
     this.stageRefCamera.rotation.order = 'YXZ';
     this.stageRefCamera.position.set(
       DEFAULT_CAMERA_POSE.x,
@@ -235,9 +267,18 @@ export class SceneRenderer {
       { length: MAX_DYNAMIC_LIGHTS },
       () => new THREE.Vector3(0, 0, 0)
     );
+    this.lightMetaUniform = Array.from(
+      { length: MAX_DYNAMIC_LIGHTS },
+      () => new THREE.Vector4(0, 2.0, 0, 0)
+    );
 
     const invFocal = 2.0 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const viewportH = window.innerHeight * this.renderer.getPixelRatio();
+
+    this.planarReflection = new PlanarReflectionPass(
+      window.innerWidth * this.renderer.getPixelRatio(),
+      viewportH
+    );
 
     // ------------------------------------------------------------------
     // Layer -1: Optional Night Water Plane (M10, default OFF)
@@ -249,11 +290,18 @@ export class SceneRenderer {
       fragmentShader: WATER_FRAGMENT_SHADER,
       uniforms: {
         uTime: { value: 0 },
-        uReflectionIntensity: { value: 0.28 },
+        uReflectionIntensity: { value: 0.34 },
         uRippleFreq: { value: 0.45 },
         uRippleAmp: { value: 0.012 },
         uLightPos: { value: this.lightPosUniform },
         uLightColor: { value: this.lightColorUniform },
+        uLightMeta: { value: this.lightMetaUniform },
+        uLightCount: this.lightCountUniform,
+        uReflSharpTex: this.planarReflection.uniforms.uReflSharpTex,
+        uReflBlurTex: this.planarReflection.uniforms.uReflBlurTex,
+        uReflViewProj: this.planarReflection.uniforms.uReflViewProj,
+        uReflUvScale: this.planarReflection.uniforms.uReflUvScale,
+        uHasReflTex: this.planarReflection.uniforms.uHasReflTex,
       },
       transparent: true,
       depthWrite: false,
@@ -308,6 +356,8 @@ export class SceneRenderer {
         uSoftScale: { value: SOFT_PARTICLE_SCALE },
         uLightPos: { value: this.lightPosUniform },
         uLightColor: { value: this.lightColorUniform },
+        uLightMeta: { value: this.lightMetaUniform },
+        uLightCount: this.lightCountUniform,
       },
       transparent: true,
       premultipliedAlpha: false,
@@ -323,10 +373,10 @@ export class SceneRenderer {
       blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     });
 
-    const smokeMesh = new THREE.Mesh(this.smokeGeo, this.smokeMat);
-    smokeMesh.frustumCulled = false;
-    smokeMesh.renderOrder = 0;
-    this.scene.add(smokeMesh);
+    this.smokeMesh = new THREE.Mesh(this.smokeGeo, this.smokeMat);
+    this.smokeMesh.frustumCulled = false;
+    this.smokeMesh.renderOrder = 0;
+    this.scene.add(this.smokeMesh);
 
     // ------------------------------------------------------------------
     // Layer 1: Detonation Core Flashes & Sky Veils
@@ -354,6 +404,11 @@ export class SceneRenderer {
     this.flashMat = new THREE.ShaderMaterial({
       vertexShader: FLASH_VERTEX_SHADER,
       fragmentShader: FLASH_FRAGMENT_SHADER,
+      uniforms: {
+        uWaterEnabled: { value: 0 },
+        uWaterY: { value: WATER_Y },
+        uSoftScale: { value: SOFT_PARTICLE_SCALE },
+      },
       transparent: true,
       depthWrite: false,
       depthTest: false,
@@ -361,10 +416,10 @@ export class SceneRenderer {
       blending: THREE.AdditiveBlending,
     });
 
-    const flashMesh = new THREE.Mesh(this.flashGeo, this.flashMat);
-    flashMesh.frustumCulled = false;
-    flashMesh.renderOrder = 1;
-    this.scene.add(flashMesh);
+    this.flashMesh = new THREE.Mesh(this.flashGeo, this.flashMat);
+    this.flashMesh.frustumCulled = false;
+    this.flashMesh.renderOrder = 1;
+    this.scene.add(this.flashMesh);
 
     // ------------------------------------------------------------------
     // Layer 2: Continuous Camera-Oriented Ribbon Trails (M4)
@@ -428,10 +483,10 @@ export class SceneRenderer {
       blending: THREE.AdditiveBlending,
     });
 
-    const sparkMesh = new THREE.Mesh(this.sparkGeo, this.sparkMat);
-    sparkMesh.frustumCulled = false;
-    sparkMesh.renderOrder = 3;
-    this.scene.add(sparkMesh);
+    this.sparkMesh = new THREE.Mesh(this.sparkGeo, this.sparkMat);
+    this.sparkMesh.frustumCulled = false;
+    this.sparkMesh.renderOrder = 3;
+    this.scene.add(this.sparkMesh);
 
     // ------------------------------------------------------------------
     // Layer 3B: Stateless Analytical Micro-Sparks (M5)
@@ -472,10 +527,10 @@ export class SceneRenderer {
       blending: THREE.AdditiveBlending,
     });
 
-    const statelessMesh = new THREE.Mesh(this.statelessGeo, this.statelessMat);
-    statelessMesh.frustumCulled = false;
-    statelessMesh.renderOrder = 3;
-    this.scene.add(statelessMesh);
+    this.statelessMesh = new THREE.Mesh(this.statelessGeo, this.statelessMat);
+    this.statelessMesh.frustumCulled = false;
+    this.statelessMesh.renderOrder = 3;
+    this.scene.add(this.statelessMesh);
   }
 
   public initGpuSparks(curlField: CurlField3D): GpuSparkSystem | null {
@@ -484,11 +539,13 @@ export class SceneRenderer {
     if (!sys) return null;
 
     this.gpuSparks = sys;
+    const isNightBeach = this.currentScenario === 'night-beach';
     this.gpuSparks.setWaterEnabled(
-      this.isSurfaceWaterActive(),
+      !isNightBeach && this.legacyWaterEnabled,
       WATER_Y,
       SOFT_PARTICLE_SCALE
     );
+    this.gpuSparks.setDepthTestEnabled(isNightBeach);
     this.gpuSparkPass = new GpuSparkRenderPass(sys, this.camera);
     // Insert between RenderPass (index 0) and EffectPass (index 1)
     this.composer.addPass(this.gpuSparkPass, 1);
@@ -518,7 +575,10 @@ export class SceneRenderer {
       if (!this.nightBeachScenario) {
         this.nightBeachScenario = new NightBeachScenario(
           this.lightPosUniform,
-          this.lightColorUniform
+          this.lightColorUniform,
+          this.lightMetaUniform,
+          this.lightCountUniform,
+          this.planarReflection.uniforms
         );
         this.scene.add(this.nightBeachScenario.getObject3D());
       }
@@ -531,10 +591,19 @@ export class SceneRenderer {
     this.syncWaterVisibility();
   }
 
+  public getAdaptiveLightingTier(): AdaptiveLightingTier {
+    return this.planarReflection.tier;
+  }
+
   public updateScenario(dt: number, emaDtMs?: number): void {
+    const tier = this.planarReflection.updateAdaptiveTier(dt, emaDtMs);
     if (this.currentScenario === 'night-beach') {
-      this.nightBeachScenario?.update(dt, emaDtMs);
+      this.nightBeachScenario?.setCloudSteps(
+        this.planarReflection.adaptive.getConfig().cloudSteps
+      );
+      this.nightBeachScenario?.update(dt);
     }
+    void tier;
   }
 
   public applyCameraPose(pose: CameraPose): void {
@@ -560,15 +629,28 @@ export class SceneRenderer {
   }
 
   private syncWaterVisibility(): void {
-    this.waterMesh.visible =
-      this.currentScenario === 'black' && this.legacyWaterEnabled;
-    const surfaceActive = this.isSurfaceWaterActive();
-    const v = surfaceActive ? 1.0 : 0.0;
+    const isNightBeach = this.currentScenario === 'night-beach';
+    this.waterMesh.visible = !isNightBeach && this.legacyWaterEnabled;
+
+    // On Fundo Preto with optional water plane: flat uWaterY shader clip (depthTest OFF).
+    // On Praia à Noite: the 3D curved ocean mesh writes the depth buffer, so enabling
+    // hardware depthTest (with depthWrite OFF) pixel-perfectly occludes rockets, trails,
+    // flashes & smoke behind breaking waves, dunes, and Earth's ocean horizon curvature!
+    const useFlatWaterClip = !isNightBeach && this.legacyWaterEnabled;
+    const v = useFlatWaterClip ? 1.0 : 0.0;
     this.smokeMat.uniforms.uWaterEnabled.value = v;
+    this.flashMat.uniforms.uWaterEnabled.value = v;
     this.sparkMat.uniforms.uWaterEnabled.value = v;
     this.statelessMat.uniforms.uWaterEnabled.value = v;
-    this.ribbons.setWaterEnabled(surfaceActive, WATER_Y, SOFT_PARTICLE_SCALE);
-    this.gpuSparks?.setWaterEnabled(surfaceActive, WATER_Y, SOFT_PARTICLE_SCALE);
+    this.ribbons.setWaterEnabled(useFlatWaterClip, WATER_Y, SOFT_PARTICLE_SCALE);
+    this.gpuSparks?.setWaterEnabled(useFlatWaterClip, WATER_Y, SOFT_PARTICLE_SCALE);
+
+    this.smokeMat.depthTest = isNightBeach;
+    this.flashMat.depthTest = isNightBeach;
+    this.sparkMat.depthTest = isNightBeach;
+    this.statelessMat.depthTest = isNightBeach;
+    this.ribbons.setDepthTestEnabled(isNightBeach);
+    this.gpuSparks?.setDepthTestEnabled(isNightBeach);
   }
 
   public spawnStateless(
@@ -745,17 +827,42 @@ export class SceneRenderer {
     falloff: number,
     r: number,
     g: number,
-    b: number
+    b: number,
+    cloudGain?: number,
+    areaRadius?: number,
+    hazeGain?: number
   ): void {
     if (index < 0 || index >= MAX_DYNAMIC_LIGHTS) return;
     this.lightPosUniform[index].set(x, y, z, falloff);
     this.lightColorUniform[index].set(r, g, b);
+    const resolvedCloudGain =
+      cloudGain !== undefined ? cloudGain : falloff > 0.028 ? 0.0 : 1.0;
+    const resolvedAreaRadius = areaRadius !== undefined ? areaRadius : 2.0;
+    const resolvedHazeGain =
+      hazeGain !== undefined ? hazeGain : falloff > 0.028 ? 0.0 : 0.85;
+    this.lightMetaUniform[index].set(
+      resolvedCloudGain,
+      resolvedAreaRadius,
+      resolvedHazeGain,
+      0
+    );
+    if (index + 1 > this.lightCountUniform.value) {
+      this.lightCountUniform.value = index + 1;
+    }
   }
 
   public clearDynamicLightsFrom(startIndex: number): void {
-    for (let i = startIndex; i < MAX_DYNAMIC_LIGHTS; i++) {
+    const clamped =
+      startIndex < 0
+        ? 0
+        : startIndex > MAX_DYNAMIC_LIGHTS
+          ? MAX_DYNAMIC_LIGHTS
+          : startIndex;
+    for (let i = clamped; i < MAX_DYNAMIC_LIGHTS; i++) {
       this.lightColorUniform[i].set(0, 0, 0);
+      this.lightMetaUniform[i].set(0, 2.0, 0, 0);
     }
+    this.lightCountUniform.value = clamped;
   }
 
   public resetAllDynamicLights(): void {
@@ -873,7 +980,122 @@ export class SceneRenderer {
     this.waterMat.uniforms.uTime.value = elapsedTime;
   }
 
+  private readonly renderPlanarEmissives = (
+    mirrorCamera: THREE.PerspectiveCamera,
+    sharpTarget: THREE.WebGLRenderTarget,
+    activeW: number,
+    activeH: number
+  ): void => {
+    const prevBg = this.scene.background;
+    const prevBeachVis = this.nightBeachScenario?.getObject3D().visible ?? false;
+    const prevWaterVis = this.waterMesh.visible;
+    const prevSmokeVis = this.smokeMesh.visible;
+
+    const prevFlashWater = this.flashMat.uniforms.uWaterEnabled.value as number;
+    const prevSparkWater = this.sparkMat.uniforms.uWaterEnabled.value as number;
+    const prevStatelessWater = this.statelessMat.uniforms.uWaterEnabled.value as number;
+    const prevRibbonWater = this.ribbons.isWaterEnabled();
+
+    const prevFlashDepth = this.flashMat.depthTest;
+    const prevSparkDepth = this.sparkMat.depthTest;
+    const prevStatelessDepth = this.statelessMat.depthTest;
+    const prevRibbonDepth = this.ribbons.isDepthTestEnabled();
+
+    const prevSparkInvFocal = this.sparkMat.uniforms.uInvFocal.value as number;
+    const prevSparkViewportH = this.sparkMat.uniforms.uViewportHeight.value as number;
+    const mirrorInvFocal =
+      2.0 * Math.tan(THREE.MathUtils.degToRad(mirrorCamera.fov * 0.5));
+
+    try {
+      this.scene.background = null;
+      if (this.nightBeachScenario) {
+        this.nightBeachScenario.getObject3D().visible = false;
+      }
+      this.waterMesh.visible = false;
+      this.smokeMesh.visible = false;
+
+      // Clip submerged particles at WATER_Y and disable depthTest (sharpTarget has no depth buffer)
+      this.flashMat.uniforms.uWaterEnabled.value = 1.0;
+      this.sparkMat.uniforms.uWaterEnabled.value = 1.0;
+      this.statelessMat.uniforms.uWaterEnabled.value = 1.0;
+      this.ribbons.setWaterEnabled(true, WATER_Y, SOFT_PARTICLE_SCALE);
+
+      this.flashMat.depthTest = false;
+      this.sparkMat.depthTest = false;
+      this.statelessMat.depthTest = false;
+      this.ribbons.setDepthTestEnabled(false);
+
+      // Keep crisp anti-aliased sub-pixel radius calibrated to mirrorCamera + active sub-viewport
+      this.sparkMat.uniforms.uInvFocal.value = mirrorInvFocal;
+      this.sparkMat.uniforms.uViewportHeight.value = activeH;
+      this.statelessMat.uniforms.uInvFocal.value = mirrorInvFocal;
+      this.statelessMat.uniforms.uViewportHeight.value = activeH;
+      this.ribbons.setInvFocal(mirrorInvFocal);
+      this.ribbons.setViewportHeight(activeH);
+
+      // Keep emissive layers active (flashMesh, ribbons.mesh, sparkMesh, statelessMesh)
+      this.flashMesh.visible = true;
+      this.sparkMesh.visible = true;
+      this.statelessMesh.visible = true;
+
+      this.renderer.render(this.scene, mirrorCamera);
+
+      if (this.gpuSparks && !this.gpuSparks.isIdle(this.lastElapsedTime)) {
+        this.gpuPlanarOpts.viewportW = activeW;
+        this.gpuPlanarOpts.viewportH = activeH;
+        this.gpuSparks.renderToTarget(
+          this.renderer,
+          mirrorCamera,
+          sharpTarget,
+          this.gpuPlanarOpts
+        );
+      }
+    } finally {
+      this.scene.background = prevBg;
+      if (this.nightBeachScenario) {
+        this.nightBeachScenario.getObject3D().visible = prevBeachVis;
+      }
+      this.waterMesh.visible = prevWaterVis;
+      this.smokeMesh.visible = prevSmokeVis;
+
+      this.flashMat.uniforms.uWaterEnabled.value = prevFlashWater;
+      this.sparkMat.uniforms.uWaterEnabled.value = prevSparkWater;
+      this.statelessMat.uniforms.uWaterEnabled.value = prevStatelessWater;
+      this.ribbons.setWaterEnabled(prevRibbonWater, WATER_Y, SOFT_PARTICLE_SCALE);
+
+      this.flashMat.depthTest = prevFlashDepth;
+      this.sparkMat.depthTest = prevSparkDepth;
+      this.statelessMat.depthTest = prevStatelessDepth;
+      this.ribbons.setDepthTestEnabled(prevRibbonDepth);
+
+      this.sparkMat.uniforms.uInvFocal.value = prevSparkInvFocal;
+      this.sparkMat.uniforms.uViewportHeight.value = prevSparkViewportH;
+      this.statelessMat.uniforms.uInvFocal.value = prevSparkInvFocal;
+      this.statelessMat.uniforms.uViewportHeight.value = prevSparkViewportH;
+      this.ribbons.setInvFocal(prevSparkInvFocal);
+      this.ribbons.setViewportHeight(prevSparkViewportH);
+    }
+  };
+
   public render(): void {
+    const hasEmissives =
+      this.sparkGeo.instanceCount > 0 ||
+      this.flashGeo.instanceCount > 0 ||
+      this.statelessGeo.instanceCount > 0 ||
+      this.ribbons.activeCount > 0 ||
+      (this.gpuSparks !== null && !this.gpuSparks.isIdle(this.lastElapsedTime));
+
+    if (this.isSurfaceWaterActive() && hasEmissives) {
+      this.planarReflection.render(
+        this.renderer,
+        this.camera,
+        WATER_Y,
+        this.renderPlanarEmissives
+      );
+    } else {
+      this.planarReflection.markIdle();
+    }
+
     this.composer.render();
   }
 
@@ -889,6 +1111,7 @@ export class SceneRenderer {
     this.stageRefCamera.updateProjectionMatrix();
     this.stageRefCamera.updateMatrixWorld();
     this.composer.setSize(width, safeH);
+    this.planarReflection.resize(width * pr, vh);
     this.sparkMat.uniforms.uViewportHeight.value = vh;
     this.statelessMat.uniforms.uViewportHeight.value = vh;
     this.ribbons.setViewportHeight(vh);
@@ -916,6 +1139,176 @@ export class SceneRenderer {
     const h = Math.max(rect.height, window.innerHeight, 1);
     const bottomNy = 1.0 + 24 / h;
     return this.normalizedStageToWorld(0.5, bottomNy, planeZ).y;
+  }
+
+  /**
+   * Projects a normalized horizontal stage position nx in [0, 1] onto the real 3D scenario
+   * surface at z = planeZ, preserving screen-aligned width (4%..96% covers full default camera span).
+   */
+  public stageNormalizedXOnSurface(
+    nx: number,
+    planeZ: number
+  ): THREE.Vector3 {
+    const safeZ = Math.min(planeZ, this.stageRefCamera.position.z - 2.0);
+    const ndcX = nx * 2 - 1;
+    let yGuess = getScenarioSurfaceY(this.currentScenario, 0, safeZ);
+    let worldX = 0;
+
+    this.targetPlane.constant = -safeZ;
+    for (let iter = 0; iter < 2; iter++) {
+      this.tmpVec3A.set(worldX, yGuess, safeZ).project(this.stageRefCamera);
+      this.ndc.set(ndcX, this.tmpVec3A.y);
+      this.raycaster.setFromCamera(this.ndc, this.stageRefCamera);
+      const hit = this.raycaster.ray.intersectPlane(
+        this.targetPlane,
+        this.tmpVec3B
+      );
+      if (hit) {
+        worldX = hit.x;
+        yGuess = getScenarioSurfaceY(this.currentScenario, worldX, safeZ);
+      }
+    }
+
+    return new THREE.Vector3(worldX, yGuess, safeZ);
+  }
+
+  /**
+   * Projects a surface point (nx at z=planeZ) into 2D client pixels using the active camera.
+   * On Praia à Noite, points beyond the curved Earth horizon clamp visually onto the exact
+   * curved ocean horizon rim so the 2D dashed bar aligns edge-to-edge with the beach horizon.
+   */
+  public projectSurfacePointToScreen(
+    nx: number,
+    planeZ: number
+  ): {
+    x: number;
+    y: number;
+    visible: boolean;
+    stageNy: number;
+    behindHorizon: boolean;
+  } {
+    const world = this.stageNormalizedXOnSurface(nx, planeZ);
+    if (this.currentScenario === 'night-beach') {
+      const dx = world.x - DEFAULT_CAMERA_POSE.x;
+      const dz = world.z - DEFAULT_CAMERA_POSE.z;
+      const rWorld = Math.hypot(dx, dz);
+      const rHor = getNightBeachHorizonDistance(this.camera.position.y);
+      if (rWorld > rHor) {
+        const scale = rHor / Math.max(rWorld, 1e-4);
+        const rimX = DEFAULT_CAMERA_POSE.x + dx * scale;
+        const rimZ = DEFAULT_CAMERA_POSE.z + dz * scale;
+        const rimY = getNightBeachSurfaceY(rimX, rimZ);
+        this.tmpVec3C.set(rimX, rimY, rimZ);
+        const { ny } = this.worldToNormalizedStage(this.tmpVec3C);
+        const projected = this.worldToScreen(this.tmpVec3C);
+        return { ...projected, stageNy: ny, behindHorizon: true };
+      }
+    }
+
+    const { ny } = this.worldToNormalizedStage(world);
+    const projected = this.worldToScreen(world);
+    return { ...projected, stageNy: ny, behindHorizon: false };
+  }
+
+  /**
+   * Maps a 2D client pointer onto the real 3D scenario surface (including Earth's curvature on
+   * Praia à Noite) to obtain a launch depth in cm (1:10 scale, [250..100000]).
+   * Dragging onto the sea tracks pixel-exact to the beach horizon rim (~24720 cm); dragging
+   * gently above the horizon glides smoothly behind Earth's curvature up to 100000 cm (10 km).
+   */
+  public screenToLaunchDepthCm(
+    clientX: number,
+    clientY: number,
+    fallbackDepthCm: number
+  ): number | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const w = Math.max(rect.width, window.innerWidth, 1);
+    const h = Math.max(rect.height, window.innerHeight, 1);
+    const sx = (clientX - rect.left) / w;
+    const sy = (clientY - rect.top) / h;
+
+    this.ndc.set(sx * 2 - 1, -(sy * 2 - 1));
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+
+    const dir = this.raycaster.ray.direction;
+    const orig = this.raycaster.ray.origin;
+
+    if (this.currentScenario === 'night-beach') {
+      const rHor = getNightBeachHorizonDistance(orig.y);
+      const mHor = getNightBeachHorizonSlope(orig.y);
+      const horizonDirY = mHor / Math.sqrt(1 + mHor * mHor);
+      const rHorCm = worldZToLaunchDepthCm(DEFAULT_CAMERA_POSE.z - rHor);
+
+      // Pointer at or above the exact curved ocean horizon -> push smoothly behind Earth's curvature
+      if (dir.y >= horizonDirY) {
+        if (dir.z < -0.05) {
+          const elevAbove = Math.max(0, dir.y - horizonDirY);
+          const u = Math.min(1, elevAbove / 0.14);
+          return sanitizeLaunchDepthCm(
+            rHorCm + (LAUNCH_DEPTH_LIMITS.MAX_CM - rHorCm) * (0.35 * u + 0.65 * u * u)
+          );
+        }
+        return fallbackDepthCm;
+      }
+
+      // Exact bisection against sloped sand + curved ocean surface up to the visual horizon rim
+      const evalClearance = (t: number): number => {
+        const px = orig.x + dir.x * t;
+        const py = orig.y + dir.y * t;
+        const pz = orig.z + dir.z * t;
+        return py - getNightBeachSurfaceY(px, pz);
+      };
+
+      let lo = 0.5;
+      let hi = rHor * 1.15;
+      if (evalClearance(hi) > 0) {
+        return rHorCm;
+      }
+      if (evalClearance(lo) <= 0) {
+        return LAUNCH_DEPTH_LIMITS.MIN_CM;
+      }
+
+      for (let iter = 0; iter < 18; iter++) {
+        const mid = 0.5 * (lo + hi);
+        if (evalClearance(mid) > 0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+
+      const hitZ = orig.z + dir.z * (0.5 * (lo + hi));
+      return worldZToLaunchDepthCm(hitZ);
+    }
+
+    // Fundo Preto: flat virtual plane at WATER_Y + smooth ramp above horizon up to MAX_CM
+    if (dir.y >= -0.002) {
+      if (dir.z < -0.05) {
+        const elevAbove = Math.max(0, dir.y + 0.002);
+        const u = Math.min(1, elevAbove / 0.14);
+        const baseFar = 25000;
+        return sanitizeLaunchDepthCm(
+          baseFar + (LAUNCH_DEPTH_LIMITS.MAX_CM - baseFar) * u
+        );
+      }
+      return fallbackDepthCm;
+    }
+
+    this.surfacePlane.constant = -WATER_Y;
+    const hit = this.raycaster.ray.intersectPlane(
+      this.surfacePlane,
+      this.tmpVec3A
+    );
+    if (!hit) {
+      return fallbackDepthCm;
+    }
+
+    const rayDist = this.tmpVec3B.copy(hit).sub(orig).dot(dir);
+    if (rayDist <= 0.5) {
+      return LAUNCH_DEPTH_LIMITS.MIN_CM;
+    }
+
+    return worldZToLaunchDepthCm(hit.z);
   }
 
   public worldToNormalizedStage(world: THREE.Vector3): { nx: number; ny: number } {
@@ -985,7 +1378,7 @@ export class SceneRenderer {
       .copy(hit)
       .sub(this.raycaster.ray.origin)
       .dot(this.raycaster.ray.direction);
-    if (rayDist < 4 || rayDist > 420) {
+    if (rayDist < 4 || rayDist > 20000) {
       return { valid: false, reason: 'off-stage' };
     }
 
@@ -1005,7 +1398,8 @@ export class SceneRenderer {
   public screenToSandboxTarget(
     clientX: number,
     clientY: number,
-    preferredZ = 0
+    preferredZ = 0,
+    usesSurfaceOrigin = false
   ): { target: THREE.Vector3; bottomY: number } {
     const rect = this.renderer.domElement.getBoundingClientRect();
     const w = Math.max(rect.width, window.innerWidth, 1);
@@ -1025,21 +1419,51 @@ export class SceneRenderer {
         .copy(hit)
         .sub(this.raycaster.ray.origin)
         .dot(this.raycaster.ray.direction);
+      const maxRayDist = Math.max(
+        220,
+        Math.abs(preferredZ - this.camera.position.z) * 2.2 + 120
+      );
+      const maxHalfWidth = Math.max(135, rayDist * 1.85);
+      const surfaceY = usesSurfaceOrigin
+        ? getScenarioSurfaceY(this.currentScenario, hit.x, hit.z)
+        : WATER_Y;
       if (
-        rayDist >= 14 &&
-        rayDist <= 190 &&
-        hit.y >= WATER_Y + 3 &&
-        Math.abs(hit.x) <= 135
+        rayDist >= 10 &&
+        rayDist <= maxRayDist &&
+        Math.abs(hit.x) <= maxHalfWidth
       ) {
+        let visibleFloorY = surfaceY;
+        if (usesSurfaceOrigin && this.currentScenario === 'night-beach') {
+          const horizR = Math.hypot(
+            hit.x - DEFAULT_CAMERA_POSE.x,
+            hit.z - DEFAULT_CAMERA_POSE.z
+          );
+          const rHor = getNightBeachHorizonDistance(this.camera.position.y);
+          if (horizR > rHor) {
+            const horLineY =
+              this.camera.position.y +
+              getNightBeachHorizonSlope(this.camera.position.y) * horizR;
+            visibleFloorY = Math.max(surfaceY, horLineY);
+          }
+        }
+        const minTargetY = visibleFloorY + 10;
+        if (hit.y < minTargetY) {
+          hit.y = minTargetY;
+        }
         return {
           target: hit,
-          bottomY: this.getStageBottomWorldY(preferredZ),
+          bottomY: usesSurfaceOrigin
+            ? surfaceY
+            : this.getStageBottomWorldY(preferredZ),
         };
       }
     }
 
     // Fallback for sideways/reverse 360° sandbox viewing: project cleanly along view ray
-    const scenicDist = 66;
+    const scenicDist = Math.max(
+      66,
+      Math.min(220, Math.abs(preferredZ - DEFAULT_CAMERA_POSE.z) || 66)
+    );
     const target = this.raycaster.ray.origin
       .clone()
       .addScaledVector(this.raycaster.ray.direction, scenicDist);
@@ -1052,7 +1476,7 @@ export class SceneRenderer {
     }
     return {
       target,
-      bottomY: Math.max(WATER_Y + 0.5, floorY),
+      bottomY: usesSurfaceOrigin ? floorY : Math.max(WATER_Y + 0.5, floorY),
     };
   }
 
@@ -1088,6 +1512,7 @@ export class SceneRenderer {
     this.gpuSparks = null;
     this.nightBeachScenario?.dispose();
     this.nightBeachScenario = null;
+    this.planarReflection.dispose();
     this.ribbons.dispose();
     this.smokeNoiseTex.dispose();
     this.gradientLutTex.dispose();

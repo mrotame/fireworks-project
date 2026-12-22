@@ -106,6 +106,7 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
   private waterEnabled = 0;
   private waterY = -2.0;
   private softScale = 0.35;
+  private depthTestEnabled = false;
 
   private readonly staging = new Float32Array(SPAWN_STAGING_MAX * STRIDE_FLOATS);
   private pendingCount = 0;
@@ -386,6 +387,10 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     this.softScale = softScale;
   }
 
+  public setDepthTestEnabled(enabled: boolean): void {
+    this.depthTestEnabled = enabled;
+  }
+
   public queueSpawn(
     x: number, y: number, z: number,
     vx: number, vy: number, vz: number,
@@ -517,14 +522,39 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
   public renderToTarget(
     renderer: THREE.WebGLRenderer,
     camera: THREE.PerspectiveCamera,
-    inputBuffer: THREE.WebGLRenderTarget
+    inputBuffer: THREE.WebGLRenderTarget,
+    options?: {
+      viewportW?: number;
+      viewportH?: number;
+      overrideWaterEnabled?: boolean;
+      overrideWaterY?: number;
+      overrideSoftScale?: number;
+      overrideDepthTest?: boolean;
+    }
   ): void {
     const gl = this.gl;
+    const vpW = options?.viewportW ?? inputBuffer.width;
+    const vpH = options?.viewportH ?? inputBuffer.height;
+    const depthTest = options?.overrideDepthTest ?? this.depthTestEnabled;
+    const waterEnabled =
+      options?.overrideWaterEnabled !== undefined
+        ? options.overrideWaterEnabled
+          ? 1.0
+          : 0.0
+        : this.waterEnabled;
+    const waterY = options?.overrideWaterY ?? this.waterY;
+    const softScale = options?.overrideSoftScale ?? this.softScale;
+
     renderer.setRenderTarget(inputBuffer);
-    gl.viewport(0, 0, inputBuffer.width, inputBuffer.height);
+    gl.viewport(0, 0, vpW, vpH);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
-    gl.disable(gl.DEPTH_TEST);
+    if (depthTest) {
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+    } else {
+      gl.disable(gl.DEPTH_TEST);
+    }
     gl.depthMask(false);
     gl.disable(gl.CULL_FACE);
 
@@ -533,11 +563,11 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     gl.uniformMatrix4fv(this.uRdProj, false, camera.projectionMatrix.elements);
     const invFocal = 2.0 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
     gl.uniform1f(this.uRdInvFocal, invFocal);
-    gl.uniform1f(this.uRdViewportH, inputBuffer.height);
+    gl.uniform1f(this.uRdViewportH, vpH);
     gl.uniform1f(this.uRdTime, this.elapsedTime);
-    gl.uniform1f(this.uRdWaterEnabled, this.waterEnabled);
-    gl.uniform1f(this.uRdWaterY, this.waterY);
-    gl.uniform1f(this.uRdSoftScale, this.softScale);
+    gl.uniform1f(this.uRdWaterEnabled, waterEnabled);
+    gl.uniform1f(this.uRdWaterY, waterY);
+    gl.uniform1f(this.uRdSoftScale, softScale);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lutGlTex);

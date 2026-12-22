@@ -63,6 +63,28 @@ export interface StatelessSpawner {
   ): void;
 }
 
+export interface BurstLightingHook {
+  addPopPulse(
+    groupId: number,
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    g: number,
+    b: number,
+    energy: number
+  ): void;
+  beginSubBurst(
+    x: number,
+    y: number,
+    z: number,
+    visualScale: number,
+    isMulticolor: boolean,
+    useChromaticSplit?: boolean
+  ): number;
+  markGroundEffect(groupId: number): void;
+}
+
 export interface BurstContext {
   readonly sparks: SparkPool;
   readonly smoke: SmokePool;
@@ -73,6 +95,8 @@ export interface BurstContext {
   readonly ribbons?: RibbonAllocator;
   readonly stateless?: StatelessSpawner;
   readonly audio?: FireworkAudioEvents;
+  readonly burstLighting?: BurstLightingHook;
+  readonly isNightBeach?: boolean;
   readonly tmpQuat: THREE.Quaternion;
   readonly tmpEuler: THREE.Euler;
   readonly tmpVec: THREE.Vector3;

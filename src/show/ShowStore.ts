@@ -27,6 +27,14 @@ import {
   isDefaultCameraPose,
 } from './CameraState';
 import {
+  ResolvedLayerLaunchDepth,
+  ResolvedProjectLaunchDepth,
+  resolveCueLaunchDepth,
+  resolveLayerLaunchDepth,
+  resolveProjectLaunchDepth,
+  sanitizeLaunchDepthCm,
+} from './LaunchDepth';
+import {
   DEFAULT_SCENARIO_ID,
   ScenarioId,
   isValidScenarioId,
@@ -49,6 +57,8 @@ export interface UpdateSettingsPatch {
   scenario?: ScenarioId;
   /** Pass CameraPose to set custom framing, or null to reset to default framing */
   camera?: CameraPose | null;
+  /** Pass depth in cm (1:10 scale, 250..100000) to override project launch depth, or null for scenario automatic default */
+  launchDepthCm?: number | null;
 }
 
 export type ShowStoreListener = (project: ShowProject, isDirty: boolean) => void;
@@ -220,8 +230,20 @@ export function cloneShowProject(project: ShowProject): ShowProject {
       ...(project.settings.camera
         ? { camera: { ...project.settings.camera } }
         : {}),
+      ...(project.settings.launchDepthCm !== undefined &&
+      Number.isFinite(project.settings.launchDepthCm)
+        ? { launchDepthCm: sanitizeLaunchDepthCm(project.settings.launchDepthCm) }
+        : {}),
     },
-    layers: project.layers.map((l) => ({ ...l })),
+    layers: project.layers.map((l) => ({
+      id: l.id,
+      name: l.name,
+      collapsed: l.collapsed,
+      visible: l.visible,
+      ...(l.launchDepthCm !== undefined && Number.isFinite(l.launchDepthCm)
+        ? { launchDepthCm: sanitizeLaunchDepthCm(l.launchDepthCm) }
+        : {}),
+    })),
     tracks: project.tracks.map((t) => ({ ...t })),
     cues: project.cues.map((c) => ({ ...c })),
     view: { ...project.view },
@@ -404,6 +426,24 @@ export class ShowStore {
         cloned.settings.camera = clampedCam;
       }
     }
+    if (cloned.settings.launchDepthCm !== undefined) {
+      if (Number.isFinite(cloned.settings.launchDepthCm)) {
+        cloned.settings.launchDepthCm = sanitizeLaunchDepthCm(
+          cloned.settings.launchDepthCm
+        );
+      } else {
+        delete cloned.settings.launchDepthCm;
+      }
+    }
+    cloned.layers.forEach((layer) => {
+      if (layer.launchDepthCm !== undefined) {
+        if (Number.isFinite(layer.launchDepthCm)) {
+          layer.launchDepthCm = sanitizeLaunchDepthCm(layer.launchDepthCm);
+        } else {
+          delete layer.launchDepthCm;
+        }
+      }
+    });
     cloned.cues.forEach((cue, idx) => {
       cue.seed = sanitizeSeed(cue.seed, deriveLegacyCueSeed(cue.id, idx));
       if (cue.colorPalette === 'custom') {
@@ -501,6 +541,20 @@ export class ShowStore {
         }
       }
     }
+    if (patch.launchDepthCm !== undefined) {
+      if (patch.launchDepthCm === null) {
+        if (this.project.settings.launchDepthCm !== undefined) {
+          delete this.project.settings.launchDepthCm;
+          changed = true;
+        }
+      } else if (Number.isFinite(patch.launchDepthCm)) {
+        const nextDepth = sanitizeLaunchDepthCm(patch.launchDepthCm);
+        if (this.project.settings.launchDepthCm !== nextDepth) {
+          this.project.settings.launchDepthCm = nextDepth;
+          changed = true;
+        }
+      }
+    }
     if (!changed) return;
     this.touch();
     this.emit();
@@ -568,7 +622,10 @@ export class ShowStore {
   // Layer & Track Management (Unlimited Layers & Unlimited Tracks per Layer)
   // =========================================================================
 
-  public addLayer(name?: string): { layer: ShowLayer; track: ShowTrack } | null {
+  public addLayer(
+    name?: string,
+    options?: { launchDepthCm?: number }
+  ): { layer: ShowLayer; track: ShowTrack } | null {
     if (
       this.project.layers.length >= SHOW_LIMITS.MAX_LAYERS_BINARY ||
       this.project.tracks.length >= SHOW_LIMITS.MAX_TRACKS_BINARY
@@ -587,6 +644,10 @@ export class ShowStore {
       name: sanitizeLayerName(name ?? `Camada ${nextLayerNum}`, `Camada ${nextLayerNum}`),
       collapsed: false,
       visible: true,
+      ...(options?.launchDepthCm !== undefined &&
+      Number.isFinite(options.launchDepthCm)
+        ? { launchDepthCm: sanitizeLaunchDepthCm(options.launchDepthCm) }
+        : {}),
     };
 
     const existingTrackIds = new Set(this.project.tracks.map((t) => t.id));
@@ -635,6 +696,49 @@ export class ShowStore {
     this.touch();
     this.emit();
     return layer.visible;
+  }
+
+  public setLayerLaunchDepth(
+    layerId: string,
+    launchDepthCm: number | null
+  ): boolean {
+    const layer = this.getLayerById(layerId);
+    if (!layer) return false;
+
+    if (launchDepthCm === null) {
+      if (layer.launchDepthCm === undefined) return false;
+      delete layer.launchDepthCm;
+      this.touch();
+      this.emit();
+      return true;
+    }
+
+    if (!Number.isFinite(launchDepthCm)) return false;
+    const next = sanitizeLaunchDepthCm(launchDepthCm);
+    if (layer.launchDepthCm === next) return false;
+    layer.launchDepthCm = next;
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  public getEffectiveProjectLaunchDepth(): ResolvedProjectLaunchDepth {
+    return resolveProjectLaunchDepth(this.project.settings);
+  }
+
+  public getEffectiveLayerLaunchDepth(
+    layerId: string
+  ): ResolvedLayerLaunchDepth {
+    const layer = this.getLayerById(layerId);
+    return resolveLayerLaunchDepth(this.project, layer);
+  }
+
+  public getEffectiveCueLaunchDepth(
+    cueId: string
+  ): ResolvedLayerLaunchDepth | null {
+    const cue = this.project.cues.find((c) => c.id === cueId);
+    if (!cue) return null;
+    return resolveCueLaunchDepth(this.project, cue);
   }
 
   public removeLayer(layerId: string, force = false): boolean {

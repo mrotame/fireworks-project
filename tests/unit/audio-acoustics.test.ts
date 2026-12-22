@@ -20,4 +20,20 @@ describe('acoustic propagation helpers (M11)', () => {
     expect(computeAirAbsorptionHz(70)).toBeGreaterThan(computeAirAbsorptionHz(95));
     expect(computeAirAbsorptionHz(500)).toBe(1400);
   });
+
+  it('scales propagation delay and high-frequency absorption coherently across offshore launch depths (66m -> 10000m)', () => {
+    // 660 cm -> 66 m, 1500 cm -> 150 m, 5000 cm -> 500 m, 25000 cm -> 2500 m, 100000 cm -> 10000 m
+    const distances = [66, 150, 300, 500, 2500, 5000, 10000];
+    for (let i = 1; i < distances.length; i++) {
+      expect(computeDelay(distances[i])).toBeGreaterThan(
+        computeDelay(distances[i - 1])
+      );
+      expect(computeAirAbsorptionHz(distances[i])).toBeLessThanOrEqual(
+        computeAirAbsorptionHz(distances[i - 1])
+      );
+    }
+    expect(computeDelay(150)).toBeGreaterThan(0.15);
+    expect(computeDelay(10000)).toBeLessThan(2.5);
+    expect(computeAirAbsorptionHz(150)).toBeLessThan(3500);
+  });
 });

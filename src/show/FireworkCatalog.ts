@@ -11,6 +11,11 @@ import {
   CameraPose,
   DEFAULT_CAMERA_POSE,
 } from './CameraState';
+import {
+  LAUNCH_DEPTH_LANDMARKS,
+  LAUNCH_DEPTH_LIMITS,
+  LaunchDepthLandmark,
+} from './LaunchDepth';
 import { SCENARIO_CATALOG, ScenarioDefinition } from './ScenarioCatalog';
 import { SHOW_LIMITS } from './ShowTypes';
 
@@ -98,6 +103,14 @@ export interface PyroLabCatalog {
       z: { min: number; max: number };
       yawDeg: { min: number; max: number; zeroMeaning: string };
       pitchDeg: { min: number; max: number; zeroMeaning: string };
+    };
+    launchDepthCm: {
+      min: number;
+      max: number;
+      unit: 'cm';
+      scaleRatio: string;
+      defaultsByScenario: Record<'black' | 'night-beach', number>;
+      landmarks: readonly LaunchDepthLandmark[];
     };
   };
   coordinateGuide: {
@@ -657,6 +670,17 @@ export function getPyroLabCatalog(): PyroLabCatalog {
           zeroMeaning: '0° horizontal; positivo olha para cima, negativo olha para baixo',
         },
       },
+      launchDepthCm: {
+        min: LAUNCH_DEPTH_LIMITS.MIN_CM,
+        max: LAUNCH_DEPTH_LIMITS.MAX_CM,
+        unit: 'cm',
+        scaleRatio: '1:10 (1 cm configurado = 10 cm no cenário 3D)',
+        defaultsByScenario: {
+          black: LAUNCH_DEPTH_LIMITS.DEFAULT_BLACK_CM,
+          'night-beach': LAUNCH_DEPTH_LIMITS.DEFAULT_NIGHT_BEACH_CM,
+        },
+        landmarks: LAUNCH_DEPTH_LANDMARKS.map((lm) => ({ ...lm })),
+      },
     },
     coordinateGuide: {
       x: '0.04 (extrema esquerda) → 0.50 (centro do céu) → 0.96 (extrema direita)',
@@ -679,6 +703,7 @@ export function getPyroLabCatalog(): PyroLabCatalog {
       'Antes de finalizar, execute diagnose_show para detectar lacunas longas, acúmulo espacial, desequilíbrio horizontal ou camadas ocultas com fogos.',
       'Para trajetórias coreografadas em foguetes (leques, arcos curvos, disparos retos), informe launchX (0.04..0.96), launchAngleDeg (-60..60, onde 0 = vertical para cima) e swayIntensity (0 = totalmente reto até 1 = balanço máximo). Omitir mantém automático pela seed; em update_cues use null para voltar à seed.',
       'Use update_show_settings ou create_show com scenario ("black" ou "night-beach") e camera ({ x, y, z, yawDeg, pitchDeg } ou null para redefinir) para escolher o cenário 3D e o enquadramento do palco.',
+      'Defina a profundidade da linha de disparo em centímetros na escala 1:10 (250..100000 cm, onde 1 cm = 10 cm no cenário 3D): use launchDepthCm em create_show/update_show_settings para o projeto (null volta ao automático: 660 cm em "black", 1500 cm sobre o mar em "night-beach") e manage_layer (action="set_launch_depth") ou layerLaunchDepthCm em compose_choreography para camadas em planos distintos (ex.: minas a 920 cm na beira-mar, atos principais a 5000 cm ou finale a 35000–60000 cm surgindo de trás da curvatura do horizonte).',
     ],
   };
 

@@ -61,8 +61,12 @@ export function triggerCrossetteSplit(ctx: BurstContext, index: number): void {
   const cg = sp.cg[index];
   const cb = sp.cb[index];
   const pan = sp.panAttr[index];
+  const s = sp.spatialScale[index];
+  const szS = s !== 1.0 ? Math.pow(s, 0.85) : 1.0;
+  const invS = s !== 1.0 ? 1.0 / s : 1.0;
 
-  ctx.flashes.spawn(x, y, z, cr, cg, cb, 0.8, 5.2, 0.14, 0.72);
+  ctx.flashes.spawn(x, y, z, cr, cg, cb, 0.8 * s, 5.2 * s, 0.14, 0.72);
+  ctx.burstLighting?.addPopPulse(sp.burstGroupId[index], x, y, z, cr, cg, cb, 0.34);
   ctx.audio?.onCrossetteSnap(pan, ctx.computeDist3D(x, y, z));
 
   const roll = rand(0, Math.PI * 0.5);
@@ -75,7 +79,7 @@ export function triggerCrossetteSplit(ctx: BurstContext, index: number): void {
   ax2.set(-Math.sin(roll), Math.cos(roll), tiltY);
   ax2.addScaledVector(ax1, -ax2.dot(ax1)).normalize();
 
-  const splitSpeed = rand(14.5, 18.0);
+  const splitSpeed = rand(14.5, 18.0) * s;
   const shed = ctx.scaleShedRate(30);
 
   for (let d = 0; d < 4; d++) {
@@ -99,10 +103,13 @@ export function triggerCrossetteSplit(ctx: BurstContext, index: number): void {
       pvz * 0.38 + dz * splitSpeed,
       rand(1.15, 1.55),
       jR, jG, jB, 5,
-      rand(0.24, 0.31), 1.35, 0.95, 0.068,
-      0.09, 0.45, 0.8, 0.4
+      rand(0.24, 0.31) * szS, 1.35, 0.95, 0.068,
+      0.09 * invS, 0.45, 0.8 * s, 0.4 * s
     );
-    sp.setTrail(idx, shed, 0.42, 0.12, tR, tG, tB, 3, 0);
+    if (idx >= 0) {
+      sp.spatialScale[idx] = s;
+      sp.setTrail(idx, shed, 0.42, 0.12 * szS, tR, tG, tB, 3, 0);
+    }
   }
 }
 
@@ -152,36 +159,41 @@ export function triggerCrackleBurst(ctx: BurstContext, index: number): void {
   const pvy = sp.vy[index];
   const pvz = sp.vz[index];
   const pan = sp.panAttr[index];
+  const s = sp.spatialScale[index];
+  const szS = s !== 1.0 ? Math.pow(s, 0.85) : 1.0;
+  const invS = s !== 1.0 ? 1.0 / s : 1.0;
 
+  ctx.burstLighting?.addPopPulse(sp.burstGroupId[index], x, y, z, 1.0, 0.92, 0.68, 0.26);
   ctx.audio?.onCracklePop(pan, ctx.computeDist3D(x, y, z));
 
   // Blazing white-gold micro-pop core flash
-  sp.spawn(
+  const popIdx = sp.spawn(
     x, y, z,
     pvx * 0.1, pvy * 0.1, pvz * 0.1,
     0.08,
     1.0, 0.94, 0.75, 7,
-    0.52, 1.9, 1.0, 0.01,
-    0.2, 2.0, 0.1, 0
+    0.52 * szS, 1.9, 1.0, 0.01,
+    0.2 * invS, 2.0, 0.1 * s, 0
   );
+  if (popIdx >= 0) sp.spatialScale[popIdx] = s;
 
   // 7-9 chaotic darting titanium dragon-egg micro-sparks
   const microCount = 7 + Math.floor(rngNext() * 3);
   for (let m = 0; m < microCount; m++) {
     const a1 = rand(0, Math.PI * 2);
     const a2 = Math.acos(rand(-1, 1));
-    const spd = rand(8.5, 16.5);
+    const spd = rand(8.5, 16.5) * s;
     const mvx = pvx * 0.22 + Math.sin(a2) * Math.cos(a1) * spd;
     const mvy = pvy * 0.22 + Math.cos(a2) * spd;
     const mvz = pvz * 0.22 + Math.sin(a2) * Math.sin(a1) * spd;
     const mLife = rand(0.18, 0.36);
-    const mSize = rand(0.13, 0.2);
+    const mSize = rand(0.13, 0.2) * szS;
     const mBright = rand(1.3, 1.85);
 
     if (ctx.stateless) {
       ctx.stateless.spawn(
         x, y, z, mvx, mvy, mvz,
-        mLife, 2.4, 0.5, mSize, mBright, 0.042, 7,
+        mLife, 2.4, 0.5 * s, mSize, mBright, 0.042, 7,
         1.0, 0.91, 0.64
       );
     } else {
@@ -190,9 +202,12 @@ export function triggerCrackleBurst(ctx: BurstContext, index: number): void {
         mLife,
         1.0, 0.91, 0.64, 7,
         mSize, mBright, 1.0, 0.042,
-        0.22, 1.8, 0.5, 4.5
+        0.22 * invS, 1.8, 0.5 * s, 4.5 * s
       );
-      sp.setFlicker(idx, rand(45, 75), 0.5);
+      if (idx >= 0) {
+        sp.spatialScale[idx] = s;
+        sp.setFlicker(idx, rand(45, 75), 0.5);
+      }
     }
   }
 }
@@ -274,21 +289,43 @@ export function triggerNextMultiBreak(ctx: BurstContext, i: number): void {
       ? { r: 0.96, g: 0.96, b: 1.0 }
       : getComplementary(prim);
 
+  const s = sp.spatialScale[i];
+  const falloffDiv = s !== 1.0 ? Math.min(Math.pow(s, 1.4), 22.0) : 1.0;
+
   // Single brief white-silver flash on final salute break (no double flash — B6, Q3=A)
   if (nextRem === 1) {
-    ctx.flashes.spawn(x, y, z, 1.0, 0.96, 0.9, 2.4, 18.0, 0.22, 1.4);
+    ctx.flashes.spawn(x, y, z, 1.0, 0.96, 0.9, 2.4 * s, 18.0 * s, 0.22, 1.4);
   } else {
-    ctx.flashes.spawn(x, y, z, prim.r, prim.g, prim.b, 2.0, 15.0, 0.2, 1.15);
+    ctx.flashes.spawn(x, y, z, prim.r, prim.g, prim.b, 2.0 * s, 15.0 * s, 0.2, 1.15);
   }
-  ctx.lights.add(x, y, z, prim.r, prim.g, prim.b, 0.007, 2.2, 0.35);
+  ctx.lights.add(x, y, z, prim.r, prim.g, prim.b, 0.007 / falloffDiv, 1.54, 0.35, {
+    cloudGain: 1.0,
+    areaRadius: 4.5 * s,
+    hazeGain: 0.85,
+    priority: 3,
+  });
   if (nextRem > 1) ctx.audio?.onBurst(pan, dist3D, 0.95, 'multibreak');
 
-  burstMultiBreak(ctx, {
-    cx: x, cy: y, cz: z,
-    primary: prim, secondary: sec,
-    palette, pan, boomWeight: 1.15,
-    breaksRemaining: nextRem,
-  });
+  const isMulti = palette === 'multicolor';
+  const subGroupId = ctx.burstLighting?.beginSubBurst(x, y, z, s, isMulti, isMulti);
+  const prevGroup = sp.spawnBurstGroupId;
+  const prevLobe = sp.spawnLobeHint;
+  if (subGroupId !== undefined) {
+    sp.beginBurstGroup(subGroupId, 0);
+  }
+  try {
+    burstMultiBreak(ctx, {
+      cx: x, cy: y, cz: z,
+      primary: prim, secondary: sec,
+      palette, pan, boomWeight: 1.15,
+      breaksRemaining: nextRem,
+    });
+  } finally {
+    if (subGroupId !== undefined) {
+      sp.spawnBurstGroupId = prevGroup;
+      sp.spawnLobeHint = prevLobe;
+    }
+  }
 }
 
 export function burstTimeRain(ctx: BurstContext, p: BurstParams): void {
@@ -335,6 +372,7 @@ export function triggerTimeRainPop(ctx: BurstContext, i: number): void {
   const x = sp.px[i];
   const y = sp.py[i];
   const z = sp.pz[i];
+  ctx.burstLighting?.addPopPulse(sp.burstGroupId[i], x, y, z, 1.0, 0.92, 0.66, 0.22);
   ctx.audio?.onCracklePop(sp.panAttr[i], ctx.computeDist3D(x, y, z));
 
   for (let m = 0; m < 6; m++) {

@@ -6,6 +6,14 @@ import {
   resolveCueSwatchCss,
   resolveCueTiming,
 } from '../show/FireworkTiming';
+import {
+  LAUNCH_DEPTH_LANDMARKS,
+  LAUNCH_DEPTH_LIMITS,
+  describeLaunchDepthZone,
+  formatLaunchDepthCm,
+  resolveLayerLaunchDepth,
+  sanitizeLaunchDepthCm,
+} from '../show/LaunchDepth';
 import { resolveCueTrajectory } from '../show/RocketTrajectory';
 import { getSnapStepSec, snapTime } from '../show/ShowStore';
 import {
@@ -51,6 +59,8 @@ export interface TimelineViewCallbacks {
   onRenameLayer(layerId: string, name: string): void;
   onToggleLayerCollapsed(layerId: string): void;
   onToggleLayerVisible(layerId: string): void;
+  onChangeLayerLaunchDepth?(layerId: string, depthCm: number | null): void;
+  onStartVisualLayerDepthDrag?(layerId: string): void;
   onRemoveLayer(layerId: string): void;
   onAddTrack(layerId: string): void;
   onRenameTrack(trackId: string, name: string): void;
@@ -234,6 +244,172 @@ export class TimelineView {
     this.inspectorEl = document.getElementById('tl-inspector') as HTMLDivElement;
   }
 
+  private activeLayerDepthPopover: HTMLDivElement | null = null;
+  private activeLayerDepthId: string | null = null;
+
+  public closePopovers(): void {
+    if (this.activeLayerDepthPopover) {
+      this.activeLayerDepthPopover.remove();
+      this.activeLayerDepthPopover = null;
+      this.activeLayerDepthId = null;
+    }
+  }
+
+  private openLayerDepthPopover(
+    layer: ShowLayer,
+    anchorBtn: HTMLElement
+  ): void {
+    const project = this.currentProject;
+    if (!project) return;
+
+    if (this.activeLayerDepthId === layer.id && this.activeLayerDepthPopover) {
+      this.closePopovers();
+      return;
+    }
+    this.closePopovers();
+
+    const scenario = project.settings.scenario;
+    const resolved = resolveLayerLaunchDepth(project, layer);
+    const isFixed = resolved.mode === 'fixed';
+    const zone = describeLaunchDepthZone(resolved.effectiveCm, scenario);
+    const landmarks = LAUNCH_DEPTH_LANDMARKS.filter(
+      (lm) => !lm.scenarios || lm.scenarios.includes(scenario)
+    ).slice(0, 4);
+
+    const pop = document.createElement('div');
+    pop.className = 'layer-depth-popover';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', `Profundidade da camada ${layer.name}`);
+    pop.innerHTML = `
+      <div class="ldp-header">
+        <span class="ldp-title">${escapeHtml(layer.name)}</span>
+        <span class="ldp-badge ${isFixed ? 'is-fixed' : 'is-inherit'}">${
+          isFixed
+            ? `Própria · ${formatLaunchDepthCm(resolved.effectiveCm)}`
+            : `Herdando · ${formatLaunchDepthCm(resolved.effectiveCm)}`
+        }</span>
+      </div>
+      <div class="ldp-sub">Zona: <strong>${zone}</strong> · Escala 1:10 (${LAUNCH_DEPTH_LIMITS.MIN_CM}–${LAUNCH_DEPTH_LIMITS.MAX_CM} cm)</div>
+      <div class="ldp-input-row">
+        <label class="ldp-num-wrap">
+          <input
+            type="number"
+            class="ldp-num-input"
+            min="${LAUNCH_DEPTH_LIMITS.MIN_CM}"
+            max="${LAUNCH_DEPTH_LIMITS.MAX_CM}"
+            step="${LAUNCH_DEPTH_LIMITS.STEP_CM}"
+            value="${resolved.effectiveCm}"
+            aria-label="Profundidade da camada em centímetros"
+          />
+          <span>cm</span>
+        </label>
+        <button type="button" class="tb-btn tb-btn-secondary ldp-apply-btn">Aplicar</button>
+      </div>
+      <div class="ldp-landmarks">
+        ${landmarks
+          .map(
+            (lm) => `
+          <button type="button" class="ldp-landmark-btn${Math.abs(resolved.effectiveCm - lm.depthCm) < 1 ? ' active' : ''}" data-depth-cm="${lm.depthCm}">
+            ${lm.label} (${lm.depthCm})
+          </button>`
+          )
+          .join('')}
+      </div>
+      <div class="ldp-actions">
+        <button type="button" class="tb-btn tb-btn-primary ldp-visual-btn">
+          Posicionar no palco (- - -)
+        </button>
+        <button type="button" class="tb-btn tb-btn-ghost ldp-inherit-btn" ${isFixed ? '' : 'disabled'}>
+          Herdar do projeto
+        </button>
+      </div>
+    `;
+
+    pop.addEventListener('click', (e) => e.stopPropagation());
+    document.body.appendChild(pop);
+
+    // Position cleanly above the chip without clipping viewport edges
+    const btnRect = anchorBtn.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const left = Math.max(
+      12,
+      Math.min(window.innerWidth - popRect.width - 12, btnRect.left)
+    );
+    const preferTop = btnRect.top - popRect.height - 8;
+    const top =
+      preferTop >= 12
+        ? preferTop
+        : Math.min(window.innerHeight - popRect.height - 12, btnRect.bottom + 8);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    this.activeLayerDepthPopover = pop;
+    this.activeLayerDepthId = layer.id;
+
+    const input = pop.querySelector<HTMLInputElement>('.ldp-num-input')!;
+    const commitInput = (): void => {
+      const val = Number(input.value);
+      if (!Number.isFinite(val)) {
+        input.value = String(resolved.effectiveCm);
+        return;
+      }
+      const clamped = sanitizeLaunchDepthCm(val);
+      this.callbacks.onChangeLayerLaunchDepth?.(layer.id, clamped);
+      this.closePopovers();
+    };
+
+    pop.querySelector<HTMLButtonElement>('.ldp-apply-btn')!.addEventListener(
+      'click',
+      commitInput
+    );
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitInput();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.closePopovers();
+      }
+    });
+
+    pop
+      .querySelectorAll<HTMLButtonElement>('.ldp-landmark-btn[data-depth-cm]')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = Number(btn.dataset.depthCm);
+          if (Number.isFinite(val)) {
+            this.callbacks.onChangeLayerLaunchDepth?.(
+              layer.id,
+              sanitizeLaunchDepthCm(val)
+            );
+            this.closePopovers();
+          }
+        });
+      });
+
+    pop.querySelector<HTMLButtonElement>('.ldp-visual-btn')!.addEventListener(
+      'click',
+      () => {
+        this.closePopovers();
+        this.callbacks.onStartVisualLayerDepthDrag?.(layer.id);
+      }
+    );
+
+    pop.querySelector<HTMLButtonElement>('.ldp-inherit-btn')!.addEventListener(
+      'click',
+      () => {
+        this.callbacks.onChangeLayerLaunchDepth?.(layer.id, null);
+        this.closePopovers();
+      }
+    );
+
+    requestAnimationFrame(() => {
+      input.focus();
+      input.select();
+    });
+  }
+
   public getMaxTimelineHeight(): number {
     return Math.min(
       SHOW_LIMITS.MAX_TIMELINE_HEIGHT_PX,
@@ -335,6 +511,18 @@ export class TimelineView {
       },
       { passive: false }
     );
+
+    document.addEventListener('click', () => {
+      if (this.activeLayerDepthPopover) {
+        this.closePopovers();
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.activeLayerDepthPopover) {
+        this.closePopovers();
+      }
+    });
 
     // Bidirectional synchronized vertical scroll between labels column and lanes
     this.scrollEl.addEventListener('scroll', () => {
@@ -977,6 +1165,14 @@ export class TimelineView {
         el.dataset.layerId = layer.id;
 
         const trackCount = trackCountByLayer.get(layer.id) ?? 0;
+        const resolvedDepth = resolveLayerLaunchDepth(project, layer);
+        const depthIsFixed = resolvedDepth.mode === 'fixed';
+        const depthChipLabel = depthIsFixed
+          ? `${resolvedDepth.effectiveCm}cm`
+          : 'Proj.';
+        const depthChipTitle = depthIsFixed
+          ? `Profundidade própria da camada: ${formatLaunchDepthCm(resolvedDepth.effectiveCm)} — clique para editar ou arrastar no palco`
+          : `Herdando profundidade do projeto (${formatLaunchDepthCm(resolvedDepth.effectiveCm)}) — clique para personalizar esta camada`;
 
         el.innerHTML = `
           <button
@@ -996,6 +1192,13 @@ export class TimelineView {
           >${layer.visible ? EYE_OPEN_SVG : EYE_OFF_SVG}</button>
 
           <span class="tl-layer-name" title="${escapeHtml(layer.name)} (${trackCount} faixa${trackCount === 1 ? '' : 's'}) — duplo clique para renomear">${escapeHtml(layer.name)}</span>
+
+          <button
+            type="button"
+            class="tl-layer-depth-btn${depthIsFixed ? ' is-fixed' : ''}"
+            title="${escapeHtml(depthChipTitle)}"
+            aria-label="Profundidade da camada ${escapeHtml(layer.name)}: ${escapeHtml(depthChipLabel)}"
+          >${depthChipLabel}</button>
 
           <div class="tl-row-actions">
             <button
@@ -1022,6 +1225,11 @@ export class TimelineView {
           'click',
           () => this.callbacks.onToggleLayerVisible(layer.id)
         );
+        const depthBtn = el.querySelector<HTMLButtonElement>('.tl-layer-depth-btn')!;
+        depthBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.openLayerDepthPopover(layer, depthBtn);
+        });
         const nameSpan = el.querySelector<HTMLSpanElement>('.tl-layer-name')!;
         nameSpan.addEventListener('dblclick', (e) => {
           e.stopPropagation();

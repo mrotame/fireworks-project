@@ -1,4 +1,4 @@
-export const MAX_DYNAMIC_LIGHTS = 10;
+export const MAX_DYNAMIC_LIGHTS = 24;
 
 export const SPARK_VERTEX_SHADER = /* glsl */ `
   attribute vec3 aPos;
@@ -161,7 +161,10 @@ export const SMOKE_VERTEX_SHADER = /* glsl */ `
   attribute float aBurn;
 
   varying vec2 vUv;
+  varying vec2 vRotUv;
   varying vec3 vWorldPos;
+  varying vec3 vCamRight;
+  varying vec3 vCamUp;
   varying float vAlpha;
   varying float vSeed;
   varying float vBurn;
@@ -191,8 +194,11 @@ export const SMOKE_VERTEX_SHADER = /* glsl */ `
     vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
     vec3 camUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
     vWorldPos = aPos + (camRight * rotPos.x + camUp * rotPos.y) * aSize;
+    vCamRight = camRight;
+    vCamUp = camUp;
 
     vUv = position.xy; // -1..1
+    vRotUv = rotPos;
     vAlpha = aAlpha;
     vSeed = aSeed;
     vBurn = aBurn;
@@ -209,11 +215,16 @@ export const SMOKE_FRAGMENT_SHADER = /* glsl */ `
   uniform float uWaterEnabled;
   uniform float uWaterY;
   uniform float uSoftScale;
+  uniform int uLightCount;
   uniform vec4 uLightPos[MAX_LIGHTS];   // xyz = pos, w = falloff factor
   uniform vec3 uLightColor[MAX_LIGHTS]; // rgb = HDR color * intensity
+  uniform vec4 uLightMeta[MAX_LIGHTS];  // x = cloudGain, y = areaRadius, z = hazeGain
 
   varying vec2 vUv;
+  varying vec2 vRotUv;
   varying vec3 vWorldPos;
+  varying vec3 vCamRight;
+  varying vec3 vCamUp;
   varying float vAlpha;
   varying float vSeed;
   varying float vBurn;
@@ -233,33 +244,44 @@ export const SMOKE_FRAGMENT_SHADER = /* glsl */ `
 
     if (density <= 0.004) discard;
 
-    // Compute volumetric-style illumination from active flashes and burning bursts
+    // Approximate 3D spherical puff normal for inside-out directional relief (FR-006)
+    vec3 camFwd = normalize(cross(vCamRight, vCamUp));
+    float nz = sqrt(max(0.05, 1.0 - r * r));
+    vec3 puffNormal = normalize(vCamRight * vRotUv.x + vCamUp * vRotUv.y + camFwd * nz);
+
+    // Compute volumetric-style directional illumination from active flashes and live particle lobes
     vec3 lit = vec3(0.0);
     for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (i >= uLightCount) break;
       vec3 lCol = uLightColor[i];
       if (lCol.r + lCol.g + lCol.b <= 0.0005) continue;
 
       vec3 toLight = uLightPos[i].xyz - vWorldPos;
       float distSq = dot(toLight, toLight);
-      float atten = 1.0 / (1.0 + distSq * uLightPos[i].w);
+      float areaR = max(uLightMeta[i].y, 1.0);
+      float effDistSq = max(distSq - areaR * areaR * 0.22, 0.5);
+      float atten = 1.0 / (1.0 + effDistSq * uLightPos[i].w);
 
-      float scatter = 0.55 + 0.65 * n1;
+      vec3 lDir = toLight * inversesqrt(max(distSq, 0.01));
+      float dirScatter = 0.58 + 0.42 * smoothstep(-0.65, 0.85, dot(puffNormal, lDir));
+      float scatter = (0.50 + 0.62 * n1) * dirScatter;
       lit += lCol * atten * scatter;
     }
 
-    // Smoke stays invisible against pure black sky unless illuminated by fireworks
+    // Smoke stays invisible against pure black sky unless illuminated by fireworks (SC-007)
     float totalLight = max(lit.r, max(lit.g, lit.b));
     if (totalLight <= 0.002) discard;
 
     float lum = dot(lit, vec3(0.299, 0.587, 0.114));
-    vec3 smokeColor = mix(vec3(lum), lit, 0.72);
+    vec3 smokeColor = mix(vec3(lum), lit, 0.82);
 
-    // Keep smoke delicate and photographic below bloom threshold
-    smokeColor = smokeColor / (1.0 + smokeColor * 1.35);
-    smokeColor = min(smokeColor, vec3(0.52));
+    // Chroma-preserving shoulder keeps smoke delicate and photographic below bloom threshold
+    float sPeak = max(smokeColor.r, max(smokeColor.g, smokeColor.b));
+    smokeColor *= 1.0 / (1.0 + sPeak * 1.25);
+    smokeColor = min(smokeColor, vec3(0.50));
 
     float waterFade = (uWaterEnabled > 0.5) ? smoothstep(0.0, uSoftScale, vWorldPos.y - uWaterY) : 1.0;
-    float finalAlpha = clamp(density * vAlpha * waterFade * clamp(totalLight * 1.05, 0.0, 1.0), 0.0, 0.34);
+    float finalAlpha = clamp(density * vAlpha * waterFade * clamp(totalLight * 1.08, 0.0, 1.0), 0.0, 0.36);
 
     // Controlled Additive Blending:
     // dstRGB' = srcRGB * 1 + dstRGB * (1 - srcAlpha)
@@ -277,6 +299,7 @@ export const FLASH_VERTEX_SHADER = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vColor;
   varying float vIntensity;
+  varying float vWorldY;
 
   void main() {
     if (aIntensity <= 0.002 || aSize <= 0.01) {
@@ -291,18 +314,28 @@ export const FLASH_VERTEX_SHADER = /* glsl */ `
     }
 
     vec3 viewPos = viewCenter + vec3(position.xy * aSize, 0.0);
+    vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+    vec3 camUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+    vec3 worldPos = aPos + (camRight * position.x + camUp * position.y) * aSize;
+
     vUv = position.xy;
     vColor = aColor;
     vIntensity = aIntensity;
+    vWorldY = worldPos.y;
 
     gl_Position = projectionMatrix * vec4(viewPos, 1.0);
   }
 `;
 
 export const FLASH_FRAGMENT_SHADER = /* glsl */ `
+  uniform float uWaterEnabled;
+  uniform float uWaterY;
+  uniform float uSoftScale;
+
   varying vec2 vUv;
   varying vec3 vColor;
   varying float vIntensity;
+  varying float vWorldY;
 
   void main() {
     float r = length(vUv);
@@ -316,8 +349,44 @@ export const FLASH_FRAGMENT_SHADER = /* glsl */ `
     vec3 coreColor = vec3(1.0, 0.98, 0.94) * core;
     vec3 haloColor = mix(vColor, vec3(1.0), 0.25) * mid + vColor * skyVeil;
 
-    vec3 finalRgb = (coreColor + haloColor) * vIntensity;
+    float waterFade = (uWaterEnabled > 0.5) ? smoothstep(0.0, uSoftScale, vWorldY - uWaterY) : 1.0;
+    vec3 finalRgb = (coreColor + haloColor) * vIntensity * waterFade;
     gl_FragColor = vec4(finalRgb, 1.0);
+  }
+`;
+
+// =========================================================================
+// Feature 011 — Separable Anisotropic Planar Reflection Blur Shaders
+// =========================================================================
+
+export const PLANAR_BLUR_VERTEX_SHADER = /* glsl */ `
+  uniform vec2 uUvLimit;
+  varying vec2 vUv;
+
+  void main() {
+    vUv = (position.xy * 0.5 + 0.5) * uUvLimit;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+export const PLANAR_BLUR_FRAGMENT_SHADER = /* glsl */ `
+  uniform sampler2D uSourceTex;
+  uniform vec2 uTexelStep;
+  uniform vec2 uUvLimit;
+
+  varying vec2 vUv;
+
+  void main() {
+    vec2 uvMin = vec2(0.001);
+    vec2 uvMax = max(uUvLimit - vec2(0.001), vec2(0.002));
+
+    vec3 sum = texture2D(uSourceTex, clamp(vUv, uvMin, uvMax)).rgb * 0.227027;
+    sum += texture2D(uSourceTex, clamp(vUv + uTexelStep * 1.384615, uvMin, uvMax)).rgb * 0.316216;
+    sum += texture2D(uSourceTex, clamp(vUv - uTexelStep * 1.384615, uvMin, uvMax)).rgb * 0.316216;
+    sum += texture2D(uSourceTex, clamp(vUv + uTexelStep * 3.230769, uvMin, uvMax)).rgb * 0.070270;
+    sum += texture2D(uSourceTex, clamp(vUv - uTexelStep * 3.230769, uvMin, uvMax)).rgb * 0.070270;
+
+    gl_FragColor = vec4(sum, 1.0);
   }
 `;
 
@@ -734,8 +803,15 @@ export const WATER_FRAGMENT_SHADER = /* glsl */ `
   uniform float uReflectionIntensity;
   uniform float uRippleFreq;
   uniform float uRippleAmp;
+  uniform int uLightCount;
   uniform vec4 uLightPos[MAX_LIGHTS];
   uniform vec3 uLightColor[MAX_LIGHTS];
+  uniform vec4 uLightMeta[MAX_LIGHTS];
+  uniform sampler2D uReflSharpTex;
+  uniform sampler2D uReflBlurTex;
+  uniform mat4 uReflViewProj;
+  uniform vec2 uReflUvScale;
+  uniform float uHasReflTex;
 
   varying vec3 vWorldPos;
 
@@ -750,25 +826,52 @@ export const WATER_FRAGMENT_SHADER = /* glsl */ `
     ));
     vec3 R = reflect(-V, N);
 
+    vec3 planarRefl = vec3(0.0);
+    if (uHasReflTex > 0.5) {
+      vec4 reflClip = uReflViewProj * vec4(vWorldPos, 1.0);
+      if (reflClip.w > 0.1) {
+        vec2 baseUv = (reflClip.xy / reflClip.w) * 0.5 + 0.5;
+        vec2 uv = baseUv + vec2(N.x * 0.042, -N.z * 0.088);
+        float uvEdge =
+          smoothstep(0.0, 0.04, uv.x) * smoothstep(1.0, 0.96, uv.x) *
+          smoothstep(0.0, 0.04, uv.y) * smoothstep(1.0, 0.96, uv.y);
+        if (uvEdge > 0.001) {
+          vec2 uvMin = vec2(0.001);
+          vec2 uvMax = max(uReflUvScale - vec2(0.001), vec2(0.002));
+          vec2 sampleUv = clamp(uv * uReflUvScale, uvMin, uvMax);
+          vec3 sharpCol = texture2D(uReflSharpTex, sampleUv).rgb;
+          vec3 blurCol = texture2D(uReflBlurTex, sampleUv).rgb;
+          planarRefl = (blurCol * 0.68 + sharpCol * 0.58) * uvEdge;
+        }
+      }
+    }
+
     vec3 refl = vec3(0.0);
     for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (i >= uLightCount) break;
       vec3 lCol = uLightColor[i];
       if (lCol.r + lCol.g + lCol.b <= 0.0005) continue;
 
       vec3 toLight = uLightPos[i].xyz - vWorldPos;
       float distSq = dot(toLight, toLight);
+      float areaR = max(uLightMeta[i].y, 1.0);
+      float effD2 = max(distSq - areaR * areaR * 0.18, 1.0);
       vec3 L = normalize(toLight);
-      float spec = pow(max(dot(R, L), 0.0), 18.0);
-      float broad = pow(max(dot(R, L), 0.0), 3.0) * 0.35;
-      float atten = 1.0 / (1.0 + distSq * (uLightPos[i].w * 0.35));
-      refl += lCol * (spec * 1.8 + broad) * atten;
+      float specExp = mix(18.0, 7.5, clamp(areaR / 26.0, 0.0, 1.0));
+      float spec = pow(max(dot(R, L), 0.0), specExp);
+      float broad = pow(max(dot(R, L), 0.0), 3.0) * 0.36;
+      float atten = 1.0 / (1.0 + effD2 * (uLightPos[i].w * 0.32));
+      refl += lCol * (spec * 1.45 + broad) * atten;
     }
 
-    float totalLight = max(refl.r, max(refl.g, refl.b));
+    vec3 combined = planarRefl * 0.95 + refl * 0.58;
+    float totalLight = max(combined.r, max(combined.g, combined.b));
     if (totalLight <= 0.002) discard;
 
     float fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 4.0);
-    vec3 color = refl * uReflectionIntensity * (0.35 + fresnel * 0.9);
+    vec3 color = combined * uReflectionIntensity * (0.38 + fresnel * 0.92);
+    float peak = max(color.r, max(color.g, color.b));
+    color *= 1.0 / (1.0 + peak * 0.45);
     float distFade = smoothstep(220.0, 20.0, length(cameraPosition - vWorldPos));
     gl_FragColor = vec4(color * distFade, 1.0);
   }

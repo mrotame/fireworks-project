@@ -70,6 +70,7 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
   precision highp sampler3D;
 
   #define MAX_LIGHTS ${MAX_DYNAMIC_LIGHTS}
+  #define MAX_LOCAL_FW 8
   #define MAX_CLOUD_STEPS ${SONORA_CLOUDS.steps}
   #define LIGHT_STEPS ${SONORA_CLOUDS.lightSteps}
 
@@ -82,8 +83,10 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform float uCoverage;
   uniform float uGlow;
   uniform float uSalt;
+  uniform int uLightCount;
   uniform vec4 uLightPos[MAX_LIGHTS];
   uniform vec3 uLightColorFw[MAX_LIGHTS];
+  uniform vec4 uLightMeta[MAX_LIGHTS];
 
   in vec3 vRayDir;
   out vec4 fragColor;
@@ -232,8 +235,12 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
 
   // Composites coastal sea mist, distant headlands/island, coastal town lights, lighthouse & anchored ships
   vec3 applyHorizonCoastalScene(vec3 dir, vec3 baseCol) {
-    // Anchor horizon dynamically to exact 10km ocean rim so islands/ships stay locked to waterline at any altitude
-    float horizonDirY = -(cameraPosition.y + 2.0) / 10000.0;
+    // Anchor horizon dynamically to exact curved-ocean tangent rim (matches NIGHT_BEACH_CURVATURE_RADIUS = 160000m)
+    float camH = max(cameraPosition.y + 2.0, 0.5);
+    float rHor = min(sqrt(320000.0 * camH + 32400.0), 10000.0);
+    float rHorCurve = max(rHor - 180.0, 0.0);
+    float mHor = -(camH + (rHorCurve * rHorCurve) / 320000.0) / max(rHor, 1.0);
+    float horizonDirY = mHor / sqrt(1.0 + mHor * mHor);
     float elev = dir.y - horizonDirY;
     if (elev < -0.008 || elev > 0.085) return baseCol;
 
@@ -345,6 +352,87 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
         float depthSum = 0.0;
         float weightSum = 0.0;
 
+        // Precompute nearby aerial firework 3D cloud-deck light sources ONCE per pixel.
+        // Each burst projects an effective 3D light anchor beneath the cloud base along its
+        // sky region (merging co-located primary flash + secondary ember lights per shell)
+        // and culls bursts whose 3D influence zone never reaches this ray's cloud segment.
+        vec4 fwPosInvR2[MAX_LOCAL_FW];
+        vec3 fwCol[MAX_LOCAL_FW];
+        int fwCount = 0;
+
+        for (int li = 0; li < MAX_LIGHTS; li++) {
+          if (li >= uLightCount) break;
+          vec3 lCol = uLightColorFw[li];
+          if (lCol.r + lCol.g + lCol.b <= 0.0005) continue;
+
+          // Explicit two-phase cloud gate via uLightMeta[li].x (1.0=aerial flash, ~0.34=sustained canopy,
+          // 0.0=mortar/ascending rocket/Mine) paired with falloff safety gate (FR-005)
+          float cloudGain = uLightMeta[li].x;
+          if (cloudGain <= 0.005) continue;
+          float falloffGate = 1.0 - smoothstep(0.014, 0.028, uLightPos[li].w);
+          float burstWeight = cloudGain * falloffGate * smoothstep(2.0, 11.0, uLightPos[li].y);
+          if (burstWeight <= 0.004) continue;
+
+          vec3 toLightCam = uLightPos[li].xyz - cameraPosition;
+          float lightCamDist = length(toLightCam);
+          vec3 lightDir = toLightCam / max(lightCamDist, 1.0);
+
+          // Bursts hidden below the curved sea horizon do not light overhead clouds
+          float horizVis = smoothstep(-0.045, 0.025, lightDir.y);
+          if (horizVis <= 0.005) continue;
+
+          float cloudAlt = max(BASE - cameraPosition.y, 120.0);
+          float effElev = max(lightDir.y, 0.095);
+          vec3 anchorDir = normalize(vec3(lightDir.x, effElev, lightDir.z));
+          float tCloud = min(cloudAlt / max(anchorDir.y, 0.095), 26000.0);
+          vec3 cloudAnchor = cameraPosition + anchorDir * tCloud;
+
+          // Position effective 3D light cleanly beneath cloud base so clouds are sculpted from below
+          float belowOffset = clamp(tCloud * 0.085, 420.0, 920.0);
+          vec3 pEff = vec3(cloudAnchor.x, BASE - belowOffset, cloudAnchor.z);
+
+          float distNorm = clamp(lightCamDist / 2600.0, 0.0, 1.0);
+          float areaR = max(uLightMeta[li].y, 1.0);
+          float canopyExpand = 1.0 + clamp(areaR / 38.0, 0.0, 0.45);
+          float rEff = clamp(tCloud * 0.24 * canopyExpand, 1150.0, 4200.0) * mix(1.0, 0.72, sqrt(distNorm));
+
+          // Exact 3D ray-segment cull against this pixel's cloud traversal [t0, t1]
+          vec3 camToPeff = pEff - cameraPosition;
+          float tProj = clamp(dot(camToPeff, dir), t0, t1);
+          vec3 rayDiff = pEff - (cameraPosition + dir * tProj);
+          float maxRange = rEff * 4.2;
+          if (dot(rayDiff, rayDiff) > maxRange * maxRange) continue;
+
+          // Harmonized maritime distance curve: gentler up close (prevents near-burst cloud blow-out)
+          // while staying clearly perceptible for far offshore bursts (2km..8km)
+          float nearCloudTame = mix(0.68, 1.0, smoothstep(100.0, 520.0, lightCamDist));
+          float farCloudFade = nearCloudTame / (1.0 + (lightCamDist / 4800.0) + (lightCamDist * lightCamDist) / 45000000.0);
+          vec3 effCol = lCol * (burstWeight * horizVis * farCloudFade);
+          float invR2 = 1.0 / (rEff * rEff);
+
+          // Merge co-located primary flash + secondary ember lights from the same firework shell
+          bool merged = false;
+          for (int m = 0; m < MAX_LOCAL_FW; m++) {
+            if (m >= fwCount) break;
+            vec3 deltaP = pEff - fwPosInvR2[m].xyz;
+            if (dot(deltaP, deltaP) < 176400.0) {
+              fwCol[m] += effCol;
+              merged = true;
+              break;
+            }
+          }
+          if (!merged && fwCount < MAX_LOCAL_FW) {
+            for (int m = 0; m < MAX_LOCAL_FW; m++) {
+              if (m == fwCount) {
+                fwPosInvR2[m] = vec4(pEff, invR2);
+                fwCol[m] = effCol;
+                break;
+              }
+            }
+            fwCount++;
+          }
+        }
+
         for (int i = 0; i < MAX_CLOUD_STEPS; i++) {
           if (float(i) >= stepsF || T < 0.02) break;
           float t = t0 + (float(i) + jitter) * stepLen;
@@ -370,26 +458,76 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
             // Darken ONLY the clouds' ambient/lunar scatter so they stay moody & subtle against fireworks
             vec3 scatter = (direct * 1.15 + ambient) * 0.52;
 
-            // Dynamic aerial firework burst illumination on high volumetric cloud undersides
-            // Strictly gated by physical falloff uLightPos[li].w so tiny/submerged rockets never tint the sky!
-            vec3 fwLit = vec3(0.0);
-            for (int li = 0; li < MAX_LIGHTS; li++) {
-              vec3 lCol = uLightColorFw[li];
-              if (lCol.r + lCol.g + lCol.b <= 0.0005) continue;
+            // Volumetric 3D firework cloud illumination with directional self-shadowing
+            // & cloud-to-cloud occlusion so nearby clouds organically sculpt & block the burst light
+            if (fwCount > 0) {
+              vec3 fwIrradiance = vec3(0.0);
+              vec3 fwDirAccum = vec3(0.0);
+              float fwWeightSum = 0.0;
 
-              float burstWeight = smoothstep(0.028, 0.011, uLightPos[li].w) *
-                                  smoothstep(0.0, 6.0, uLightPos[li].y);
-              if (burstWeight <= 0.005) continue;
+              for (int fi = 0; fi < MAX_LOCAL_FW; fi++) {
+                if (fi >= fwCount) break;
+                vec3 toFw = fwPosInvR2[fi].xyz - p;
+                float d2 = dot(toFw, toFw);
+                float normD2 = d2 * fwPosInvR2[fi].w;
+                float farWin = 1.0 - smoothstep(9.0, 17.64, normD2);
+                if (farWin <= 0.001) continue;
+                // Smooth physical 3D inverse-square falloff (zero hard circular boundary)
+                float atten = farWin / (1.0 + normD2 * 1.45 + normD2 * normD2 * 0.24);
+                vec3 contrib = fwCol[fi] * atten;
+                float lum = contrib.r * 0.299 + contrib.g * 0.587 + contrib.b * 0.114;
+                fwIrradiance += contrib;
+                fwDirAccum += (toFw * inversesqrt(max(d2, 1.0))) * lum;
+                fwWeightSum += lum;
+              }
 
-              vec3 toL = uLightPos[li].xyz - p;
-              vec3 scaled = vec3(toL.x * 0.032, toL.y * 0.016, toL.z * 0.032);
-              float d2 = dot(scaled, scaled);
-              float atten = 1.0 / (1.0 + d2 * (uLightPos[li].w * 0.09));
-              float underside = mix(1.45, 0.25, h);
-              fwLit += lCol * burstWeight * atten * underside * (0.50 + 0.50 * powder);
+              if (fwWeightSum > 0.002) {
+                vec3 fwDir = fwDirAccum / max(length(fwDirAccum), 1e-4);
+
+                // 4-step 3D volumetric light-march from voxel p toward the explosion:
+                // step 0 (55m, full detail) sculpts fine cauliflower billow relief;
+                // steps 1-3 (170m, 430m, 860m) cast internal & cloud-to-cloud shadows.
+                float odFw = 0.0;
+                vec3 flp = p;
+                flp += fwDir * 55.0;
+                if (flp.y >= BASE) {
+                  odFw += density(flp, false) * 55.0;
+                  flp += fwDir * 170.0;
+                  if (flp.y >= BASE) {
+                    odFw += density(flp, true) * 170.0;
+                    flp += fwDir * 430.0;
+                    if (flp.y >= BASE) {
+                      odFw += density(flp, true) * 430.0;
+                      flp += fwDir * 860.0;
+                      if (flp.y >= BASE) {
+                        odFw += density(flp, true) * 860.0;
+                      }
+                    }
+                  }
+                }
+
+                // Dual-octave Beer-Lambert multi-scattering: bright facing undersides & rims,
+                // dark self-shadowed cloud cores & cloud-cast shadow pockets
+                float beerDirect = exp(-odFw * 0.0072);
+                float beerMulti = exp(-odFw * 0.0019) * 0.22;
+                float fwShadow = max(beerDirect, beerMulti);
+
+                // Edge-preserving density response keeps thin wispy fringes luminous
+                float fwEdge = mix(0.88, 1.18, 1.0 - exp(-d * 5.0));
+                // Two-lobe Henyey-Greenstein phase: back-scatter off facing clouds + forward silver-lining on overhangs
+                float cosFw = dot(dir, fwDir);
+                float fwPhase = mix(mix(hg(cosFw, 0.42), hg(cosFw, -0.30), 0.55) * 4.0 * PI, 1.0, 0.55);
+                // Natural upward-flux bias favoring cloud undersides over upper crowns
+                float underside = mix(1.20, 0.42, h);
+
+                vec3 fwLit = fwIrradiance * (fwShadow * fwEdge * fwPhase * underside * 0.11);
+                // Chroma-preserving soft shoulder retains pure chemical firework colors & keeps
+                // firework stars strictly brighter than background lit clouds (FR-005, FR-010)
+                float fwPeak = max(fwLit.r, max(fwLit.g, fwLit.b));
+                fwLit /= (1.0 + fwPeak * 1.15);
+                scatter = min(scatter + fwLit, vec3(0.30));
+              }
             }
-            fwLit = (fwLit / (1.0 + fwLit * 1.35)) * 0.38;
-            scatter = min(scatter + fwLit, vec3(0.55));
 
             float sigma = d * 0.0095;
             float sT = exp(-sigma * stepLen);
@@ -409,6 +547,44 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
 
         finalCol = sky * (1.0 - alpha) + S;
       }
+    }
+
+    // Subtle local coastal atmospheric haze (Mie scatter around open canopies — Night Beach only, FR-006)
+    if (dir.y > -0.02 && uLightCount > 0) {
+      vec3 coastalHaze = vec3(0.0);
+      float humidAlt = exp(-max(dir.y, 0.0) * 2.15) * smoothstep(-0.02, 0.04, dir.y);
+      for (int li = 0; li < MAX_LIGHTS; li++) {
+        if (li >= uLightCount) break;
+        float hGain = uLightMeta[li].z;
+        if (hGain <= 0.005) continue;
+        vec3 lCol = uLightColorFw[li];
+        if (lCol.r + lCol.g + lCol.b <= 0.0005) continue;
+
+        vec3 toL = uLightPos[li].xyz - cameraPosition;
+        float lDist = length(toL);
+        if (lDist < 4.0) continue;
+        vec3 lDir = toL / lDist;
+
+        float hVis = smoothstep(-0.035, 0.02, lDir.y);
+        if (hVis <= 0.005) continue;
+
+        float cosTheta = clamp(dot(dir, lDir), -1.0, 1.0);
+        float ang2 = max(0.0, 2.0 * (1.0 - cosTheta));
+
+        float areaR = max(uLightMeta[li].y, 2.0);
+        float angSpan = clamp((areaR * 1.65 + 7.5) / max(lDist, 25.0), 0.035, 0.34);
+        float normA2 = ang2 / (angSpan * angSpan);
+
+        float mieCore = exp(-normA2 * 0.85);
+        float mieWide = 0.28 / (1.0 + normA2 * 0.42);
+        float nearHazeTame = mix(0.65, 1.0, smoothstep(100.0, 500.0, lDist));
+        float distAtten = nearHazeTame / (1.0 + (lDist / 4500.0) + (lDist * lDist) / 38000000.0);
+
+        coastalHaze += lCol * (hGain * hVis * distAtten * (mieCore + mieWide) * 0.026);
+      }
+      float hPeak = max(coastalHaze.r, max(coastalHaze.g, coastalHaze.b));
+      coastalHaze = coastalHaze * (0.095 / (0.095 + hPeak)) * (0.55 + 0.45 * humidAlt);
+      finalCol += min(coastalHaze, vec3(0.095));
     }
 
     // Layer coastal mist, distant islands/headlands, coastal lights, lighthouse & anchored ships along horizon
@@ -469,12 +645,20 @@ export const BEACH_OCEAN_VERTEX_SHADER = /* glsl */ `
     return (hSurf + w3 * (1.0 - 0.5 * surfZone)) * shoreRamp * farDamp;
   }
 
+  // Spherical Earth curvature vertical drop matching getNightBeachEarthDrop() in CameraState.ts
+  float getEarthDrop(float x, float z) {
+    float r = length(vec2(x, z - 66.0));
+    float rCurve = max(r - 180.0, 0.0);
+    return (rCurve * rCurve) / 320000.0;
+  }
+
   float evalSurfaceY(float x, float z) {
+    float drop = getEarthDrop(x, z);
     float landDist = z - getShoreZ(x);
     if (landDist > 0.0) {
-      return getBeachTerrainY(x, z, landDist);
+      return getBeachTerrainY(x, z, landDist) - drop;
     }
-    return WATER_Y + evalOceanWaveHeight(x, -landDist, uScenarioTime);
+    return WATER_Y + evalOceanWaveHeight(x, -landDist, uScenarioTime) - drop;
   }
 
   void main() {
@@ -484,9 +668,10 @@ export const BEACH_OCEAN_VERTEX_SHADER = /* glsl */ `
 
     float shoreZ = getShoreZ(x);
     float landDist = z - shoreZ;
-    float y = (landDist > 0.0)
+    float drop = getEarthDrop(x, z);
+    float y = ((landDist > 0.0)
       ? getBeachTerrainY(x, z, landDist)
-      : WATER_Y + evalOceanWaveHeight(x, -landDist, uScenarioTime);
+      : WATER_Y + evalOceanWaveHeight(x, -landDist, uScenarioTime)) - drop;
 
     float eps = 0.85;
     float hL = evalSurfaceY(x - eps, z);
@@ -513,13 +698,22 @@ export const BEACH_OCEAN_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uAmbDown;
   uniform float uScenarioTime;
   uniform sampler2D uOceanFoamTex;
+  uniform int uLightCount;
   uniform vec4 uLightPos[MAX_LIGHTS];
   uniform vec3 uLightColorFw[MAX_LIGHTS];
+  uniform vec4 uLightMeta[MAX_LIGHTS];
+  uniform sampler2D uReflSharpTex;
+  uniform sampler2D uReflBlurTex;
+  uniform mat4 uReflViewProj;
+  uniform vec2 uReflUvScale;
+  uniform float uHasReflTex;
 
   in vec3 vWorldPos;
   in vec3 vNormal;
   in float vLandDist;
   out vec4 fragColor;
+
+  const float WATER_Y = -2.0;
 
   void main() {
     vec3 toFrag = vWorldPos - cameraPosition;
@@ -665,7 +859,7 @@ export const BEACH_OCEAN_FRAGMENT_SHADER = /* glsl */ `
 
     // Subtle wave-rippled ocean reflections of distant shoreline lights, lighthouse & anchored ships
     float az = atan(viewDir.x, -viewDir.z);
-    float distReflMask = smoothstep(340.0, 2600.0, seaDist) * (1.0 - foam * 0.85) * (1.0 - isSand);
+    float distReflMask = smoothstep(260.0, 1800.0, seaDist) * (1.0 - foam * 0.85) * (1.0 - isSand);
     if (distReflMask > 0.005) {
       float waveRipple = smoothstep(-0.04, 0.16, N.z + 0.055) * (0.45 + 0.55 * fresnel);
       float azWarp = az + N.x * 0.036;
@@ -700,54 +894,221 @@ export const BEACH_OCEAN_FRAGMENT_SHADER = /* glsl */ `
     vec3 baseCol = mix(oceanSurface, sandBase + wetSkySheen, isSand);
 
     // ------------------------------------------------------------------
-    // 4. Dynamic Firework Reflections & Colored Bounce (respecting real falloff!)
+    // 4. Hybrid Planar Particle Reflection + Depth-Accurate Cox-Munk Ocean Column (FR-003, FR-004, FR-010)
     // ------------------------------------------------------------------
-    vec3 Nrefl = normalize(vec3(N.x * 0.55, max(N.y, 0.35), N.z * 1.45));
+    // Camera-aligned horizontal basis so 360° free-camera reflections stretch along real depth (firework -> viewer)
+    vec2 viewHoriz = normalize(vec2(viewDir.x, viewDir.z) + vec2(1e-5, 0.0));
+    vec2 viewRight = vec2(-viewHoriz.y, viewHoriz.x);
+    float waveSlopeFwd = dot(N.xz, viewHoriz) / max(N.y, 0.25);
+    float waveSlopeRight = dot(N.xz, viewRight) / max(N.y, 0.25);
+
+    vec2 nReflXZ = viewHoriz * (waveSlopeFwd * 1.45) + viewRight * (waveSlopeRight * 0.55);
+    vec3 Nrefl = normalize(vec3(nReflXZ.x, 1.0, nReflXZ.y));
     vec3 R = reflect(viewDir, Nrefl);
 
+    vec3 planarRefl = vec3(0.0);
+    if (uHasReflTex > 0.5) {
+      // Anchor projection on mirror plane y = WATER_Y to compensate getEarthDrop offshore
+      // and gentle sand slope on the wet swash band before applying wave-normal warp
+      vec3 planarBase = vec3(vWorldPos.x, WATER_Y, vWorldPos.z);
+      vec4 reflClip = uReflViewProj * vec4(planarBase, 1.0);
+      if (reflClip.w > 0.1) {
+        vec2 baseUv = (reflClip.xy / reflClip.w) * 0.5 + 0.5;
+        // Hybrid ocean zone factor: 0.0 in breaking surf/nearshore -> 1.0 in calmer open sea
+        float openSeaT = smoothstep(75.0, 420.0, seaDist);
+        float leverX = mix(0.052, 0.022, openSeaT);
+        float leverY = mix(0.125, 0.052, openSeaT);
+
+        // Wave-normal UV perturbation (wet sand uses smoother micro-grain perturbation)
+        vec2 surfWarp = vec2(waveSlopeRight * leverX, waveSlopeFwd * leverY);
+        vec2 sandWarp = vec2(waveSlopeRight * 0.018, waveSlopeFwd * 0.025);
+        vec2 uv = baseUv + mix(surfWarp, sandWarp, isSand);
+
+        float uvEdge =
+          smoothstep(0.0, 0.04, uv.x) * smoothstep(1.0, 0.96, uv.x) *
+          smoothstep(0.0, 0.04, uv.y) * smoothstep(1.0, 0.96, uv.y);
+
+        vec2 uvMin = vec2(0.001);
+        vec2 uvMax = max(uReflUvScale - vec2(0.001), vec2(0.002));
+
+        if (uvEdge > 0.001) {
+          vec2 sampleUv = clamp(uv * uReflUvScale, uvMin, uvMax);
+          vec3 sharpCol = texture(uReflSharpTex, sampleUv).rgb;
+          vec3 blurCol = texture(uReflBlurTex, sampleUv).rgb;
+
+          // Secondary vertical wave-face shimmer tap in rough surf zone (echoes reference photo streaks)
+          vec2 streakUv = clamp(
+            (uv + vec2(0.0, waveSlopeFwd * 0.048 * (1.0 - openSeaT * 0.55))) * uReflUvScale,
+            uvMin,
+            uvMax
+          );
+          vec3 blurCol2 = texture(uReflBlurTex, streakUv).rgb;
+          vec3 surfBlur = mix(blurCol, 0.5 * (blurCol + blurCol2), 1.0 - openSeaT * 0.55);
+
+          // Wave-crest glint vs dark wave trough modulation in nearshore surf,
+          // transitioning smoothly into continuous reflection in open sea
+          float waveCatch = mix(0.44, 1.32, smoothstep(-0.15, 0.24, -waveSlopeFwd + 0.06));
+          float zoneMod = mix(waveCatch, mix(0.84, 1.14, waveCatch * 0.75), openSeaT);
+
+          vec3 oceanPlanar =
+            (surfBlur * mix(0.92, 0.36, openSeaT) + sharpCol * mix(0.32, 0.86, openSeaT)) * zoneMod;
+          vec3 wetSandPlanar = blurCol * 0.50;
+
+          planarRefl = mix(oceanPlanar, wetSandPlanar, isSand) * uvEdge;
+        }
+
+        // Far-sea reflected-ray glitter tap: projects real wave-tilted ray R_wave upward into mirrorCamera
+        // so distant offshore bursts high above the horizon cast real multi-colored glints across distant swells!
+        if (isSand < 0.5 && seaDist > 55.0) {
+          vec2 nGlintXZ = viewHoriz * (waveSlopeFwd * 2.15) + viewRight * (waveSlopeRight * 0.85);
+          vec3 Nglint = normalize(vec3(nGlintXZ.x, 1.0, nGlintXZ.y));
+          vec3 Rglint = reflect(viewDir, Nglint);
+          if (Rglint.y > 0.005) {
+            float glintReach = clamp(fragDist * 0.45, 20.0, 900.0);
+            vec4 glintClip = uReflViewProj * vec4(planarBase + Rglint * glintReach, 1.0);
+            if (glintClip.w > 0.1) {
+              vec2 gUv = (glintClip.xy / glintClip.w) * 0.5 + 0.5;
+              float gEdge =
+                smoothstep(0.0, 0.04, gUv.x) * smoothstep(1.0, 0.96, gUv.x) *
+                smoothstep(0.0, 0.04, gUv.y) * smoothstep(1.0, 0.96, gUv.y);
+              if (gEdge > 0.001) {
+                vec3 glintBlur = texture(uReflBlurTex, clamp(gUv * uReflUvScale, uvMin, uvMax)).rgb;
+                float crestMask = smoothstep(-0.08, 0.18, -waveSlopeFwd + 0.04);
+                float farGlintWeight = smoothstep(55.0, 260.0, seaDist) * (0.42 + 0.68 * crestMask) * 0.88;
+                planarRefl = max(planarRefl, glintBlur * farGlintWeight * gEdge);
+              }
+            }
+          }
+        }
+      }
+    }
+
     vec3 fwReflect = vec3(0.0);
+    vec3 fwColumn = vec3(0.0);
     vec3 fwDiffuse = vec3(0.0);
 
-    float glossMask = mix(1.0 - foam * 0.68, wetBand * 0.62, isSand);
-    float diffuseAlbedo = mix(foam * 0.42 + 0.025, 0.20 + wetBand * 0.06, isSand);
+    float glossMask = mix(1.0 - foam * 0.72, wetBand * 0.58, isSand);
+    // Keep nocturnal dry sand dark and focus colored bounce subtly on wet swash & breaking foam
+    float diffuseAlbedo = mix(foam * 0.34 + 0.012, 0.048 + wetBand * 0.085, isSand);
+
+    // Anisotropic ocean wave slope roughness (Cox-Munk / GGX): crisp, wave-broken nocturnal sheen like moonlight
+    float openSeaRough = smoothstep(70.0, 520.0, seaDist);
+    float sigmaLongBase = mix(0.28, 0.175, openSeaRough);
+    float sigmaLatBase = mix(0.056, 0.030, openSeaRough);
+    // High-contrast wave-crest breakup so troughs stay dark and wave fronts catch sparkling glints
+    float rawBreakup = mix(
+      smoothstep(-0.14, 0.22, -waveSlopeFwd + 0.045),
+      smoothstep(-0.08, 0.13, -waveSlopeFwd + 0.020),
+      openSeaRough
+    );
+    float swellBreakup = 0.05 + 0.95 * pow(rawBreakup, 1.50);
+    // Crisp capillary wave-facet sparkle (echoes moonlight water texture instead of uniform hazy glow)
+    float fineSparkle = pow(clamp(texMed.b * 0.52 + texFine.b * 0.48, 0.0, 1.0), 1.65);
+    float capillaryGlint = 0.28 + 1.45 * fineSparkle;
 
     for (int i = 0; i < MAX_LIGHTS; i++) {
+      if (i >= uLightCount) break;
       vec3 lCol = uLightColorFw[i];
       if (lCol.r + lCol.g + lCol.b <= 0.0005) continue;
 
-      float aboveSea = smoothstep(-2.0, 2.5, uLightPos[i].y);
+      // Anchor above-sea gate near WATER_Y (-2.0) so low Mine jets & surface bursts light water strongly
+      float aboveSea = smoothstep(-2.25, 0.45, uLightPos[i].y);
       if (aboveSea <= 0.005) continue;
+
+      // Suppress reflections from distant launches still hidden below the curved sea horizon (matches sky clouds!)
+      vec3 toLightCam = uLightPos[i].xyz - cameraPosition;
+      float lightCamDist = length(toLightCam);
+      float lightElevCam = toLightCam.y / max(lightCamDist, 1.0);
+      float horizVis = smoothstep(-0.045, 0.02, lightElevCam);
+      if (horizVis <= 0.005) continue;
 
       vec3 toLight = uLightPos[i].xyz - vWorldPos;
       float d2 = dot(toLight, toLight);
-      vec3 L = toLight * inversesqrt(max(d2, 0.001));
+      float d = sqrt(max(d2, 0.001));
+      vec3 L = toLight / d;
 
-      float attenRefl = 1.0 / (1.0 + d2 * (uLightPos[i].w * 0.28));
-      float attenDiff = 1.0 / (1.0 + d2 * (uLightPos[i].w * 0.14));
+      float areaR = max(uLightMeta[i].y, 1.0);
+      float effD2 = max(d2 - areaR * areaR * 0.20, 1.0);
 
+      // 1. Local near-field specular + localized diffuse (keeps beach sand dark outside nearby/low bursts)
+      float attenRefl = 1.0 / (1.0 + effD2 * (uLightPos[i].w * 0.32));
+      float attenDiff = 1.0 / (1.0 + effD2 * (uLightPos[i].w * 0.55));
+
+      float specExp = mix(26.0, 10.0, clamp(areaR / 28.0, 0.0, 1.0));
       float RdotL = max(dot(R, L), 0.0);
-      float specTight = pow(RdotL, 26.0) * 1.55;
-      float specBroad = pow(RdotL, 4.5) * 0.38;
-      fwReflect += lCol * aboveSea * (specTight + specBroad) * attenRefl;
+      float specTight = pow(RdotL, specExp) * 1.10;
+      float specBroad = pow(RdotL, 4.2) * 0.34;
+      fwReflect += lCol * aboveSea * horizVis * (specTight + specBroad) * attenRefl;
 
-      float NdotL = max(dot(N, L), 0.08);
-      fwDiffuse += lCol * aboveSea * attenDiff * NdotL;
+      float NdotL = max(dot(N, L), 0.06);
+      fwDiffuse += lCol * aboveSea * horizVis * attenDiff * NdotL;
+
+      // 2. Depth-accurate anisotropic GGX ocean glitter column (physical half-vector H = normalize(L + V)).
+      // Heavy-tailed GGX reflects BOTH steep overhead bursts (1500cm) on nearshore waves AND tight distant
+      // columns (1.5km..3.5km) toward the horizon, while vanishing naturally BEHIND each firework.
+      vec3 H = normalize(L + V);
+      if (H.y > 0.06) {
+        float hFwd = dot(H.xz, viewHoriz) / H.y;
+        float hRight = dot(H.xz, viewRight) / H.y;
+
+        float dSlopeFwd = hFwd - waveSlopeFwd * mix(1.05, 1.45, openSeaRough);
+        float dSlopeRight = hRight - waveSlopeRight * 0.90;
+
+        // Lateral column width narrows naturally for far bursts and widens with open canopies
+        float angRad = clamp(areaR / max(d, 12.0), 0.010, 0.24);
+        float sigX = sqrt(sigmaLatBase * sigmaLatBase + angRad * angRad * 0.36);
+        float sigZ = sigmaLongBase + angRad * 0.24;
+
+        float nx = dSlopeRight / sigX;
+        float nz = dSlopeFwd / sigZ;
+        float q = nx * nx + nz * nz;
+
+        float ggxCore = 1.0 / pow(1.0 + q * 0.58, 2.2);
+        float ggxSheen = (0.14 / pow(1.0 + q * 0.18, 1.6)) * (1.0 - 0.55 * openSeaRough);
+
+        // Natural maritime atmospheric falloff: clear progressive depth drop from 150m -> 500m -> 1.5km -> 3.5km+
+        float farAtmo = 1.0 / (1.0 + (lightCamDist / 3200.0) + (lightCamDist * lightCamDist) / 20000000.0);
+        float isRocketSmall = smoothstep(0.032, 0.052, uLightPos[i].w);
+        float rocketGate = 1.0 - 0.88 * isRocketSmall;
+
+        // Physical near-to-far irradiance balance (no inverted boost crushing near bursts)
+        float columnBoost = mix(1.14, 0.86, smoothstep(140.0, 1400.0, lightCamDist));
+        // Progressive offshore shoreline taper: 1500cm reaches breaking surf; 1.5km & 3.5km recede naturally toward the horizon
+        float shoreRecede = mix(190.0, 410.0, smoothstep(1200.0, 3600.0, lightCamDist));
+        float farShoreTaper = mix(1.0, smoothstep(22.0, shoreRecede, seaDist), smoothstep(450.0, 2200.0, lightCamDist));
+        float farSandMask = mix(1.0, (1.0 - smoothstep(160.0, 620.0, lightCamDist)) * 0.34, isSand);
+
+        fwColumn += lCol * aboveSea * horizVis * farAtmo * rocketGate * farShoreTaper * farSandMask *
+                    (ggxCore * 0.94 + ggxSheen) * columnBoost * swellBreakup * capillaryGlint;
+      }
     }
 
-    vec3 reflTerm = fwReflect * glossMask * (0.28 + fresnel * 0.92);
-    reflTerm = (reflTerm / (1.0 + reflTerm * 0.72)) * 0.64;
+    // Balanced reflection composition: crisp multi-color planar detail up close & mid-sea,
+    // sparkling wave-broken GGX shimmer column toward the horizon (calibrated to moonlight scale)
+    float planarDistGain = mix(0.72, 0.86, smoothstep(140.0, 900.0, fragDist));
+    vec3 combinedRefl =
+      ((planarRefl * planarDistGain + fwReflect * 0.28) * (0.24 + fresnel * 0.88) +
+       fwColumn * 0.82 * (0.16 + fresnel * 1.02)) * glossMask;
+    // Max-channel (chroma-preserving) HDR shoulder prevents whiteout in 20+ firework finales (FR-010)
+    float reflPeak = max(combinedRefl.r, max(combinedRefl.g, combinedRefl.b));
+    vec3 reflTerm = combinedRefl * (0.52 / (1.0 + reflPeak * 0.68));
 
-    vec3 diffTerm = fwDiffuse * diffuseAlbedo;
-    diffTerm = (diffTerm / (1.0 + diffTerm * 1.05)) * 0.40;
+    vec3 rawDiff = fwDiffuse * diffuseAlbedo;
+    float diffPeak = max(rawDiff.r, max(rawDiff.g, rawDiff.b));
+    vec3 diffTerm = rawDiff * (0.18 / (1.0 + diffPeak * 1.40));
 
-    vec3 litCol = baseCol + reflTerm + diffTerm;
+    vec3 litCol = baseCol + diffTerm;
 
     // ------------------------------------------------------------------
-    // 5. Seamless 10km Horizon Distance Fog (melts directly into skyBase + coastal sea mist!)
+    // 5. Seamless Curved-Horizon Distance Fog (melts ocean base into horizon sky while letting
+    //    distant firework reflections shimmer subtly through coastal mist)
     // ------------------------------------------------------------------
-    float f = pow(smoothstep(6200.0, 9900.0, fragDist), 1.6);
+    float camH = max(cameraPosition.y + 2.0, 0.5);
+    float rHor = min(sqrt(320000.0 * camH + 32400.0), 10000.0);
+    float f = pow(smoothstep(rHor * 0.68, rHor * 1.15, fragDist), 1.55);
     vec3 horizonSkyCol = skyBase(viewDir, 0.70) + coastalSeaMist(viewDir, 0.002);
-    vec3 finalCol = mix(litCol, horizonSkyCol, f);
+    float reflMistTransmit = 1.0 - f * 0.45;
+    vec3 finalCol = mix(litCol, horizonSkyCol, f) + reflTerm * reflMistTransmit;
 
     fragColor = vec4(finalCol, 1.0);
   }

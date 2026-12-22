@@ -21,6 +21,8 @@ export interface TopBarCallbacks {
   onNewShow(): void;
   onOpenFile(file: File): void;
   onSaveFile(): void;
+  onSaveFileAs(): void;
+  onOpenSettings(): void;
   onMcpConnect(port: number, pairingCode: string): void;
   onMcpDisconnect(): void;
   onMcpUndoAiUpdate(): void;
@@ -64,6 +66,12 @@ export class TopBar {
   private cameraBtn!: HTMLButtonElement;
   private cameraResetBtn!: HTMLButtonElement;
   private cameraModeActive = false;
+
+  private fileMenuBtn!: HTMLButtonElement;
+  private fileMenu!: HTMLDivElement;
+  private fileMenuItems: HTMLButtonElement[] = [];
+  private fileMenuOpen = false;
+  private fileMenuHighlightIdx = 0;
 
   private mcpBtn!: HTMLButtonElement;
   private mcpDot!: HTMLSpanElement;
@@ -378,10 +386,55 @@ export class TopBar {
           </div>
         </div>
 
-        <div class="tb-file-group" role="group" aria-label="Arquivo do show">
-          <button id="tb-new-btn" class="tb-btn tb-btn-ghost" type="button" title="Criar novo show em branco">Novo</button>
-          <button id="tb-open-btn" class="tb-btn tb-btn-ghost" type="button" title="Abrir arquivo de show .fw">Abrir</button>
-          <button id="tb-save-btn" class="tb-btn tb-btn-ghost" type="button" title="Salvar show localmente em .fw (Ctrl+S)">Salvar .fw</button>
+        <div class="file-menu-wrap">
+          <button
+            id="tb-file-btn"
+            class="tb-btn tb-btn-secondary tb-btn-file"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="file-menu"
+            title="Arquivo e configurações do projeto"
+          >
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+            </svg>
+            <span>Arquivo</span>
+            <svg class="tb-ico scenario-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+
+          <div
+            id="file-menu"
+            class="file-menu"
+            role="menu"
+            aria-label="Menu do projeto"
+            hidden
+          >
+            <button id="tb-new-btn" class="file-menu-item" type="button" role="menuitem">
+              <span class="file-menu-label">Novo</span>
+              <span class="file-menu-shortcut">Ctrl+N</span>
+            </button>
+            <button id="tb-open-btn" class="file-menu-item" type="button" role="menuitem">
+              <span class="file-menu-label">Abrir existente…</span>
+              <span class="file-menu-shortcut">.fw</span>
+            </button>
+            <button id="tb-save-btn" class="file-menu-item" type="button" role="menuitem">
+              <span class="file-menu-label">Salvar</span>
+              <span class="file-menu-shortcut">Ctrl+S</span>
+            </button>
+            <button id="tb-save-as-btn" class="file-menu-item" type="button" role="menuitem">
+              <span class="file-menu-label">Salvar como…</span>
+              <span class="file-menu-shortcut">Ctrl+Shift+S</span>
+            </button>
+            <div class="file-menu-sep" role="separator"></div>
+            <button id="tb-settings-btn" class="file-menu-item file-menu-item-accent" type="button" role="menuitem">
+              <span class="file-menu-label">Configurações…</span>
+              <span class="file-menu-shortcut">Profundidade</span>
+            </button>
+          </div>
         </div>
         <input id="tb-file-input" type="file" accept=".fw" hidden />
 
@@ -420,6 +473,12 @@ export class TopBar {
 
     this.cameraBtn = document.getElementById('tb-camera-btn') as HTMLButtonElement;
     this.cameraResetBtn = document.getElementById('tb-camera-reset-btn') as HTMLButtonElement;
+
+    this.fileMenuBtn = document.getElementById('tb-file-btn') as HTMLButtonElement;
+    this.fileMenu = document.getElementById('file-menu') as HTMLDivElement;
+    this.fileMenuItems = Array.from(
+      this.fileMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
+    );
 
     this.mcpBtn = document.getElementById('tb-mcp-btn') as HTMLButtonElement;
     this.mcpDot = document.getElementById('tb-mcp-dot') as HTMLSpanElement;
@@ -521,13 +580,54 @@ export class TopBar {
     });
 
     this.cameraBtn.addEventListener('click', () => {
-      this.setScenarioMenuOpen(false);
-      this.setMcpPopoverOpen(false);
+      this.closeAllPopovers();
       this.callbacks.onToggleCameraMode(!this.cameraModeActive);
     });
 
     this.cameraResetBtn.addEventListener('click', () => {
       this.callbacks.onResetCamera();
+    });
+
+    this.fileMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setFileMenuOpen(!this.fileMenuOpen);
+    });
+
+    this.fileMenuBtn.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!this.fileMenuOpen) {
+          this.setFileMenuOpen(true);
+        } else {
+          this.moveFileMenuHighlight(e.key === 'ArrowDown' ? 1 : -1);
+        }
+      }
+    });
+
+    this.fileMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
+
+    this.fileMenu.addEventListener('keydown', (e) => {
+      if (!this.fileMenuOpen) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        this.moveFileMenuHighlight(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.moveFileMenuHighlight(-1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        this.focusFileMenuItemByIndex(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        this.focusFileMenuItemByIndex(this.fileMenuItems.length - 1);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setFileMenuOpen(false);
+        this.fileMenuBtn.focus();
+      }
     });
 
     this.mcpBtn.addEventListener('click', (e) => {
@@ -546,6 +646,9 @@ export class TopBar {
       if (this.scenarioMenuOpen) {
         this.setScenarioMenuOpen(false);
       }
+      if (this.fileMenuOpen) {
+        this.setFileMenuOpen(false);
+      }
     });
 
     window.addEventListener('keydown', (e) => {
@@ -556,6 +659,11 @@ export class TopBar {
         e.stopPropagation();
         this.setScenarioMenuOpen(false);
         this.scenarioBtn.focus();
+      }
+      if (e.key === 'Escape' && this.fileMenuOpen) {
+        e.stopPropagation();
+        this.setFileMenuOpen(false);
+        this.fileMenuBtn.focus();
       }
     });
 
@@ -596,11 +704,15 @@ export class TopBar {
 
     document
       .getElementById('tb-new-btn')!
-      .addEventListener('click', () => this.callbacks.onNewShow());
+      .addEventListener('click', () => {
+        this.setFileMenuOpen(false);
+        this.callbacks.onNewShow();
+      });
 
     document
       .getElementById('tb-open-btn')!
       .addEventListener('click', () => {
+        this.setFileMenuOpen(false);
         this.fileInput.value = '';
         this.fileInput.click();
       });
@@ -614,7 +726,55 @@ export class TopBar {
 
     document
       .getElementById('tb-save-btn')!
-      .addEventListener('click', () => this.callbacks.onSaveFile());
+      .addEventListener('click', () => {
+        this.setFileMenuOpen(false);
+        this.callbacks.onSaveFile();
+      });
+
+    document
+      .getElementById('tb-save-as-btn')!
+      .addEventListener('click', () => {
+        this.setFileMenuOpen(false);
+        this.callbacks.onSaveFileAs();
+      });
+
+    document
+      .getElementById('tb-settings-btn')!
+      .addEventListener('click', () => {
+        this.setFileMenuOpen(false);
+        this.callbacks.onOpenSettings();
+      });
+  }
+
+  private focusFileMenuItemByIndex(idx: number): void {
+    const count = this.fileMenuItems.length;
+    if (count === 0) return;
+    this.fileMenuHighlightIdx = ((idx % count) + count) % count;
+    this.fileMenuItems[this.fileMenuHighlightIdx]?.focus();
+  }
+
+  private moveFileMenuHighlight(delta: number): void {
+    this.focusFileMenuItemByIndex(this.fileMenuHighlightIdx + delta);
+  }
+
+  public setFileMenuOpen(open: boolean): void {
+    if (open) {
+      if (this.popoverOpen) this.setMcpPopoverOpen(false);
+      if (this.scenarioMenuOpen) this.setScenarioMenuOpen(false);
+    }
+    this.fileMenuOpen = open;
+    this.fileMenu.hidden = !open;
+    this.fileMenuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    this.fileMenuBtn.classList.toggle('open', open);
+    if (open) {
+      requestAnimationFrame(() => this.focusFileMenuItemByIndex(0));
+    }
+  }
+
+  public closeAllPopovers(): void {
+    if (this.fileMenuOpen) this.setFileMenuOpen(false);
+    if (this.scenarioMenuOpen) this.setScenarioMenuOpen(false);
+    if (this.popoverOpen) this.setMcpPopoverOpen(false);
   }
 
   private focusScenarioOptionByIndex(idx: number): void {
@@ -630,8 +790,9 @@ export class TopBar {
   }
 
   public setScenarioMenuOpen(open: boolean): void {
-    if (open && this.popoverOpen) {
-      this.setMcpPopoverOpen(false);
+    if (open) {
+      if (this.popoverOpen) this.setMcpPopoverOpen(false);
+      if (this.fileMenuOpen) this.setFileMenuOpen(false);
     }
     this.scenarioMenuOpen = open;
     this.scenarioMenu.hidden = !open;
@@ -666,8 +827,9 @@ export class TopBar {
   }
 
   public setMcpPopoverOpen(open: boolean): void {
-    if (open && this.scenarioMenuOpen) {
-      this.setScenarioMenuOpen(false);
+    if (open) {
+      if (this.scenarioMenuOpen) this.setScenarioMenuOpen(false);
+      if (this.fileMenuOpen) this.setFileMenuOpen(false);
     }
     this.popoverOpen = open;
     this.mcpPopover.hidden = !open;

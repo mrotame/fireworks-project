@@ -157,5 +157,42 @@ describe('ShowDiagnostics (7 categories & inspectShow)', () => {
       yawDeg: -15,
       pitchDeg: -4,
     });
+
+    // Verify resolved launchDepth on project root and each layer (Feature 010)
+    expect(beachSummary.launchDepth).toMatchObject({
+      mode: 'auto',
+      configuredCm: null,
+      effectiveCm: 1500,
+      worldZ: -84,
+      usesClassicScreenBase: false,
+    });
+    expect(beachSummary.layers[0].launchDepth).toMatchObject({
+      mode: 'inherit',
+      source: 'scenario-default',
+      effectiveCm: 1500,
+    });
+
+    store.updateSettings({ launchDepthCm: 2200 });
+    const l2 = store.addLayer('Camada Alto-Mar', { launchDepthCm: 3800 })!;
+    const depthSummary = inspectShow(store.getProject());
+    expect(depthSummary.launchDepth).toMatchObject({
+      mode: 'fixed',
+      configuredCm: 2200,
+      effectiveCm: 2200,
+      worldZ: -154,
+    });
+    expect(depthSummary.layers[0].launchDepth).toMatchObject({
+      mode: 'inherit',
+      source: 'project',
+      effectiveCm: 2200,
+    });
+    const inspectedL2 = depthSummary.layers.find((l) => l.id === l2.layer.id)!;
+    expect(inspectedL2.launchDepth).toMatchObject({
+      mode: 'fixed',
+      source: 'layer',
+      configuredCm: 3800,
+      effectiveCm: 3800,
+      worldZ: -314,
+    });
   });
 });

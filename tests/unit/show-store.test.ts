@@ -416,3 +416,80 @@ describe('ShowStore sky-drop track allocation & trajectory overrides (US3/US4/US
     expect(cue.swayIntensity).toBeUndefined();
   });
 });
+
+describe('ShowStore launch depth cascade (Feature 010)', () => {
+  it('manages project launchDepthCm, per-layer overrides, inheritance reset, and cross-layer cue moves', () => {
+    const store = new ShowStore();
+    const l1 = store.getProject().layers[0].id;
+    const t1 = store.getProject().tracks[0].id;
+
+    // Default black auto -> 660 cm classic
+    expect(store.getEffectiveProjectLaunchDepth().effectiveCm).toBe(660);
+    expect(store.getEffectiveProjectLaunchDepth().usesClassicScreenBase).toBe(true);
+
+    // Switch scenario to night-beach -> auto becomes 1500 cm surface-anchored
+    store.updateSettings({ scenario: 'night-beach' });
+    expect(store.getEffectiveProjectLaunchDepth().mode).toBe('auto');
+    expect(store.getEffectiveProjectLaunchDepth().effectiveCm).toBe(1500);
+    expect(store.getEffectiveProjectLaunchDepth().usesClassicScreenBase).toBe(false);
+
+    // Set fixed project depth (clamped to [250, 5000])
+    store.updateSettings({ launchDepthCm: 2100.4 });
+    expect(store.getProject().settings.launchDepthCm).toBe(2100.4);
+    expect(store.getEffectiveLayerLaunchDepth(l1)).toMatchObject({
+      mode: 'inherit',
+      source: 'project',
+      effectiveCm: 2100.4,
+    });
+
+    // Create a second layer with an explicit fixed launchDepthCm
+    const l2Res = store.addLayer('Camada Fundo', { launchDepthCm: 3600 })!;
+    expect(l2Res.layer.launchDepthCm).toBe(3600);
+    expect(store.getEffectiveLayerLaunchDepth(l2Res.layer.id)).toMatchObject({
+      mode: 'fixed',
+      source: 'layer',
+      effectiveCm: 3600,
+    });
+
+    // Cue inherits its layer's effective depth and updates automatically when moved across layers
+    const cue = store.addCue({
+      trackId: t1,
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 1.0,
+    })!;
+    expect(store.getEffectiveCueLaunchDepth(cue.id)?.effectiveCm).toBe(2100.4);
+
+    store.moveCueNonOverlapping(cue.id, l2Res.track.id, 1.0);
+    expect(store.getEffectiveCueLaunchDepth(cue.id)?.effectiveCm).toBe(3600);
+    expect(store.getEffectiveCueLaunchDepth(cue.id)?.source).toBe('layer');
+
+    // Update & reset layer depth to inherit
+    expect(store.setLayerLaunchDepth(l2Res.layer.id, 250000)).toBe(true);
+    expect(store.getLayerById(l2Res.layer.id)?.launchDepthCm).toBe(100000);
+    expect(store.setLayerLaunchDepth(l2Res.layer.id, null)).toBe(true);
+    expect(store.getLayerById(l2Res.layer.id)?.launchDepthCm).toBeUndefined();
+    expect(store.getEffectiveCueLaunchDepth(cue.id)).toMatchObject({
+      mode: 'inherit',
+      source: 'project',
+      effectiveCm: 2100.4,
+    });
+
+    // Reset project depth back to scenario automatic default
+    store.updateSettings({ launchDepthCm: null });
+    expect(store.getProject().settings.launchDepthCm).toBeUndefined();
+    expect(store.getEffectiveCueLaunchDepth(cue.id)).toMatchObject({
+      mode: 'inherit',
+      source: 'scenario-default',
+      effectiveCm: 1500,
+    });
+
+    // loadProject sanitizes out-of-range depths cleanly
+    const raw = createDefaultShowProject();
+    raw.settings.launchDepthCm = 90;
+    raw.layers[0].launchDepthCm = 250000;
+    store.loadProject(raw);
+    expect(store.getProject().settings.launchDepthCm).toBe(250);
+    expect(store.getProject().layers[0].launchDepthCm).toBe(100000);
+  });
+});

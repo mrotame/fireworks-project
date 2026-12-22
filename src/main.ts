@@ -9,6 +9,11 @@ import {
 } from './show/SeededRandom';
 import { DoubleEscGuard } from './show/DoubleEscGuard';
 import { estimateTotalDuration, resolveCueTiming } from './show/FireworkTiming';
+import {
+  resolveCueLaunchDepth,
+  resolveLayerLaunchDepth,
+  resolveProjectLaunchDepth,
+} from './show/LaunchDepth';
 import { getScenarioDefinition } from './show/ScenarioCatalog';
 import {
   FwFileError,
@@ -18,17 +23,19 @@ import {
 } from './show/FwFormat';
 import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
 import { ShowStore, snapTime } from './show/ShowStore';
-import { SHOW_LIMITS } from './show/ShowTypes';
+import { SHOW_LIMITS, ShowCue } from './show/ShowTypes';
 import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
 import { CameraController3D } from './ui/CameraController3D';
 import { FileDropOverlay } from './ui/FileDropOverlay';
 import { CueContextMenu } from './ui/CueContextMenu';
+import { LaunchDepthOverlay } from './ui/LaunchDepthOverlay';
 import {
   McpBridgeClient,
   PreviewCommandAction,
   PreviewCommandOutcome,
   extractAndStripMcpParamsFromUrl,
 } from './ui/McpBridgeClient';
+import { SettingsModal } from './ui/SettingsModal';
 import { Sidebar } from './ui/Sidebar';
 import { SkyStageOverlay } from './ui/SkyStageOverlay';
 import { TimelineView } from './ui/TimelineView';
@@ -98,6 +105,26 @@ let currentTimelineHeightPx: number = SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX;
 let simAccumulator = 0;
 let previewOverrideCueId: string | null = null;
 
+interface WritableFileHandleLike {
+  name?: string;
+  createWritable(): Promise<{
+    write(data: Blob | ArrayBuffer): Promise<void>;
+    close(): Promise<void>;
+  }>;
+}
+
+let currentFileHandle: WritableFileHandleLike | null = null;
+
+const resolveCueDepthForProject = (cue: ShowCue) =>
+  resolveCueLaunchDepth(store.getProject(), cue);
+
+function resolveSkyDropDepthForProject() {
+  const project = store.getProject();
+  const targetLayer =
+    project.layers.find((l) => l.visible) ?? project.layers[0];
+  return resolveLayerLaunchDepth(project, targetLayer);
+}
+
 function syncBuilderSkyToPlayhead(forceRebuild = false): void {
   if (appMode !== 'builder') return;
   if (playback.getState() === 'playing') return;
@@ -106,7 +133,7 @@ function syncBuilderSkyToPlayhead(forceRebuild = false): void {
   if (previewOverrideCueId) {
     const cue = project.cues.find((c) => c.id === previewOverrideCueId);
     if (cue) {
-      engine.previewSingleCue(cue);
+      engine.previewSingleCue(cue, undefined, resolveCueDepthForProject);
       return;
     }
     previewOverrideCueId = null;
@@ -116,7 +143,12 @@ function syncBuilderSkyToPlayhead(forceRebuild = false): void {
     playback.getMode() === 'preview'
       ? playback.getCurrentTime()
       : project.view.playheadSec;
-  engine.seekShowToTime(getVisibleShowCues(project), targetSec, forceRebuild);
+  engine.seekShowToTime(
+    getVisibleShowCues(project),
+    targetSec,
+    forceRebuild,
+    resolveCueDepthForProject
+  );
 }
 
 function readStoredTimelineHeight(): number | null {
@@ -173,6 +205,7 @@ function syncDebugOverlayOffset(): void {
 const playback = new ShowPlayback({
   onFireCue: (cue) => {
     const timing = resolveCueTiming(cue);
+    const depth = resolveCueDepthForProject(cue);
     engine.launchAtNormalizedPoint(cue.x, cue.y, cue.type, cue.colorPalette, {
       ascentSec: timing.hasAscent ? timing.ascentSec : undefined,
       particleTimeScale: timing.particleTimeScale,
@@ -181,6 +214,8 @@ const playback = new ShowPlayback({
       launchX: cue.launchX,
       launchAngleDeg: cue.launchAngleDeg,
       swayIntensity: cue.swayIntensity,
+      launchDepthCm: depth.effectiveCm,
+      usesClassicScreenBase: depth.usesClassicScreenBase,
     });
   },
   onTimeUpdate: (timeSec) => {
@@ -279,7 +314,12 @@ const timeline = new TimelineView({
     if (playback.getMode() === 'preview') {
       playback.seekPreview(timeSec, project);
     }
-    engine.seekShowToTime(getVisibleShowCues(project), timeSec);
+    engine.seekShowToTime(
+      getVisibleShowCues(project),
+      timeSec,
+      false,
+      resolveCueDepthForProject
+    );
   },
   onChangeZoom: (zoomPxPerSec) => {
     store.updateView({ zoomPxPerSec });
@@ -298,6 +338,18 @@ const timeline = new TimelineView({
   },
   onToggleLayerVisible: (layerId) => {
     store.toggleLayerVisible(layerId);
+  },
+  onChangeLayerLaunchDepth: (layerId, depthCm) => {
+    store.setLayerLaunchDepth(layerId, depthCm);
+  },
+  onStartVisualLayerDepthDrag: (layerId) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer || appMode !== 'builder') return;
+    startVisualDepthDrag({
+      kind: 'layer',
+      layerId: layer.id,
+      layerName: layer.name,
+    });
   },
   onRemoveLayer: (layerId) => {
     const layer = store.getLayerById(layerId);
@@ -413,11 +465,70 @@ const skyOverlay = new SkyStageOverlay({
   onChangeCueLaunchAngle: (cueId, launchAngleDeg) => {
     store.updateCue(cueId, { launchAngleDeg });
   },
-  projectStageToScreen: (nx, ny) =>
-    sceneRenderer.projectStageNormalizedToScreen(nx, ny, 0),
-  screenToStageNormalized: (clientX, clientY) =>
-    sceneRenderer.screenToStageNormalized(clientX, clientY, 0),
+  resolveCueDepth: resolveCueDepthForProject,
+  resolveSkyDropDepth: resolveSkyDropDepthForProject,
+  projectStageToScreen: (nx, ny, planeZ = 0) =>
+    sceneRenderer.projectStageNormalizedToScreen(nx, ny, planeZ),
+  projectSurfaceToScreen: (nx, planeZ) =>
+    sceneRenderer.projectSurfacePointToScreen(nx, planeZ),
+  screenToStageNormalized: (clientX, clientY, planeZ = 0) =>
+    sceneRenderer.screenToStageNormalized(clientX, clientY, planeZ),
 });
+
+const settingsModal = new SettingsModal({
+  onChangeProjectDepth: (depthCm) => {
+    store.updateSettings({ launchDepthCm: depthCm });
+  },
+  onStartVisualProjectDepthDrag: () => {
+    if (appMode !== 'builder') return;
+    startVisualDepthDrag({ kind: 'project' });
+  },
+});
+
+const launchDepthOverlay = new LaunchDepthOverlay(appEl, {
+  getProject: () => store.getProject(),
+  projectSurfacePointToScreen: (nx, planeZ) =>
+    sceneRenderer.projectSurfacePointToScreen(nx, planeZ),
+  screenToLaunchDepthCm: (clientX, clientY, fallbackDepthCm) =>
+    sceneRenderer.screenToLaunchDepthCm(clientX, clientY, fallbackDepthCm),
+  onLiveDepthChange: (target, depthCm) => {
+    if (target.kind === 'layer') {
+      store.setLayerLaunchDepth(target.layerId, depthCm);
+    } else {
+      store.updateSettings({ launchDepthCm: depthCm });
+    }
+  },
+  onModeChange: (active) => {
+    if (active) {
+      stopHoldBarrage();
+    } else {
+      skyOverlay.refreshLayout();
+      syncBuilderSkyToPlayhead(false);
+    }
+  },
+});
+
+function closeAllEditorPopovers(): void {
+  topBar.closeAllPopovers();
+  timeline.closePopovers();
+  settingsModal.close();
+  if (cueContextMenu.isOpen()) {
+    cueContextMenu.close(false);
+  }
+}
+
+function startVisualDepthDrag(
+  target:
+    | { kind: 'project' }
+    | { kind: 'layer'; layerId: string; layerName: string }
+): void {
+  if (appMode !== 'builder') return;
+  closeAllEditorPopovers();
+  if (cameraController.isActive()) {
+    cameraController.setActive(false);
+  }
+  launchDepthOverlay.start(target);
+}
 
 function syncSandboxCameraButtons(active: boolean, isCustom: boolean): void {
   if (sandboxCameraBtn) {
@@ -442,11 +553,19 @@ const cameraController = new CameraController3D(canvas, appEl, {
     store.updateSettings({ camera: pose });
   },
   onModeChange: (active, isCustom) => {
+    if (active) {
+      if (launchDepthOverlay.isActive()) {
+        launchDepthOverlay.cancelAndClose();
+      }
+      closeAllEditorPopovers();
+    }
     topBar.syncCameraControls(active, isCustom);
     syncSandboxCameraButtons(active, isCustom);
     skyOverlay.setCameraModeActive(active);
     if (active) {
       stopHoldBarrage();
+    } else {
+      skyOverlay.refreshLayout();
     }
   },
 });
@@ -524,8 +643,15 @@ const sidebar = new Sidebar({
     store.updateSettings({ waterEnabled: enabled });
   },
   isShortcutsDisabled: () =>
-    appMode === 'play-show' || cameraController.isActive(),
-  isDragEnabled: () => appMode === 'builder' && !cameraController.isActive(),
+    appMode === 'play-show' ||
+    cameraController.isActive() ||
+    launchDepthOverlay.isActive() ||
+    settingsModal.isOpen(),
+  isDragEnabled: () =>
+    appMode === 'builder' &&
+    !cameraController.isActive() &&
+    !launchDepthOverlay.isActive() &&
+    !settingsModal.isOpen(),
   onDragStart: (type, color, clientX, clientY) => {
     sidebarDragPayload = { type, color };
     timeline.startExternalDrag(type, color);
@@ -617,6 +743,12 @@ function setAppMode(next: AppMode): void {
   appMode = next;
   simAccumulator = 0;
   previewOverrideCueId = null;
+  if (next !== 'builder') {
+    if (launchDepthOverlay.isActive()) {
+      launchDepthOverlay.cancelAndClose();
+    }
+    closeAllEditorPopovers();
+  }
   if (next === 'play-show') {
     cameraController.setActive(false);
   }
@@ -654,7 +786,12 @@ function handlePlayPreviewToggle(): void {
     simAccumulator = 0;
     const project = store.getProject();
     // Ensure deterministic engine matches current playhead before resuming
-    engine.seekShowToTime(getVisibleShowCues(project), playback.getCurrentTime());
+    engine.seekShowToTime(
+      getVisibleShowCues(project),
+      playback.getCurrentTime(),
+      false,
+      resolveCueDepthForProject
+    );
     playback.resume(project);
     return;
   }
@@ -677,7 +814,7 @@ function handlePlayPreviewToggle(): void {
   // cues starting exactly at startAt will fire with audio via startPreview()
   const priorCues = visibleCues.filter((c) => c.startTime < startAt - 1e-6);
   if (priorCues.length > 0) {
-    engine.seekShowToTime(priorCues, startAt, true);
+    engine.seekShowToTime(priorCues, startAt, true, resolveCueDepthForProject);
   } else {
     engine.reset(Math.round(startAt / FIXED_SIM_DT) * FIXED_SIM_DT);
   }
@@ -784,24 +921,117 @@ function handlePlayShowEscape(): void {
   }
 }
 
-function handleSaveFile(): void {
+function triggerBrowserDownload(buffer: ArrayBuffer, filename: string): void {
+  const safeName = filename.toLowerCase().endsWith('.fw')
+    ? filename
+    : `${filename}.fw`;
+  const blob = new Blob([buffer], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = safeName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function writeToFileHandle(
+  handle: WritableFileHandleLike,
+  buffer: ArrayBuffer
+): Promise<void> {
+  const writable = await handle.createWritable();
+  await writable.write(new Blob([buffer], { type: 'application/octet-stream' }));
+  await writable.close();
+}
+
+async function handleSaveFile(): Promise<void> {
   try {
     const project = store.getProject();
     const buffer = encodeFwFile(project);
-    const blob = new Blob([buffer], { type: 'application/octet-stream' });
-    const url = URL.createObjectURL(blob);
+    if (currentFileHandle) {
+      try {
+        await writeToFileHandle(currentFileHandle, buffer);
+        const savedName = currentFileHandle.name ?? buildFwFilename(project.title);
+        store.markSaved();
+        toast.showToast(`Show salvo em ${savedName}`, 'success');
+        return;
+      } catch {
+        // Fallback cleanly to download if handle permission was revoked
+        currentFileHandle = null;
+      }
+    }
+
     const filename = buildFwFilename(project.title);
-
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-
+    triggerBrowserDownload(buffer, filename);
     store.markSaved();
     toast.showToast(`Show salvo em ${filename}`, 'success');
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : 'Não foi possível salvar o arquivo .fw.';
+    toast.showToast(msg, 'error');
+  }
+}
+
+async function handleSaveFileAs(): Promise<void> {
+  try {
+    const project = store.getProject();
+    const suggestedName = buildFwFilename(project.title);
+    const winWithPicker = window as unknown as {
+      showSaveFilePicker?: (opts: {
+        suggestedName?: string;
+        types?: Array<{
+          description: string;
+          accept: Record<string, string[]>;
+        }>;
+      }) => Promise<WritableFileHandleLike>;
+    };
+
+    if (typeof winWithPicker.showSaveFilePicker === 'function') {
+      try {
+        const handle = await winWithPicker.showSaveFilePicker({
+          suggestedName,
+          types: [
+            {
+              description: 'Show Pirotécnico PyroLab (.fw)',
+              accept: { 'application/octet-stream': ['.fw'] },
+            },
+          ],
+        });
+        const buffer = encodeFwFile(project);
+        await writeToFileHandle(handle, buffer);
+        currentFileHandle = handle;
+        store.markSaved();
+        toast.showToast(`Show salvo em ${handle.name ?? suggestedName}`, 'success');
+        return;
+      } catch (pickerErr) {
+        if (
+          pickerErr instanceof DOMException &&
+          pickerErr.name === 'AbortError'
+        ) {
+          return;
+        }
+        // Fall through to inline filename prompt if picker is unavailable/blocked
+      }
+    }
+
+    const chosen = await toast.promptText(
+      'Salvar show como (.fw)',
+      'Informe o nome do novo arquivo .fw para salvar uma cópia deste show:',
+      suggestedName,
+      'Salvar cópia',
+      'Cancelar'
+    );
+    if (!chosen) return;
+    const finalName = chosen.toLowerCase().endsWith('.fw')
+      ? chosen
+      : `${chosen}.fw`;
+    const buffer = encodeFwFile(project);
+    currentFileHandle = null;
+    triggerBrowserDownload(buffer, finalName);
+    store.markSaved();
+    toast.showToast(`Show salvo em ${finalName}`, 'success');
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : 'Não foi possível salvar o arquivo .fw.';
@@ -826,6 +1056,7 @@ async function handleOpenFile(file: File): Promise<void> {
     if (playback.isRunning()) {
       playback.stop();
     }
+    currentFileHandle = null;
     engine.reset();
     store.loadProject(loaded);
     syncEngineAndSidebarFromProject();
@@ -855,6 +1086,7 @@ async function handleNewShow(): Promise<void> {
   if (playback.isRunning()) {
     playback.stop();
   }
+  currentFileHandle = null;
   engine.reset();
   const keptHeight = currentTimelineHeightPx;
   store.resetNew();
@@ -919,7 +1151,12 @@ function handleMcpPreviewCommand(
     if (playback.getMode() === 'preview') {
       playback.seekPreview(target, project);
     }
-    engine.seekShowToTime(getVisibleShowCues(project), target);
+    engine.seekShowToTime(
+      getVisibleShowCues(project),
+      target,
+      false,
+      resolveCueDepthForProject
+    );
     return {
       applied: true,
       playheadSec: target,
@@ -975,7 +1212,7 @@ function handleMcpPreviewCommand(
   const visibleCues = getVisibleShowCues(project);
   const priorCues = visibleCues.filter((c) => c.startTime < startAt - 1e-6);
   if (priorCues.length > 0) {
-    engine.seekShowToTime(priorCues, startAt, true);
+    engine.seekShowToTime(priorCues, startAt, true, resolveCueDepthForProject);
   } else {
     engine.reset(Math.round(startAt / FIXED_SIM_DT) * FIXED_SIM_DT);
   }
@@ -1120,7 +1357,23 @@ const topBar = new TopBar({
   onOpenFile: (file) => {
     void handleOpenFile(file);
   },
-  onSaveFile: handleSaveFile,
+  onSaveFile: () => {
+    void handleSaveFile();
+  },
+  onSaveFileAs: () => {
+    void handleSaveFileAs();
+  },
+  onOpenSettings: () => {
+    if (appMode !== 'builder') return;
+    if (cameraController.isActive()) {
+      cameraController.setActive(false);
+    }
+    if (launchDepthOverlay.isActive()) {
+      launchDepthOverlay.cancelAndClose();
+    }
+    timeline.closePopovers();
+    settingsModal.open(store.getProject());
+  },
   onMcpConnect: (port, pairingCode) => {
     void mcpBridge.connect(port, pairingCode);
   },
@@ -1159,6 +1412,10 @@ store.subscribe((project, isDirty) => {
   );
   timeline.render(project);
   skyOverlay.render(project);
+  settingsModal.syncProject(project);
+  if (launchDepthOverlay.isActive()) {
+    launchDepthOverlay.refresh();
+  }
   mcpBridge.notifyManualEdit();
   if (appMode === 'builder' && playback.getState() !== 'playing') {
     syncBuilderSkyToPlayhead(false);
@@ -1218,10 +1475,13 @@ function triggerSandboxLaunch(clientX: number, clientY: number): void {
   spawnClickRipple(clientX, clientY);
   const forcedSpectrumIndex =
     activeColor === 'random' ? sandboxRandomColorDeck.nextIndex() : undefined;
+  const projectDepth = resolveProjectLaunchDepth(store.getProject().settings);
   engine.launchAtScreenPoint(clientX, clientY, activeType, activeColor, {
     seed: generateRandomSeed(),
     customColorHex: activeColor === 'custom' ? activeCustomColorHex : undefined,
     forcedSpectrumIndex,
+    launchDepthCm: projectDepth.effectiveCm,
+    usesClassicScreenBase: projectDepth.usesClassicScreenBase,
   });
 }
 
@@ -1276,17 +1536,33 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  // Ctrl+S / Cmd+S saves .fw in builder mode
+  // Ctrl+S / Ctrl+Shift+S saves .fw in builder mode
   if (appMode === 'builder' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     if (document.activeElement instanceof HTMLInputElement) {
       document.activeElement.blur();
     }
-    handleSaveFile();
+    if (e.shiftKey) {
+      void handleSaveFileAs();
+    } else {
+      void handleSaveFile();
+    }
     return;
   }
 
-  if (isEditableFocused(e.target)) return;
+  if (appMode === 'builder' && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+    e.preventDefault();
+    void handleNewShow();
+    return;
+  }
+
+  if (
+    isEditableFocused(e.target) ||
+    launchDepthOverlay.isActive() ||
+    settingsModal.isOpen()
+  ) {
+    return;
+  }
 
   if (appMode === 'builder') {
     if (e.key === ' ') {

@@ -160,44 +160,51 @@ export function burstSaturn(ctx: BurstContext, p: BurstParams): void {
   const ringSpeed = 28.0;
   const ringShed = ctx.scaleShedRate(10);
 
-  for (let i = 0; i < ringCount; i++) {
-    const t = (i / ringCount) * Math.PI * 2;
-    ctx.tmpVec
-      .set(Math.cos(t), rand(-0.02, 0.02), Math.sin(t))
-      .applyQuaternion(ringQuat);
-    const speed = ringSpeed * rand(0.96, 1.04);
-    const col =
-      p.palette === 'multicolor'
-        ? jitterRgb(pickVivid(), 0.05)
-        : jitterRgb(p.primary, 0.05);
-    const idx = ctx.sparks.spawn(
-      p.cx, p.cy, p.cz,
-      ctx.tmpVec.x * speed, ctx.tmpVec.y * speed, ctx.tmpVec.z * speed,
-      rand(1.75, 2.15),
-      col.r, col.g, col.b, 0,
-      rand(0.24, 0.31), rand(1.25, 1.5), 0.95, 0.048,
-      0.095, 0.48, 0.62, 0.25
-    );
-    ctx.sparks.setTrail(idx, ringShed, 0.26, 0.085, col.r, col.g, col.b, 0, 0);
-  }
+  const prevLobeHint = ctx.sparks.spawnLobeHint;
+  ctx.sparks.setSpawnLobeHint(1); // Tilted Saturn ring -> lobe 1
+  try {
+    for (let i = 0; i < ringCount; i++) {
+      const t = (i / ringCount) * Math.PI * 2;
+      ctx.tmpVec
+        .set(Math.cos(t), rand(-0.02, 0.02), Math.sin(t))
+        .applyQuaternion(ringQuat);
+      const speed = ringSpeed * rand(0.96, 1.04);
+      const col =
+        p.palette === 'multicolor'
+          ? jitterRgb(pickVivid(), 0.05)
+          : jitterRgb(p.primary, 0.05);
+      const idx = ctx.sparks.spawn(
+        p.cx, p.cy, p.cz,
+        ctx.tmpVec.x * speed, ctx.tmpVec.y * speed, ctx.tmpVec.z * speed,
+        rand(1.75, 2.15),
+        col.r, col.g, col.b, 0,
+        rand(0.24, 0.31), rand(1.25, 1.5), 0.95, 0.048,
+        0.095, 0.48, 0.62, 0.25
+      );
+      ctx.sparks.setTrail(idx, ringShed, 0.26, 0.085, col.r, col.g, col.b, 0, 0);
+    }
 
-  const coreQuat = ctx.randomOrientation();
-  const coreCount = ctx.scaleCount(110);
-  const coreShed = ctx.scaleShedRate(8);
-  // Use p.secondary directly so authentic Saturn keeps its sapphire blue core (B3)
-  const coreBase = p.secondary;
-  for (let i = 0; i < coreCount; i++) {
-    const dir = ctx.fibonacciDirection(i, coreCount, coreQuat, 0.06);
-    const speed = 15.0 * rand(0.92, 1.08);
-    const col = jitterRgb(coreBase, 0.05);
-    const idx = ctx.sparks.spawn(
-      p.cx, p.cy, p.cz,
-      dir.x * speed, dir.y * speed, dir.z * speed,
-      rand(1.55, 1.95),
-      col.r, col.g, col.b, 0,
-      rand(0.23, 0.3), rand(1.3, 1.55), 1.0, 0.042,
-      0.11, 0.55, 0.65, 0.3
-    );
-    ctx.sparks.setTrail(idx, coreShed, 0.22, 0.08, col.r, col.g, col.b, 0, 0);
+    ctx.sparks.setSpawnLobeHint(0); // Sapphire inner sphere -> lobe 0
+    const coreQuat = ctx.randomOrientation();
+    const coreCount = ctx.scaleCount(110);
+    const coreShed = ctx.scaleShedRate(8);
+    // Use p.secondary directly so authentic Saturn keeps its sapphire blue core (B3)
+    const coreBase = p.secondary;
+    for (let i = 0; i < coreCount; i++) {
+      const dir = ctx.fibonacciDirection(i, coreCount, coreQuat, 0.06);
+      const speed = 15.0 * rand(0.92, 1.08);
+      const col = jitterRgb(coreBase, 0.05);
+      const idx = ctx.sparks.spawn(
+        p.cx, p.cy, p.cz,
+        dir.x * speed, dir.y * speed, dir.z * speed,
+        rand(1.55, 1.95),
+        col.r, col.g, col.b, 0,
+        rand(0.23, 0.3), rand(1.3, 1.55), 1.0, 0.042,
+        0.11, 0.55, 0.65, 0.3
+      );
+      ctx.sparks.setTrail(idx, coreShed, 0.22, 0.08, col.r, col.g, col.b, 0, 0);
+    }
+  } finally {
+    ctx.sparks.setSpawnLobeHint(prevLobeHint);
   }
 }

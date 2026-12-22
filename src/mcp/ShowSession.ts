@@ -19,6 +19,13 @@ import {
   resolveCameraView,
 } from '../show/CameraState';
 import {
+  LAUNCH_DEPTH_LIMITS,
+  ResolvedLayerLaunchDepth,
+  isValidLaunchDepthCm,
+  resolveLayerLaunchDepth,
+  sanitizeLaunchDepthCm,
+} from '../show/LaunchDepth';
+import {
   SCENARIO_ORDER,
   ScenarioId,
   isValidScenarioId,
@@ -62,6 +69,7 @@ export interface CreateShowInput {
     muted?: boolean;
     scenario?: string;
     camera?: McpCameraPatchInput;
+    launchDepthCm?: number;
   };
   initialLayers?: string[];
 }
@@ -74,13 +82,21 @@ export interface UpdateShowSettingsInput {
   muted?: boolean;
   scenario?: string;
   camera?: McpCameraPatchInput | null;
+  launchDepthCm?: number | null;
 }
 
 export type ManageLayerInput =
-  | { action: 'create'; name?: string; visible?: boolean; collapsed?: boolean }
+  | {
+      action: 'create';
+      name?: string;
+      visible?: boolean;
+      collapsed?: boolean;
+      launchDepthCm?: number | null;
+    }
   | { action: 'rename'; layerId: string; name: string }
   | { action: 'set_visibility'; layerId: string; visible: boolean }
   | { action: 'set_collapsed'; layerId: string; collapsed: boolean }
+  | { action: 'set_launch_depth'; layerId: string; launchDepthCm: number | null }
   | { action: 'remove'; layerId: string; force?: boolean };
 
 export type ManageTrackInput =
@@ -222,6 +238,17 @@ export function validateCustomColorOrThrow(hex: string): string {
     );
   }
   return normalizeCustomColorHex(hex);
+}
+
+export function validateLaunchDepthCmOrThrow(value: number): number {
+  if (!isValidLaunchDepthCm(value)) {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `launchDepthCm inválido (${String(value)} cm).`,
+      `Informe launchDepthCm entre ${LAUNCH_DEPTH_LIMITS.MIN_CM} e ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm (escala 1:10: 1 cm = 10 cm no cenário 3D), ou null para modo automático/herdar.`
+    );
+  }
+  return sanitizeLaunchDepthCm(value);
 }
 
 export function validateScenarioOrThrow(scenario: string): ScenarioId {
@@ -530,6 +557,7 @@ export class McpShowSession {
 
     let validatedScenario: ScenarioId | undefined;
     let validatedCamera: CameraPose | undefined;
+    let validatedLaunchDepthCm: number | undefined;
     if (input.settings?.scenario !== undefined) {
       validatedScenario = validateScenarioOrThrow(input.settings.scenario);
     }
@@ -538,6 +566,11 @@ export class McpShowSession {
         input.settings.camera,
         { ...DEFAULT_CAMERA_POSE },
         validatedScenario ?? 'black'
+      );
+    }
+    if (input.settings?.launchDepthCm !== undefined) {
+      validatedLaunchDepthCm = validateLaunchDepthCmOrThrow(
+        input.settings.launchDepthCm
       );
     }
 
@@ -566,6 +599,9 @@ export class McpShowSession {
       }
       if (validatedCamera !== undefined) {
         settingsPatch.camera = validatedCamera;
+      }
+      if (validatedLaunchDepthCm !== undefined) {
+        settingsPatch.launchDepthCm = validatedLaunchDepthCm;
       }
       if (Object.keys(settingsPatch).length > 0) {
         this.store.updateSettings(settingsPatch);
@@ -647,6 +683,12 @@ export class McpShowSession {
         );
       }
     }
+    if (input.launchDepthCm !== undefined) {
+      settingsPatch.launchDepthCm =
+        input.launchDepthCm === null
+          ? null
+          : validateLaunchDepthCmOrThrow(input.launchDepthCm);
+    }
 
     if (Object.keys(settingsPatch).length > 0) {
       this.store.updateSettings(settingsPatch);
@@ -668,6 +710,7 @@ export class McpShowSession {
   public manageLayer(input: ManageLayerInput): {
     revision: number;
     layer?: ShowLayer;
+    launchDepth?: ResolvedLayerLaunchDepth;
     layers: ShowLayer[];
   } {
     switch (input.action) {
@@ -684,7 +727,14 @@ export class McpShowSession {
             );
           }
         }
-        const created = this.store.addLayer(input.name?.trim());
+        const validatedDepth =
+          input.launchDepthCm !== undefined && input.launchDepthCm !== null
+            ? validateLaunchDepthCmOrThrow(input.launchDepthCm)
+            : undefined;
+        const created = this.store.addLayer(
+          input.name?.trim(),
+          validatedDepth !== undefined ? { launchDepthCm: validatedDepth } : undefined
+        );
         if (!created) {
           throw new McpDomainError(
             'MAX_LAYERS_EXCEEDED',
@@ -702,6 +752,7 @@ export class McpShowSession {
         return {
           revision,
           layer: { ...layer },
+          launchDepth: resolveLayerLaunchDepth(this.store.getProject(), layer),
           layers: this.store.getProject().layers.map((l) => ({ ...l })),
         };
       }
@@ -765,9 +816,35 @@ export class McpShowSession {
           this.store.toggleLayerCollapsed(input.layerId);
         }
         const revision = this.bumpRevision('mcp');
+        const updated = this.store.getLayerById(input.layerId)!;
         return {
           revision,
-          layer: { ...this.store.getLayerById(input.layerId)! },
+          layer: { ...updated },
+          launchDepth: resolveLayerLaunchDepth(this.store.getProject(), updated),
+          layers: this.store.getProject().layers.map((l) => ({ ...l })),
+        };
+      }
+
+      case 'set_launch_depth': {
+        const layer = this.store.getLayerById(input.layerId);
+        if (!layer) {
+          throw new McpDomainError(
+            'LAYER_NOT_FOUND',
+            `Camada "${input.layerId}" não encontrada.`,
+            'Use inspect_show para listar os IDs de camadas existentes.'
+          );
+        }
+        const nextCm =
+          input.launchDepthCm === null
+            ? null
+            : validateLaunchDepthCmOrThrow(input.launchDepthCm);
+        this.store.setLayerLaunchDepth(input.layerId, nextCm);
+        const revision = this.bumpRevision('mcp');
+        const updated = this.store.getLayerById(input.layerId)!;
+        return {
+          revision,
+          layer: { ...updated },
+          launchDepth: resolveLayerLaunchDepth(this.store.getProject(), updated),
           layers: this.store.getProject().layers.map((l) => ({ ...l })),
         };
       }

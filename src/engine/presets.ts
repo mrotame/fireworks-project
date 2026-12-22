@@ -8,9 +8,6 @@ import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../show/FireworkCatalog';
 import {
   SeededRng,
   createSeededRng,
-  mulberry32ToUint32,
-  mulberry32ToUnit,
-  nextMulberry32State,
   normalizeCustomFireworkRgb,
 } from '../show/SeededRandom';
 
@@ -72,20 +69,39 @@ export function getActiveRng(): SeededRng | null {
 
 export function rngNext(): number {
   if (useMulberryState) {
-    activeMulberryState = nextMulberry32State(activeMulberryState);
-    return mulberry32ToUnit(activeMulberryState);
+    const s = (activeMulberryState + 0x6d2b79f5) >>> 0;
+    activeMulberryState = s;
+    let t = Math.imul(s ^ (s >>> 15), s | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
   return activeRng ? activeRng.next() : Math.random();
 }
 
 export function rngUint32(): number {
   if (useMulberryState) {
-    activeMulberryState = nextMulberry32State(activeMulberryState);
-    return mulberry32ToUint32(activeMulberryState);
+    const s = (activeMulberryState + 0x6d2b79f5) >>> 0;
+    activeMulberryState = s;
+    let t = Math.imul(s ^ (s >>> 15), s | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return (t ^ (t >>> 14)) >>> 0;
   }
   return activeRng
     ? activeRng.nextUint32()
     : ((Math.random() * 0x100000000) >>> 0);
+}
+
+/** O(1) bit-for-bit exact Mulberry32 state advance for culled leaf sparks during scrub replay */
+export function skipRngDraws(steps: number): void {
+  if (steps <= 0) return;
+  if (useMulberryState) {
+    activeMulberryState =
+      (activeMulberryState + Math.imul(0x6d2b79f5, steps)) >>> 0;
+    return;
+  }
+  for (let i = 0; i < steps; i++) {
+    rngNext();
+  }
 }
 
 export const LUT_WIDTH = 256;

@@ -127,10 +127,26 @@ export class RibbonRenderer {
     this.mat.uniforms.uViewportHeight.value = h;
   }
 
+  public setInvFocal(invFocal: number): void {
+    this.mat.uniforms.uInvFocal.value = invFocal;
+  }
+
   public setWaterEnabled(enabled: boolean, waterY: number, softScale: number): void {
     this.mat.uniforms.uWaterEnabled.value = enabled ? 1.0 : 0.0;
     this.mat.uniforms.uWaterY.value = waterY;
     this.mat.uniforms.uSoftScale.value = softScale;
+  }
+
+  public isWaterEnabled(): boolean {
+    return (this.mat.uniforms.uWaterEnabled.value as number) > 0.5;
+  }
+
+  public setDepthTestEnabled(enabled: boolean): void {
+    this.mat.depthTest = enabled;
+  }
+
+  public isDepthTestEnabled(): boolean {
+    return this.mat.depthTest;
   }
 
   public allocate(

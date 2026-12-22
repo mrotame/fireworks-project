@@ -20,15 +20,33 @@ import { SmokePool, WIND_X } from './pools/SmokePool';
 import { FlashPool } from './pools/FlashPool';
 import { AdaptiveLOD } from './systems/AdaptiveLOD';
 import { LightManager } from './systems/LightManager';
+import { ParticleLightAggregator } from './systems/ParticleLightAggregator';
 import { RocketSystem } from './systems/RocketSystem';
 import { PhysicsSystem } from './systems/PhysicsSystem';
 import { BURST_REGISTRY, BurstContext } from './bursts';
 import { resolveCueTiming } from '../show/FireworkTiming';
+import {
+  DEFAULT_CAMERA_POSE,
+  getNightBeachHorizonDistance,
+  getNightBeachHorizonSlope,
+  getNightBeachSurfaceY,
+} from '../show/CameraState';
+import {
+  ResolvedLayerLaunchDepth,
+  computeDepthVisualScale,
+  getScenarioDefaultLaunchDepthCm,
+  launchDepthCmToWorldZ,
+} from '../show/LaunchDepth';
 import { resolveCueTrajectory } from '../show/RocketTrajectory';
+import { getScenarioDefinition } from '../show/ScenarioCatalog';
 import { mixSeed32 } from '../show/SeededRandom';
 import { ShowCue } from '../show/ShowTypes';
 
 export const FIXED_SIM_DT = 1 / 60;
+
+export type CueLaunchDepthResolver = (
+  cue: ShowCue
+) => Pick<ResolvedLayerLaunchDepth, 'effectiveCm' | 'usesClassicScreenBase'>;
 
 export interface FireworkEngineOptions {
   forceCpu?: boolean;
@@ -44,6 +62,10 @@ export interface CueLaunchOptions {
   launchX?: number;
   launchAngleDeg?: number;
   swayIntensity?: number;
+  /** Effective launch depth in cm (1:10 scale, 250..100000); defaults to scenario automatic depth */
+  launchDepthCm?: number;
+  /** True only for 'black' scenario in automatic mode (preserves exact legacy screen-bottom launch) */
+  usesClassicScreenBase?: boolean;
 }
 
 export type CueLaunchTiming = CueLaunchOptions;
@@ -67,6 +89,7 @@ export class FireworkEngine {
   private readonly flashes = new FlashPool();
   private readonly lod = new AdaptiveLOD();
   private readonly lights = new LightManager();
+  private readonly particleLights = new ParticleLightAggregator();
   private readonly rockets = new RocketSystem();
   private readonly physics = new PhysicsSystem();
   private readonly burstCtx: BurstContext;
@@ -112,17 +135,19 @@ export class FireworkEngine {
         spawn: (x, y, z, vx, vy, vz, ml, dk, gs, sz, br, st, cid, r, g, b) => {
           const ts = this.sparks.spawnTimeScale;
           const tsStreak = ts < 0.25 ? 0.25 : ts > 1.4 ? 1.4 : ts;
+          const ss = this.sparks.spawnSpatialScale;
+          const szScale = ss !== 1.0 ? Math.pow(ss, 0.85) : 1.0;
           return this.renderer.spawnStateless(
             x,
             y,
             z,
-            vx * ts,
-            vy * ts,
-            vz * ts,
+            vx * ss * ts,
+            vy * ss * ts,
+            vz * ss * ts,
             ml / ts,
             dk * ts,
-            gs * ts * ts,
-            sz,
+            gs * ss * ts * ts,
+            sz * szScale,
             br,
             st * tsStreak,
             cid,
@@ -134,6 +159,41 @@ export class FireworkEngine {
       },
       get audio() {
         return engineRef.suppressAudio ? undefined : engineRef.audio;
+      },
+      burstLighting: {
+        addPopPulse: (groupId, x, y, z, r, g, b, energy) => {
+          this.particleLights.addPopPulse(groupId, x, y, z, r, g, b, energy);
+        },
+        beginSubBurst: (x, y, z, visualScale, isMulticolor, useChromaticSplit = false) => {
+          const scenario = this.renderer.getScenario();
+          const baseSurfaceY =
+            scenario === 'night-beach' ? getNightBeachSurfaceY(x, z) : WATER_Y;
+          const { visibleFloorY } = this.computeVisibleHorizonFloorY(
+            scenario,
+            x,
+            z,
+            baseSurfaceY
+          );
+          const minVisibleY = this.renderer.isSurfaceWaterActive()
+            ? visibleFloorY
+            : -1000;
+          return this.particleLights.allocateGroup(
+            x,
+            y,
+            z,
+            visualScale,
+            false,
+            isMulticolor,
+            minVisibleY,
+            useChromaticSplit
+          );
+        },
+        markGroundEffect: (groupId) => {
+          this.particleLights.markGroupGroundEffect(groupId, true);
+        },
+      },
+      get isNightBeach() {
+        return engineRef.renderer.getScenario() === 'night-beach';
       },
       tmpQuat,
       tmpEuler,
@@ -202,6 +262,72 @@ export class FireworkEngine {
     return this.curlField;
   }
 
+  private readonly emitSurfaceLaunchFlash = (
+    x: number,
+    y: number,
+    z: number,
+    scale: number,
+    color: { r: number; g: number; b: number }
+  ): void => {
+    const s = Math.min(3.2, Math.max(0.65, scale));
+    this.flashes.spawn(
+      x,
+      y,
+      z,
+      color.r,
+      color.g,
+      color.b,
+      0.8 * s,
+      3.8 * s,
+      0.12,
+      0.72
+    );
+    // Keep falloff strictly > 0.028 (cloud shader burst gate) and cloudGain=0 so mortar ignition
+    // NEVER lights up the sky or volumetric clouds before/during ascent at ANY distance!
+    this.lights.add(
+      x,
+      y + 0.45,
+      z,
+      color.r,
+      color.g,
+      color.b,
+      0.065,
+      0.38,
+      0.18,
+      {
+        cloudGain: 0.0,
+        areaRadius: 1.8 * s,
+        hazeGain: 0.25,
+        priority: 1,
+      }
+    );
+  };
+
+  private computeVisibleHorizonFloorY(
+    scenario: string,
+    x: number,
+    z: number,
+    surfaceY: number
+  ): { isBehindHorizon: boolean; visibleFloorY: number } {
+    if (scenario !== 'night-beach') {
+      return { isBehindHorizon: false, visibleFloorY: surfaceY };
+    }
+    const camY = this.renderer.camera?.position.y ?? DEFAULT_CAMERA_POSE.y;
+    const horizR = Math.hypot(
+      x - DEFAULT_CAMERA_POSE.x,
+      z - DEFAULT_CAMERA_POSE.z
+    );
+    const rHor = getNightBeachHorizonDistance(camY);
+    if (horizR > rHor + 15) {
+      const horLineY = camY + getNightBeachHorizonSlope(camY) * horizR;
+      return {
+        isBehindHorizon: true,
+        visibleFloorY: Math.max(surfaceY, horLineY),
+      };
+    }
+    return { isBehindHorizon: false, visibleFloorY: surfaceY };
+  }
+
   public launchAtScreenPoint(
     clientX: number,
     clientY: number,
@@ -209,89 +335,53 @@ export class FireworkEngine {
     colorPalette: ColorPaletteId,
     options?: CueLaunchOptions
   ): void {
+    const scenario = this.renderer.getScenario();
+    const depthCm =
+      options?.launchDepthCm !== undefined && Number.isFinite(options.launchDepthCm)
+        ? options.launchDepthCm
+        : getScenarioDefaultLaunchDepthCm(scenario);
+    const usesClassicScreenBase =
+      options?.usesClassicScreenBase ??
+      (!getScenarioDefinition(scenario).hasTerrainSurface &&
+        options?.launchDepthCm === undefined);
+    const baseZ = launchDepthCmToWorldZ(depthCm);
+    const visualScale = computeDepthVisualScale(depthCm);
+    const jitterSpan = Math.min(2.0, Math.max(0.8, visualScale));
+
     let targetZ: number;
     if (options?.seed !== undefined) {
       enterMulberryState(mixSeed32((options.seed ^ 0x243f6a88) >>> 0));
       try {
-        targetZ = rand(-8, 5);
+        targetZ = usesClassicScreenBase
+          ? rand(-8, 5)
+          : baseZ + rand(-3.5, 3.5) * jitterSpan;
       } finally {
         exitMulberryState();
       }
     } else {
-      targetZ = rand(-8, 5);
+      targetZ = usesClassicScreenBase
+        ? rand(-8, 5)
+        : baseZ + rand(-3.5, 3.5) * jitterSpan;
     }
 
     const { target, bottomY } = this.renderer.screenToSandboxTarget(
       clientX,
       clientY,
-      targetZ
+      targetZ,
+      !usesClassicScreenBase
     );
     const pan = THREE.MathUtils.clamp(
       (clientX / Math.max(window.innerWidth, 1)) * 2 - 1,
       -0.8,
       0.8
     );
-
-    this.rockets.launch(
+    const launchDist3D = this.burstCtx.computeDist3D(target.x, bottomY, target.z);
+    const { isBehindHorizon, visibleFloorY } = this.computeVisibleHorizonFloorY(
+      scenario,
       target.x,
-      target.y,
       target.z,
-      bottomY,
-      pan,
-      type,
-      colorPalette,
-      this.handleDetonate,
-      options?.silent ? undefined : this.audio,
-      this.renderer.isSurfaceWaterActive(),
-      WATER_Y,
-      options?.ascentSec,
-      options?.particleTimeScale ?? 1.0,
-      options?.seed,
-      options?.customColorHex,
-      options?.silent ?? false,
-      options?.forcedSpectrumIndex
+      bottomY
     );
-  }
-
-  public launchAtNormalizedPoint(
-    nx: number,
-    ny: number,
-    type: FireworkTypeId,
-    colorPalette: ColorPaletteId,
-    options?: CueLaunchOptions
-  ): void {
-    const clampedX = THREE.MathUtils.clamp(nx, 0.04, 0.96);
-    const clampedY = THREE.MathUtils.clamp(ny, 0.06, 0.82);
-
-    let targetZ: number;
-    if (options?.seed !== undefined) {
-      enterMulberryState(mixSeed32((options.seed ^ 0x243f6a88) >>> 0));
-      try {
-        targetZ = rand(-8, 5);
-      } finally {
-        exitMulberryState();
-      }
-    } else {
-      targetZ = rand(-8, 5);
-    }
-
-    const target = this.renderer.normalizedStageToWorld(clampedX, clampedY, targetZ);
-    const bottomY = this.renderer.getStageBottomWorldY(targetZ);
-    const pan = THREE.MathUtils.clamp((clampedX * 2 - 1) * 0.8, -0.8, 0.8);
-
-    const resolvedTraj = resolveCueTrajectory({
-      type,
-      x: clampedX,
-      y: clampedY,
-      seed: options?.seed ?? 1,
-      launchX: options?.launchX,
-      launchAngleDeg: options?.launchAngleDeg,
-      swayIntensity: options?.swayIntensity,
-    });
-
-    const baseWorld = resolvedTraj.hasAscent
-      ? this.renderer.normalizedStageToWorld(resolvedTraj.launchX, 1.0, targetZ)
-      : null;
 
     this.rockets.launch(
       target.x,
@@ -311,15 +401,152 @@ export class FireworkEngine {
       options?.customColorHex,
       options?.silent ?? false,
       options?.forcedSpectrumIndex,
+      {
+        usesSurfaceOrigin: !usesClassicScreenBase,
+        visibleFloorY,
+        visualScale,
+        launchDist3D,
+        onSurfaceLaunchFlash:
+          !usesClassicScreenBase && !isBehindHorizon
+            ? this.emitSurfaceLaunchFlash
+            : undefined,
+      }
+    );
+  }
+
+  public launchAtNormalizedPoint(
+    nx: number,
+    ny: number,
+    type: FireworkTypeId,
+    colorPalette: ColorPaletteId,
+    options?: CueLaunchOptions
+  ): void {
+    const clampedX = THREE.MathUtils.clamp(nx, 0.04, 0.96);
+    const clampedY = THREE.MathUtils.clamp(ny, 0.06, 0.82);
+
+    const scenario = this.renderer.getScenario();
+    const depthCm =
+      options?.launchDepthCm !== undefined && Number.isFinite(options.launchDepthCm)
+        ? options.launchDepthCm
+        : getScenarioDefaultLaunchDepthCm(scenario);
+    const usesClassicScreenBase =
+      options?.usesClassicScreenBase ??
+      (!getScenarioDefinition(scenario).hasTerrainSurface &&
+        options?.launchDepthCm === undefined);
+    const baseZ = launchDepthCmToWorldZ(depthCm);
+    const visualScale = computeDepthVisualScale(depthCm);
+    const jitterSpan = Math.min(2.0, Math.max(0.8, visualScale));
+
+    let targetZ: number;
+    if (options?.seed !== undefined) {
+      enterMulberryState(mixSeed32((options.seed ^ 0x243f6a88) >>> 0));
+      try {
+        targetZ = usesClassicScreenBase
+          ? rand(-8, 5)
+          : baseZ + rand(-3.5, 3.5) * jitterSpan;
+      } finally {
+        exitMulberryState();
+      }
+    } else {
+      targetZ = usesClassicScreenBase
+        ? rand(-8, 5)
+        : baseZ + rand(-3.5, 3.5) * jitterSpan;
+    }
+
+    const target = this.renderer.normalizedStageToWorld(clampedX, clampedY, targetZ);
+    const pan = THREE.MathUtils.clamp((clampedX * 2 - 1) * 0.8, -0.8, 0.8);
+
+    const resolvedTraj = resolveCueTrajectory({
+      type,
+      x: clampedX,
+      y: clampedY,
+      seed: options?.seed ?? 1,
+      launchX: options?.launchX,
+      launchAngleDeg: options?.launchAngleDeg,
+      swayIntensity: options?.swayIntensity,
+    });
+
+    let bottomY: number;
+    let startX: number | undefined;
+    let launchTargetX = target.x;
+
+    if (usesClassicScreenBase) {
+      bottomY = this.renderer.getStageBottomWorldY(targetZ);
+      if (resolvedTraj.hasAscent) {
+        const baseWorld = this.renderer.normalizedStageToWorld(
+          resolvedTraj.launchX,
+          1.0,
+          targetZ
+        );
+        startX = baseWorld.x;
+      }
+    } else {
+      const originNx = resolvedTraj.hasAscent ? resolvedTraj.launchX : clampedX;
+      const surfaceStart = this.renderer.stageNormalizedXOnSurface(
+        originNx,
+        targetZ
+      );
+      bottomY = surfaceStart.y;
+      if (resolvedTraj.hasAscent) {
+        startX = surfaceStart.x;
+      } else {
+        launchTargetX = surfaceStart.x;
+      }
+    }
+
+    const originX = startX ?? launchTargetX;
+    const launchDist3D = this.burstCtx.computeDist3D(
+      originX,
+      bottomY,
+      targetZ
+    );
+    const { isBehindHorizon, visibleFloorY } = this.computeVisibleHorizonFloorY(
+      scenario,
+      originX,
+      targetZ,
+      bottomY
+    );
+
+    this.rockets.launch(
+      launchTargetX,
+      target.y,
+      target.z,
+      bottomY,
+      pan,
+      type,
+      colorPalette,
+      this.handleDetonate,
+      options?.silent ? undefined : this.audio,
+      this.renderer.isSurfaceWaterActive(),
+      WATER_Y,
+      options?.ascentSec,
+      options?.particleTimeScale ?? 1.0,
+      options?.seed,
+      options?.customColorHex,
+      options?.silent ?? false,
+      options?.forcedSpectrumIndex,
       resolvedTraj.hasAscent
         ? {
-            startX: baseWorld!.x,
+            startX,
             launchAngleDeg: resolvedTraj.launchAngleDeg,
             swayIntensity: resolvedTraj.swayIntensity,
             wobbleFreq: resolvedTraj.wobbleFreq,
             wobblePhase: resolvedTraj.wobblePhase,
+            usesSurfaceOrigin: !usesClassicScreenBase,
+            visibleFloorY,
+            visualScale,
+            launchDist3D,
+            onSurfaceLaunchFlash:
+              !usesClassicScreenBase && !isBehindHorizon
+                ? this.emitSurfaceLaunchFlash
+                : undefined,
           }
-        : undefined
+        : {
+            usesSurfaceOrigin: !usesClassicScreenBase,
+            visibleFloorY,
+            visualScale,
+            launchDist3D,
+          }
     );
   }
 
@@ -342,6 +569,7 @@ export class FireworkEngine {
     this.smoke.clear();
     this.flashes.clear();
     this.lights.clear();
+    this.particleLights.clear();
     this.renderer.resetStateless();
     this.renderer.resetAllDynamicLights();
     this.elapsedTime = elapsedTime;
@@ -373,11 +601,15 @@ export class FireworkEngine {
     seed?: number,
     customColorHex?: string,
     silent = false,
-    forcedSpectrumIndex?: number
+    forcedSpectrumIndex?: number,
+    visualScale = 1.0
   ): void => {
     const ts = THREE.MathUtils.clamp(particleTimeScale, 0.05, 8.0);
     const fxTimeScale = THREE.MathUtils.clamp(ts, 0.25, 2.0);
     const invFxScale = 1.0 / fxTimeScale;
+    const s =
+      Number.isFinite(visualScale) && visualScale > 0.05 ? visualScale : 1.0;
+    const falloffDiv = s !== 1.0 ? Math.min(Math.pow(s, 1.4), 22.0) : 1.0;
 
     const prevSuppress = this.suppressAudio;
     if (silent) this.suppressAudio = true;
@@ -387,7 +619,39 @@ export class FireworkEngine {
       enterMulberryState(mixSeed32((seed! ^ 0x517cc1b7) >>> 0));
     }
 
+    const scenario = this.renderer.getScenario();
+    const isNightBeach = scenario === 'night-beach';
+    const baseSurfaceY = isNightBeach ? getNightBeachSurfaceY(cx, cz) : WATER_Y;
+    const { visibleFloorY } = this.computeVisibleHorizonFloorY(
+      scenario,
+      cx,
+      cz,
+      baseSurfaceY
+    );
+    const minVisibleY = this.renderer.isSurfaceWaterActive()
+      ? visibleFloorY
+      : -1000;
+    const isGroundEffect = type === 'mine';
+    const isBicolor = type === 'pistil' || type === 'saturn' || type === 'palm';
+    const useChromaticSplit =
+      palette === 'multicolor' ||
+      (type === 'falling-leaves' && palette === 'authentic');
+    const isMulticolor = isBicolor || useChromaticSplit;
+
+    const groupId = this.particleLights.allocateGroup(
+      cx,
+      cy,
+      cz,
+      s,
+      isGroundEffect,
+      isMulticolor,
+      minVisibleY,
+      useChromaticSplit
+    );
+
     this.sparks.spawnTimeScale = ts;
+    this.sparks.beginBurstScale(cx, cy, cz, s);
+    this.sparks.beginBurstGroup(groupId, 0);
     try {
       const { primary, secondary } = resolveShellColors(
         type,
@@ -399,33 +663,49 @@ export class FireworkEngine {
         const fc = mixRgb(primary, { r: 1, g: 0.96, b: 0.9 }, 0.35);
         this.flashes.spawn(
           cx, cy, cz, fc.r, fc.g, fc.b,
-          2.6 * boomWeight, 19.5 * boomWeight, 0.24 * invFxScale, 1.35 * boomWeight
+          2.6 * boomWeight * s, 19.5 * boomWeight * s, 0.24 * invFxScale, 1.35 * boomWeight
         );
-        this.lights.add(cx, cy, cz, primary.r, primary.g, primary.b, 0.0085, 2.8 * boomWeight, 0.32 * invFxScale);
-        const sc = mixRgb(primary, secondary, 0.35);
-        const secondaryLightLife =
-          (type === 'kamuro' || type === 'willow' || type === 'brocade' ? 3.2 : 1.85) * invFxScale;
+        // Phase 1 transient aerial detonation flash; sustained glow is driven directly
+        // by live particles via ParticleLightAggregator (Feature 011 — FR-001)
+        const flashLightCol = mixRgb(primary, { r: 1, g: 0.96, b: 0.9 }, 0.22);
         this.lights.add(
-          cx, cy - 1.5, cz, sc.r, sc.g, sc.b, 0.0042, 1.15 * boomWeight,
-          secondaryLightLife
+          cx,
+          cy,
+          cz,
+          flashLightCol.r,
+          flashLightCol.g,
+          flashLightCol.b,
+          0.0085 / falloffDiv,
+          1.96 * boomWeight,
+          0.30 * invFxScale,
+          {
+            cloudGain: 1.0,
+            areaRadius: 4.5 * s,
+            hazeGain: 0.85,
+            priority: 3,
+          }
         );
       }
 
-      // Toned-down central smoke puffs so Pistil/Heart/Ring/Brocade stay crisp (B10)
+      // Toned-down central smoke puffs so Pistil/Heart/Ring/Brocade stay crisp on Fundo Preto (B10);
+      // Night Beach boosts alpha gently and spawns ~35% extra plumes AFTER BURST_REGISTRY using an
+      // isolated sub-seed so star burst geometry stays bit-for-bit identical across scenarios (FR-006).
       const smokePuffs = type === 'kamuro' || type === 'brocade' ? 10 : type === 'mine' ? 6 : 8;
+      const alphaMin = isNightBeach ? 0.11 : 0.08;
+      const alphaMax = isNightBeach ? 0.17 : 0.13;
       for (let i = 0; i < smokePuffs; i++) {
         const a1 = rand(0, Math.PI * 2);
         const a2 = Math.acos(rand(-1, 1));
-        const rad = rand(0.6, 3.8);
+        const rad = rand(0.6, 3.8) * s;
         const dx = Math.sin(a2) * Math.cos(a1);
         const dy = Math.cos(a2);
         const dz = Math.sin(a2) * Math.sin(a1);
         this.smoke.spawn(
           cx + dx * rad, cy + Math.abs(dy) * rad * (type === 'mine' ? 1 : 0) + (type === 'mine' ? 0 : dy * rad), cz + dz * rad,
-          dx * rand(1.2, 3.2) * fxTimeScale + WIND_X * 0.4,
-          ((type === 'mine' ? Math.abs(dy) : dy) * rand(1.0, 2.6) + 0.75) * fxTimeScale,
-          dz * rand(1.0, 2.4) * fxTimeScale,
-          rand(3.0, 4.8) * invFxScale, rand(8.5, 14.2) * boomWeight, rand(4.2, 6.8), rand(0.08, 0.13)
+          (dx * rand(1.2, 3.2) * fxTimeScale + WIND_X * 0.4) * s,
+          ((type === 'mine' ? Math.abs(dy) : dy) * rand(1.0, 2.6) + 0.75) * fxTimeScale * s,
+          dz * rand(1.0, 2.4) * fxTimeScale * s,
+          rand(3.0, 4.8) * invFxScale, rand(8.5, 14.2) * boomWeight * s, rand(4.2, 6.8) * s, rand(alphaMin, alphaMax)
         );
       }
 
@@ -433,10 +713,42 @@ export class FireworkEngine {
         cx, cy, cz, primary, secondary, palette, customColorHex, pan, boomWeight,
       });
 
+      if (isNightBeach) {
+        const extraPuffs = Math.max(2, Math.round(smokePuffs * 0.35));
+        const extraSeed = mixSeed32(((seed ?? 1) ^ 0x9e3779b9) >>> 0);
+        enterMulberryState(extraSeed);
+        try {
+          for (let i = 0; i < extraPuffs; i++) {
+            const a1 = rand(0, Math.PI * 2);
+            const a2 = Math.acos(rand(-1, 1));
+            const rad = rand(1.4, 5.2) * s;
+            const dx = Math.sin(a2) * Math.cos(a1);
+            const dy = Math.cos(a2);
+            const dz = Math.sin(a2) * Math.sin(a1);
+            this.smoke.spawn(
+              cx + dx * rad,
+              cy + (type === 'mine' ? Math.abs(dy) * rad : dy * rad),
+              cz + dz * rad,
+              (dx * rand(1.4, 3.6) * fxTimeScale + WIND_X * 0.45) * s,
+              ((type === 'mine' ? Math.abs(dy) : dy) * rand(1.1, 2.8) + 0.65) * fxTimeScale * s,
+              dz * rand(1.2, 2.8) * fxTimeScale * s,
+              rand(3.4, 5.4) * invFxScale,
+              rand(10.0, 16.5) * boomWeight * s,
+              rand(4.5, 7.2) * s,
+              rand(0.10, 0.16)
+            );
+          }
+        } finally {
+          exitMulberryState();
+        }
+      }
+
       if (type !== 'mine' && !this.suppressAudio) {
         this.audio?.onBurst(pan, this.burstCtx.computeDist3D(cx, cy, cz), boomWeight, type);
       }
     } finally {
+      this.sparks.endBurstGroup();
+      this.sparks.endBurstScale();
       this.sparks.spawnTimeScale = 1.0;
       if (seeded) {
         exitMulberryState();
@@ -466,6 +778,7 @@ export class FireworkEngine {
       this.smoke.update(clampedDt, this.curlField, this.elapsedTime);
       this.flashes.update(clampedDt);
       this.lights.update(clampedDt);
+      this.particleLights.step(clampedDt);
     } finally {
       this.suppressAudio = prevSuppress;
     }
@@ -473,7 +786,21 @@ export class FireworkEngine {
 
   /** Uploads current SparkPool / SmokePool / FlashPool / LightManager state to GPU */
   public commitToRenderer(): void {
-    this.lights.upload(this.renderer, this.rockets.rockets);
+    const isNightBeach = this.renderer.getScenario() === 'night-beach';
+    const camY = this.renderer.camera?.position.y ?? DEFAULT_CAMERA_POSE.y;
+    this.particleLights.refreshVisibilityFloors(
+      isNightBeach,
+      this.renderer.isSurfaceWaterActive(),
+      camY,
+      WATER_Y
+    );
+    this.lights.upload(
+      this.renderer,
+      this.rockets.rockets,
+      this.particleLights,
+      this.sparks,
+      this.elapsedTime
+    );
     this.writeGpuBuffers();
   }
 
@@ -482,8 +809,13 @@ export class FireworkEngine {
     this.commitToRenderer();
   }
 
-  private fireCueDeterministic(cue: ShowCue, silent: boolean): void {
+  private fireCueDeterministic(
+    cue: ShowCue,
+    silent: boolean,
+    resolveDepth?: CueLaunchDepthResolver
+  ): void {
     const timing = resolveCueTiming(cue);
+    const depth = resolveDepth?.(cue);
     this.launchAtNormalizedPoint(cue.x, cue.y, cue.type, cue.colorPalette, {
       ascentSec: timing.hasAscent ? timing.ascentSec : undefined,
       particleTimeScale: timing.particleTimeScale,
@@ -493,15 +825,24 @@ export class FireworkEngine {
       launchX: cue.launchX,
       launchAngleDeg: cue.launchAngleDeg,
       swayIntensity: cue.swayIntensity,
+      launchDepthCm: depth?.effectiveCm,
+      usesClassicScreenBase: depth?.usesClassicScreenBase,
     });
   }
 
-  private buildCuesSignature(cues: readonly ShowCue[]): string {
-    const parts: string[] = [this.renderer.isWaterEnabled() ? 'w1' : 'w0'];
+  private buildCuesSignature(
+    cues: readonly ShowCue[],
+    resolveDepth?: CueLaunchDepthResolver
+  ): string {
+    const parts: string[] = [
+      this.renderer.isWaterEnabled() ? 'w1' : 'w0',
+      this.renderer.getScenario(),
+    ];
     for (let i = 0; i < cues.length; i++) {
       const c = cues[i];
+      const d = resolveDepth?.(c);
       parts.push(
-        `${c.id}|${c.type}|${c.colorPalette}|${c.customColorHex ?? ''}|${c.seed}|${c.startTime}|${c.x}|${c.y}|${c.customAscentSec ?? ''}|${c.customAfterglowSec ?? ''}|${c.launchX ?? ''}|${c.launchAngleDeg ?? ''}|${c.swayIntensity ?? ''}`
+        `${c.id}|${c.type}|${c.colorPalette}|${c.customColorHex ?? ''}|${c.seed}|${c.startTime}|${c.x}|${c.y}|${c.customAscentSec ?? ''}|${c.customAfterglowSec ?? ''}|${c.launchX ?? ''}|${c.launchAngleDeg ?? ''}|${c.swayIntensity ?? ''}|${d ? `${d.effectiveCm}:${d.usesClassicScreenBase ? 1 : 0}` : ''}`
       );
     }
     return parts.join(';');
@@ -515,7 +856,8 @@ export class FireworkEngine {
   public seekShowToTime(
     visibleCues: readonly ShowCue[],
     targetTimeSec: number,
-    forceRebuild = false
+    forceRebuild = false,
+    resolveDepth?: CueLaunchDepthResolver
   ): void {
     if (!this.deterministicMode) {
       this.setDeterministicMode(true);
@@ -539,7 +881,7 @@ export class FireworkEngine {
     }
 
     activeCues.sort((a, b) => a.startTime - b.startTime || a.id.localeCompare(b.id));
-    const sig = this.buildCuesSignature(activeCues);
+    const sig = this.buildCuesSignature(activeCues, resolveDepth);
 
     if (activeCues.length === 0) {
       this.clearPoolsInMemory(targetQuantized);
@@ -579,7 +921,7 @@ export class FireworkEngine {
           nextIdx < activeCues.length &&
           activeCues[nextIdx].startTime <= stepTime + 1e-6
         ) {
-          this.fireCueDeterministic(activeCues[nextIdx++], true);
+          this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth);
         }
       }
 
@@ -600,7 +942,7 @@ export class FireworkEngine {
       nextIdx < activeCues.length &&
       activeCues[nextIdx].startTime <= startTime + 1e-6
     ) {
-      this.fireCueDeterministic(activeCues[nextIdx++], true);
+      this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth);
     }
 
     this.sparks.replayTargetTime = targetQuantized;
@@ -615,7 +957,7 @@ export class FireworkEngine {
           nextIdx < activeCues.length &&
           activeCues[nextIdx].startTime <= stepTime + 1e-6
         ) {
-          this.fireCueDeterministic(activeCues[nextIdx++], true);
+          this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth);
         }
       }
     } finally {
@@ -632,13 +974,17 @@ export class FireworkEngine {
    * Renders an isolated live preview of a single cue at its representative post-burst instant
    * without altering the caller's timeline playhead.
    */
-  public previewSingleCue(cue: ShowCue, previewOffsetSec?: number): void {
+  public previewSingleCue(
+    cue: ShowCue,
+    previewOffsetSec?: number,
+    resolveDepth?: CueLaunchDepthResolver
+  ): void {
     const resolved = resolveCueTiming(cue);
     const defaultOffset =
       resolved.ascentSec +
       Math.min(0.55, Math.max(0.24, resolved.afterglowSec * 0.24));
     const offset = previewOffsetSec ?? defaultOffset;
-    this.seekShowToTime([cue], cue.startTime + offset, true);
+    this.seekShowToTime([cue], cue.startTime + offset, true, resolveDepth);
     // Force next seekShowToTime(projectCues, playhead) to rebuild full show cleanly
     this.simIsSynced = false;
   }

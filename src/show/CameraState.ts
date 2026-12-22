@@ -31,6 +31,16 @@ export const CAMERA_LIMITS = {
 } as const;
 
 /**
+ * Scenic spherical Earth curvature constants for Praia à Noite (shared identically with beachShaders.ts).
+ * Zero drop inside the 180 m foreground camera/beach zone (C1 smooth transition), curving smoothly
+ * downward beyond 180 m so the ocean forms a true 360° horizon at ~2.47 km (24,720 cm) from default
+ * camera height (19 m above sea) and distant rockets emerge naturally from behind Earth's curvature.
+ */
+export const NIGHT_BEACH_CURVATURE_RADIUS = 160_000;
+export const NIGHT_BEACH_CURVE_START_DIST = 180;
+export const NIGHT_BEACH_MAX_OCEAN_RADIUS = 10_000;
+
+/**
  * Default camera framing:
  * position (0, 17, 66) pitched +21° upward at 75° vertical FOV so only a slim strip (~7-8%)
  * of nocturnal sandy shore and ~17% of ocean sit at the bottom, dedicating 75% of the frame to the night sky.
@@ -76,14 +86,51 @@ export function getNightBeachShoreZ(x: number): number {
 }
 
 /**
+ * Spherical Earth curvature vertical drop at world (x, z), matching BEACH_OCEAN_VERTEX_SHADER.
+ * Exact 0 within NIGHT_BEACH_CURVE_START_DIST (180 m) of default camera origin (0, 66).
+ */
+export function getNightBeachEarthDrop(x: number, z: number): number {
+  const dx = x - DEFAULT_CAMERA_POSE.x;
+  const dz = z - DEFAULT_CAMERA_POSE.z;
+  const r = Math.hypot(dx, dz);
+  const rCurve = r > NIGHT_BEACH_CURVE_START_DIST ? r - NIGHT_BEACH_CURVE_START_DIST : 0;
+  return (rCurve * rCurve) / (2 * NIGHT_BEACH_CURVATURE_RADIUS);
+}
+
+/**
+ * Exact horizontal distance (meters) from camera to the visual curved-ocean horizon rim.
+ * Matches BEACH_SKY_FRAGMENT_SHADER's horizonDirY formula identically.
+ */
+export function getNightBeachHorizonDistance(
+  cameraY: number = DEFAULT_CAMERA_POSE.y
+): number {
+  const camH = Math.max(cameraY - CAMERA_LIMITS.WATER_Y, 0.5);
+  const startSq = NIGHT_BEACH_CURVE_START_DIST * NIGHT_BEACH_CURVE_START_DIST;
+  const rHor = Math.sqrt(2 * NIGHT_BEACH_CURVATURE_RADIUS * camH + startSq);
+  return Math.min(rHor, NIGHT_BEACH_MAX_OCEAN_RADIUS);
+}
+
+/** Exact tangent slope dy/dr (negative) of the curved-ocean horizon from cameraY */
+export function getNightBeachHorizonSlope(
+  cameraY: number = DEFAULT_CAMERA_POSE.y
+): number {
+  const camH = Math.max(cameraY - CAMERA_LIMITS.WATER_Y, 0.5);
+  const rHor = getNightBeachHorizonDistance(cameraY);
+  const rCurve = Math.max(rHor - NIGHT_BEACH_CURVE_START_DIST, 0);
+  const drop = (rCurve * rCurve) / (2 * NIGHT_BEACH_CURVATURE_RADIUS);
+  return -(camH + drop) / Math.max(rHor, 1);
+}
+
+/**
  * Pure deterministic ground/ocean elevation matching BEACH_OCEAN_VERTEX_SHADER.
- * Used both for live 3D camera floor collision and unit-testable bounds clamping.
+ * Includes spherical Earth curvature drop beyond 180 m so distant offshore barges sit behind the horizon.
  */
 export function getNightBeachSurfaceY(x: number, z: number): number {
+  const earthDrop = getNightBeachEarthDrop(x, z);
   const shoreZ = getNightBeachShoreZ(x);
   const landDist = z - shoreZ;
   if (landDist <= 0) {
-    return CAMERA_LIMITS.WATER_Y;
+    return CAMERA_LIMITS.WATER_Y - earthDrop;
   }
   const slope = Math.min(landDist * 0.032, 3.8);
   const duneT = clamp((landDist - 60) / 140, 0, 1);
@@ -93,7 +140,7 @@ export function getNightBeachSurfaceY(x: number, z: number): number {
     (1.6 +
       0.9 * Math.sin(x * 0.022 + z * 0.014) +
       0.55 * Math.cos(x * 0.041 - z * 0.019));
-  return CAMERA_LIMITS.WATER_Y + slope + dunes;
+  return CAMERA_LIMITS.WATER_Y + slope + dunes - earthDrop;
 }
 
 export function getMinSafeCameraY(

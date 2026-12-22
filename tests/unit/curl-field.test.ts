@@ -13,15 +13,17 @@ describe('CurlField3D (M6)', () => {
     expect(data.length).toBe(N * N * N * 3);
 
     let magSum = 0;
+    let nonFiniteCount = 0;
     for (let i = 0; i < data.length; i += 3) {
       const vx = data[i];
       const vy = data[i + 1];
       const vz = data[i + 2];
-      expect(Number.isFinite(vx)).toBe(true);
-      expect(Number.isFinite(vy)).toBe(true);
-      expect(Number.isFinite(vz)).toBe(true);
+      if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)) {
+        nonFiniteCount++;
+      }
       magSum += Math.sqrt(vx * vx + vy * vy + vz * vz);
     }
+    expect(nonFiniteCount).toBe(0);
     expect(magSum / (N * N * N)).toBeCloseTo(1.0, 2);
 
     // Check discrete central-difference divergence across interior cells

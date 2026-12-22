@@ -4,6 +4,14 @@ import { ScenarioId } from './ScenarioCatalog';
 import { DEFAULT_CUSTOM_COLOR_HEX, SEED_MAX, SEED_MIN } from './SeededRandom';
 
 export type { CameraPose, CameraViewMode, ResolvedCameraView } from './CameraState';
+export type {
+  LaunchDepthLandmark,
+  LaunchDepthSource,
+  LayerLaunchDepthMode,
+  ProjectLaunchDepthMode,
+  ResolvedLayerLaunchDepth,
+  ResolvedProjectLaunchDepth,
+} from './LaunchDepth';
 export type { ScenarioDefinition, ScenarioId } from './ScenarioCatalog';
 
 export type AppMode = 'builder' | 'sandbox' | 'play-show';
@@ -23,6 +31,8 @@ export interface ShowSettings {
   scenario: ScenarioId;
   /** Optional custom 3D camera pose; undefined = default frontal framing */
   camera?: CameraPose;
+  /** Optional custom project launch depth in cm (1:10 scale, 250..100000); undefined = automatic per scenario */
+  launchDepthCm?: number;
 }
 
 export interface ShowLayer {
@@ -32,6 +42,8 @@ export interface ShowLayer {
   collapsed: boolean;
   /** Visibility/active toggle (when false, cues do not fire and sky markers stay hidden) */
   visible: boolean;
+  /** Optional per-layer launch depth override in cm (1:10 scale, 250..100000); undefined = inherit from project */
+  launchDepthCm?: number;
 }
 
 export interface ShowTrack {

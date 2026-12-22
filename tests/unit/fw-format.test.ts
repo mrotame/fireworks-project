@@ -167,7 +167,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const headerView = new DataView(buf);
 
     expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('PYFW');
-    expect(headerView.getUint16(4, true)).toBe(5);
+    expect(headerView.getUint16(4, true)).toBe(6);
     const n = bytes.length;
     expect(
       String.fromCharCode(bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1])
@@ -217,9 +217,9 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     });
 
-    // Re-saving upgrades cleanly to v5
+    // Re-saving upgrades cleanly to v6
     const reEncoded = encodeFwFile(decoded);
-    expect(new DataView(reEncoded).getUint16(4, true)).toBe(5);
+    expect(new DataView(reEncoded).getUint16(4, true)).toBe(6);
     expect(decodeFwFile(reEncoded)).toEqual(decoded);
   });
 
@@ -307,7 +307,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     p.cues[3].swayIntensity = 1;
 
     const encoded = encodeFwFile(p);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(5);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(6);
     const decoded = decodeFwFile(encoded);
 
     expect(decoded.cues[2].launchX).toBe(0.22);
@@ -350,7 +350,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     };
 
     const encodedBeach = encodeFwFile(beachShow);
-    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(5);
+    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(6);
     const decodedBeach = decodeFwFile(encodedBeach);
     expect(decodedBeach).toEqual(beachShow);
     expect(decodedBeach.settings.scenario).toBe('night-beach');
@@ -492,6 +492,144 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     expect(v5PayloadLen).toBeGreaterThan(0);
     try {
       decodeFwFile(badOut.buffer);
+      expect.unreachable();
+    } catch (err) {
+      expect((err as FwFileError).code).toBe('INVALID_DATA');
+    }
+  });
+
+  it('round-trips v6 project and layer launchDepthCm, decodes legacy v5 cleanly, and rejects invalid depth data', () => {
+    const show = makeRichV2Project();
+    show.settings.scenario = 'night-beach';
+    show.settings.launchDepthCm = 1850.5;
+    show.layers[0].launchDepthCm = 3200;
+    // Layer 2 intentionally omits launchDepthCm (inherits project depth)
+    delete show.layers[1].launchDepthCm;
+
+    const encoded = encodeFwFile(show);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(6);
+    const decoded = decodeFwFile(encoded);
+    expect(decoded).toEqual(show);
+    expect(decoded.settings.launchDepthCm).toBe(1850.5);
+    expect(decoded.layers[0].launchDepthCm).toBe(3200);
+    expect(decoded.layers[1].launchDepthCm).toBeUndefined();
+
+    // Auto project depth + all layers inheriting omits optional depth fields
+    const autoShow = makeRichV2Project();
+    autoShow.settings.scenario = 'night-beach';
+    delete autoShow.settings.launchDepthCm;
+    const decodedAuto = decodeFwFile(encodeFwFile(autoShow));
+    expect(decodedAuto.settings.launchDepthCm).toBeUndefined();
+    expect(decodedAuto.layers.every((l) => l.launchDepthCm === undefined)).toBe(true);
+
+    // Rejects out-of-range project or layer launchDepthCm on encode
+    const badProjLow = makeRichV2Project();
+    badProjLow.settings.launchDepthCm = 100;
+    expect(() => encodeFwFile(badProjLow)).toThrowError(FwFileError);
+
+    const badProjHigh = makeRichV2Project();
+    badProjHigh.settings.launchDepthCm = 120000;
+    expect(() => encodeFwFile(badProjHigh)).toThrowError(FwFileError);
+
+    const badLayer = makeRichV2Project();
+    badLayer.layers[0].launchDepthCm = 249.5;
+    expect(() => encodeFwFile(badLayer)).toThrowError(FwFileError);
+
+    // Helper to build handcrafted v5/v6 buffers for backward-compatibility and corruption tests
+    const enc = new TextEncoder();
+    const buildRawFw = (
+      version: number,
+      settingsFlags: number,
+      projectDepthCm: number | null,
+      layerFlags: number,
+      layerDepthCm: number | null
+    ): ArrayBuffer => {
+      const chunks: number[] = [];
+      const u8 = (v: number) => chunks.push(v & 0xff);
+      const u16 = (v: number) => chunks.push(v & 0xff, (v >>> 8) & 0xff);
+      const u32 = (v: number) =>
+        chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+      const f64 = (v: number) => {
+        const tmp = new ArrayBuffer(8);
+        new DataView(tmp).setFloat64(0, v, true);
+        chunks.push(...new Uint8Array(tmp));
+      };
+      const str = (s: string) => {
+        const b = enc.encode(s);
+        u16(b.length);
+        chunks.push(...b);
+      };
+
+      str(`Show v${version}`);
+      str('2026-12-21T00:00:00.000Z');
+      str('2026-12-21T00:00:00.000Z');
+      f64(30);
+      u8(settingsFlags);
+      f64(0);
+      f64(64);
+      u16(256);
+      str('');
+      u8(1); // night-beach
+      if (projectDepthCm !== null) {
+        f64(projectDepthCm);
+      }
+      u16(1); // 1 layer
+      str('layer-1');
+      str('Camada 1');
+      u8(layerFlags);
+      if (layerDepthCm !== null) {
+        f64(layerDepthCm);
+      }
+      u16(1); // 1 track
+      str('track-1');
+      u16(0);
+      str('Faixa 1');
+      u32(0); // 0 cues
+
+      const payload = new Uint8Array(chunks);
+      const out = new Uint8Array(16 + payload.length + 4);
+      out.set([0x50, 0x59, 0x46, 0x57], 0);
+      const hv = new DataView(out.buffer);
+      hv.setUint16(4, version, true);
+      hv.setUint16(6, 0, true);
+      hv.setUint32(8, payload.length, true);
+      out.set(payload, 16);
+      hv.setUint32(
+        12,
+        computeCrc32([out.subarray(4, 12), out.subarray(16, 16 + payload.length)]),
+        true
+      );
+      out.set([0x46, 0x57, 0x45, 0x4e], 16 + payload.length);
+      return out.buffer;
+    };
+
+    // Valid legacy v5 file decodes cleanly with undefined project/layer depths and upgrades to v6
+    const legacyV5 = buildRawFw(5, 0x08, null, 0x02, null);
+    const decodedV5 = decodeFwFile(legacyV5);
+    expect(decodedV5.settings.scenario).toBe('night-beach');
+    expect(decodedV5.settings.launchDepthCm).toBeUndefined();
+    expect(decodedV5.layers[0].launchDepthCm).toBeUndefined();
+    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(6);
+
+    // v5 with reserved settings bit 0x20 rejected as INVALID_DATA
+    try {
+      decodeFwFile(buildRawFw(5, 0x08 | 0x20, 1500, 0x02, null));
+      expect.unreachable();
+    } catch (err) {
+      expect((err as FwFileError).code).toBe('INVALID_DATA');
+    }
+
+    // v6 with out-of-range decoded project depth rejected as INVALID_DATA
+    try {
+      decodeFwFile(buildRawFw(6, 0x08 | 0x20, 120000, 0x02, null));
+      expect.unreachable();
+    } catch (err) {
+      expect((err as FwFileError).code).toBe('INVALID_DATA');
+    }
+
+    // v6 with out-of-range decoded layer depth rejected as INVALID_DATA
+    try {
+      decodeFwFile(buildRawFw(6, 0x08, null, 0x02 | 0x04, 120));
       expect.unreachable();
     } catch (err) {
       expect((err as FwFileError).code).toBe('INVALID_DATA');

@@ -29,7 +29,9 @@
       [hidden],
       #app.mode-builder #sandbox-controls,
       #app.mode-builder #launch-hint,
-      #camera-hud-pill[hidden] {
+      #camera-hud-pill[hidden],
+      #launch-depth-overlay[hidden],
+      #settings-modal-root[hidden] {
         display: none !important;
       }
       #sidebar svg,
@@ -102,6 +104,20 @@
         class="camera-hud-pill"
         role="region"
         aria-label="Ferramenta de câmera 3D"
+        hidden
+      ></div>
+
+      <div
+        id="launch-depth-overlay"
+        class="launch-depth-overlay"
+        role="region"
+        aria-label="Posicionamento visual da linha de disparo"
+        hidden
+      ></div>
+
+      <div
+        id="settings-modal-root"
+        class="settings-modal-root"
         hidden
       ></div>
 

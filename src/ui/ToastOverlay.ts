@@ -129,4 +129,87 @@ export class ToastOverlay {
       okBtn.focus();
     });
   }
+
+  public promptText(
+    title: string,
+    description: string,
+    initialValue: string,
+    confirmLabel = 'Salvar',
+    cancelLabel = 'Cancelar'
+  ): Promise<string | null> {
+    return new Promise((resolve) => {
+      const backdrop = document.createElement('div');
+      backdrop.className = 'confirm-backdrop';
+      backdrop.setAttribute('role', 'dialog');
+      backdrop.setAttribute('aria-modal', 'true');
+
+      const card = document.createElement('div');
+      card.className = 'confirm-card';
+
+      const heading = document.createElement('h2');
+      heading.className = 'confirm-title';
+      heading.textContent = title;
+
+      const body = document.createElement('p');
+      body.className = 'confirm-desc';
+      body.textContent = description;
+
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'prompt-text-input';
+      input.value = initialValue;
+      input.maxLength = 140;
+
+      const actions = document.createElement('div');
+      actions.className = 'confirm-actions';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'tb-btn';
+      cancelBtn.textContent = cancelLabel;
+
+      const okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'tb-btn tb-btn-primary';
+      okBtn.textContent = confirmLabel;
+
+      const cleanup = (result: string | null): void => {
+        window.removeEventListener('keydown', onKeyDown, true);
+        backdrop.remove();
+        resolve(result);
+      };
+
+      const submit = (): void => {
+        const val = input.value.trim();
+        if (val.length === 0) return;
+        cleanup(val);
+      };
+
+      const onKeyDown = (e: KeyboardEvent): void => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          cleanup(null);
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          submit();
+        }
+      };
+
+      cancelBtn.addEventListener('click', () => cleanup(null));
+      okBtn.addEventListener('click', submit);
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) cleanup(null);
+      });
+
+      actions.append(cancelBtn, okBtn);
+      card.append(heading, body, input, actions);
+      backdrop.appendChild(card);
+      document.body.appendChild(backdrop);
+      window.addEventListener('keydown', onKeyDown, true);
+      input.focus();
+      input.select();
+    });
+  }
 }

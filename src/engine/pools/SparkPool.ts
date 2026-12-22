@@ -6,6 +6,7 @@ export const BEHAVIOR_CROSSETTE = 1;
 export const BEHAVIOR_CRACKLE = 2;
 export const BEHAVIOR_TIMERAIN = 3;
 export const BEHAVIOR_MULTIBREAK = 4;
+export const NO_BURST_GROUP = 255;
 
 const PALETTE_ORDER: readonly ColorPaletteId[] = [
   'authentic',
@@ -88,10 +89,29 @@ export class SparkPool {
   public readonly panAttr: Float32Array;
   public readonly paletteId: Uint8Array;
   public readonly timeScale: Float32Array;
+  public readonly spatialScale: Float32Array;
   public readonly rngState: Uint32Array;
+
+  // Dynamic particle lighting group & sub-lobe metadata (Feature 011)
+  public readonly burstGroupId: Uint8Array;
+  public readonly lobeHint: Uint8Array;
+
+  /** Scoped burst group ID applied to all particles created via spawn() */
+  public spawnBurstGroupId = NO_BURST_GROUP;
+  /** Scoped sub-lobe hint (0=core/general, 1=outer/sector A, 2=sector B) */
+  public spawnLobeHint = 0;
 
   /** Scoped timeScale applied to all particles created via spawn() */
   public spawnTimeScale = 1.0;
+
+  /** Scoped spatialScale applied zero-GC to burst particles created via spawn() */
+  public spawnSpatialScale = 1.0;
+  private spawnSizeScale = 1.0;
+  private spawnInvScale = 1.0;
+  private hasSpawnOrigin = false;
+  private spawnOriginX = 0;
+  private spawnOriginY = 0;
+  private spawnOriginZ = 0;
 
   /**
    * When >= 0 during deterministic scrub replay, pure leaf trail sparks whose
@@ -155,7 +175,57 @@ export class SparkPool {
     this.paletteId = new Uint8Array(capacity);
     this.timeScale = new Float32Array(capacity);
     this.timeScale.fill(1.0);
+    this.spatialScale = new Float32Array(capacity);
+    this.spatialScale.fill(1.0);
     this.rngState = new Uint32Array(capacity);
+    this.burstGroupId = new Uint8Array(capacity);
+    this.burstGroupId.fill(NO_BURST_GROUP);
+    this.lobeHint = new Uint8Array(capacity);
+  }
+
+  public beginBurstGroup(groupId: number, lobeHint = 0): void {
+    this.spawnBurstGroupId =
+      groupId >= 0 && groupId < NO_BURST_GROUP ? groupId : NO_BURST_GROUP;
+    this.spawnLobeHint = lobeHint;
+  }
+
+  public setSpawnLobeHint(lobeHint: number): void {
+    this.spawnLobeHint = lobeHint;
+  }
+
+  public endBurstGroup(): void {
+    this.spawnBurstGroupId = NO_BURST_GROUP;
+    this.spawnLobeHint = 0;
+  }
+
+  public beginBurstScale(
+    originX: number,
+    originY: number,
+    originZ: number,
+    scale: number
+  ): void {
+    const s = Number.isFinite(scale) && scale > 0.05 ? scale : 1.0;
+    if (Math.abs(s - 1.0) < 1e-4) {
+      this.spawnSpatialScale = 1.0;
+      this.spawnSizeScale = 1.0;
+      this.spawnInvScale = 1.0;
+      this.hasSpawnOrigin = false;
+      return;
+    }
+    this.spawnSpatialScale = s;
+    this.spawnSizeScale = Math.pow(s, 0.85);
+    this.spawnInvScale = 1.0 / s;
+    this.hasSpawnOrigin = true;
+    this.spawnOriginX = originX;
+    this.spawnOriginY = originY;
+    this.spawnOriginZ = originZ;
+  }
+
+  public endBurstScale(): void {
+    this.spawnSpatialScale = 1.0;
+    this.spawnSizeScale = 1.0;
+    this.spawnInvScale = 1.0;
+    this.hasSpawnOrigin = false;
   }
 
   /** Core positional spawn — ZERO heap allocations; returns slot index or -1 if full */
@@ -182,13 +252,38 @@ export class SparkPool {
   ): number {
     if (this.count >= this.capacity) return -1;
     const i = this.count++;
+    const s = this.spawnSpatialScale;
 
-    this.px[i] = x;
-    this.py[i] = y;
-    this.pz[i] = z;
-    this.vx[i] = vx;
-    this.vy[i] = vy;
-    this.vz[i] = vz;
+    if (s !== 1.0) {
+      if (this.hasSpawnOrigin) {
+        this.px[i] = this.spawnOriginX + (x - this.spawnOriginX) * s;
+        this.py[i] = this.spawnOriginY + (y - this.spawnOriginY) * s;
+        this.pz[i] = this.spawnOriginZ + (z - this.spawnOriginZ) * s;
+      } else {
+        this.px[i] = x;
+        this.py[i] = y;
+        this.pz[i] = z;
+      }
+      this.vx[i] = vx * s;
+      this.vy[i] = vy * s;
+      this.vz[i] = vz * s;
+      this.size[i] = size * this.spawnSizeScale;
+      this.quadDrag[i] = quadDrag * this.spawnInvScale;
+      this.gravScale[i] = gravScale * s;
+      this.turbulence[i] = turbulence * s;
+    } else {
+      this.px[i] = x;
+      this.py[i] = y;
+      this.pz[i] = z;
+      this.vx[i] = vx;
+      this.vy[i] = vy;
+      this.vz[i] = vz;
+      this.size[i] = size;
+      this.quadDrag[i] = quadDrag;
+      this.gravScale[i] = gravScale;
+      this.turbulence[i] = turbulence;
+    }
+
     this.age[i] = 0;
     this.maxLife[i] = maxLife;
 
@@ -197,15 +292,11 @@ export class SparkPool {
     this.cb[i] = b;
     this.curveId[i] = curveId;
 
-    this.size[i] = size;
     this.brightness[i] = brightness;
     this.heatInit[i] = heat;
     this.streakTime[i] = streakTime;
 
-    this.quadDrag[i] = quadDrag;
     this.linDrag[i] = linDrag;
-    this.gravScale[i] = gravScale;
-    this.turbulence[i] = turbulence;
     this.flutterAmp[i] = 0;
     this.flutterFreq[i] = 0;
 
@@ -230,7 +321,10 @@ export class SparkPool {
     this.panAttr[i] = 0;
     this.paletteId[i] = 0;
     this.timeScale[i] = this.spawnTimeScale;
+    this.spatialScale[i] = s;
     this.rngState[i] = rngUint32() || 1;
+    this.burstGroupId[i] = this.spawnBurstGroupId;
+    this.lobeHint[i] = this.spawnLobeHint;
 
     return i;
   }
@@ -256,7 +350,8 @@ export class SparkPool {
     this.shedRate[idx] = rate;
     this.shedAccum[idx] = rngNext();
     this.shedLife[idx] = life;
-    this.shedSize[idx] = size;
+    this.shedSize[idx] =
+      this.spawnSpatialScale !== 1.0 ? size * this.spawnSizeScale : size;
     this.shedR[idx] = r;
     this.shedG[idx] = g;
     this.shedB[idx] = b;
@@ -278,7 +373,8 @@ export class SparkPool {
 
   public setFlutter(idx: number, amp: number, freq: number): void {
     if (idx < 0) return;
-    this.flutterAmp[idx] = amp;
+    this.flutterAmp[idx] =
+      this.spawnSpatialScale !== 1.0 ? amp * this.spawnSpatialScale : amp;
     this.flutterFreq[idx] = freq;
   }
 
@@ -303,7 +399,7 @@ export class SparkPool {
     const last = --this.count;
 
     if (i !== last) {
-      // Keep ALL 39 arrays in sync!
+      // Keep ALL 41 arrays in sync!
       this.px[i] = this.px[last];
       this.py[i] = this.py[last];
       this.pz[i] = this.pz[last];
@@ -351,7 +447,10 @@ export class SparkPool {
       this.panAttr[i] = this.panAttr[last];
       this.paletteId[i] = this.paletteId[last];
       this.timeScale[i] = this.timeScale[last];
+      this.spatialScale[i] = this.spatialScale[last];
       this.rngState[i] = this.rngState[last];
+      this.burstGroupId[i] = this.burstGroupId[last];
+      this.lobeHint[i] = this.lobeHint[last];
     }
 
     if (deadRibbon >= 0) {

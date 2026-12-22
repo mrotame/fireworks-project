@@ -80,11 +80,11 @@ http://127.0.0.1:47822/mcp
 
 ### Fluxo A — Arquivos `.fw` Locais (100% Offline / Universal)
 
-- Peça à IA para criar um show (ex.: *"Crie um show de 45s em dourado e azul com abertura em leque, meio calmo de salgueiros em câmera lenta e gran finale épico"*).
-- A IA consulta o catálogo (17 tipos de fogos, 11 paletas de cor, limites de trajetória `launchX`/`launchAngleDeg` e balanço lateral `swayIntensity`), monta camadas temáticas com faixas livres de sobreposição (ou aloca automaticamente na primeira faixa livre da primeira camada visível quando omitido), roda `diagnose_show` para checar qualidade coreográfica e **pergunta onde salvar** antes de gravar o arquivo `.fw` v4.
+- Peça à IA para criar um show (ex.: *"Crie um show de 45s na Praia à Noite com minas na beira-mar a 920 cm, atos principais a 1600 cm e gran finale em alto-mar a 2800 cm"*).
+- A IA consulta o catálogo (17 tipos de fogos, 11 paletas de cor, cenários 3D `black` / `night-beach`, câmera 3D, limites de trajetória `launchX`/`launchAngleDeg`, balanço lateral `swayIntensity` e profundidade de disparo em `cm` na escala `1:10` de `250` a `100000 cm`, incluindo horizonte e lançamentos atrás da curvatura da Terra), monta camadas temáticas com profundidades próprias opcionais (`manage_layer` `action="set_launch_depth"` ou `layerLaunchDepthCm` em `compose_choreography`) e faixas livres de sobreposição, roda `diagnose_show` para checar qualidade coreográfica e **pergunta onde salvar** antes de gravar o arquivo `.fw` v6.
 - **Segurança de disco**: leitura e escrita são estritamente limitadas à extensão `.fw`, exigem destino explícito e recusam sobrescrever arquivos existentes sem confirmação explícita (`overwrite: true`).
-- Abra o arquivo no PyroLab clicando em **Abrir .fw** ou **arrastando e soltando o arquivo `.fw` diretamente sobre a janela do planejador**.
-- Também é possível pedir à IA para abrir qualquer `.fw` existente (v1, v2, v3 ou v4) e ajustar apenas partes específicas — incluindo ponto de partida na base, ângulo de disparo (`-60°..+60°`), balanço lateral (`0..1`) ou restauração para modo automático pela seed via `null` — preservando 100% do restante.
+- Abra o arquivo no PyroLab pelo menu **`Arquivo ▾` → `Abrir existente…`** ou **arrastando e soltando o arquivo `.fw` diretamente sobre a janela do planejador**.
+- Também é possível pedir à IA para abrir qualquer `.fw` existente (v1 a v6) e ajustar apenas partes específicas — incluindo cenário 3D, pose de câmera, profundidade padrão do projeto (`update_show_settings.launchDepthCm`, ou `null` para automático do cenário), profundidade individual por camada (`manage_layer` `set_launch_depth`, ou `null` para herdar do projeto), ponto de partida horizontal, ângulo de disparo (`-60°..+60°`) e balanço lateral (`0..1`) — preservando 100% do restante.
 
 ### Fluxo B — Sincronização ao Vivo Opcional (`127.0.0.1`)
 

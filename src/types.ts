@@ -74,7 +74,12 @@ export interface ColorOption {
 }
 
 export interface FireworkAudioEvents {
-  onLaunch(pan: number, style: AscentStyle, flightTimeSec?: number): void;
+  onLaunch(
+    pan: number,
+    style: AscentStyle,
+    flightTimeSec?: number,
+    dist3D?: number
+  ): void;
   onBurst(
     pan: number,
     dist3D: number,
@@ -111,9 +116,15 @@ export type {
   CameraPose,
   CameraViewMode,
   CueTimingProfile,
+  LaunchDepthLandmark,
+  LaunchDepthSource,
+  LayerLaunchDepthMode,
   PlaybackState,
+  ProjectLaunchDepthMode,
   ResolvedCameraView,
   ResolvedCueTiming,
+  ResolvedLayerLaunchDepth,
+  ResolvedProjectLaunchDepth,
   ScenarioDefinition,
   ScenarioId,
   ShowCue,

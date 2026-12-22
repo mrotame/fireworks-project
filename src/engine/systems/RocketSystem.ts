@@ -16,6 +16,7 @@ import {
   rand,
   rngNext,
   rngUint32,
+  skipRngDraws,
 } from '../presets';
 import { mixSeed32 } from '../../show/SeededRandom';
 import {
@@ -40,12 +41,30 @@ export interface RocketTrajectoryOptions {
   wobbleFreq?: number;
   /** Optional deterministic wobble phase */
   wobblePhase?: number;
+  /** True when rocket emerges from a real 3D scenario surface (sand/ocean) instead of classic screen bottom */
+  usesSurfaceOrigin?: boolean;
+  /** Minimum world Y where the rocket becomes visible above the curved horizon line-of-sight */
+  visibleFloorY?: number;
+  /** Soft compensated visual scale factor (1.0 at classic 660 cm) */
+  visualScale?: number;
+  /** Real 3D distance from camera to launch point for spatial mortar audio */
+  launchDist3D?: number;
+  /** Optional callback to emit a subtle mortar ignition flash on the launch surface */
+  onSurfaceLaunchFlash?: (
+    x: number,
+    y: number,
+    z: number,
+    scale: number,
+    color: RGB
+  ) => void;
 }
 
 export interface Rocket extends ActiveRocketLight {
   startX: number;
   startY: number;
   startZ: number;
+  launchFloorY: number;
+  visualScale: number;
   targetX: number;
   targetY: number;
   targetZ: number;
@@ -89,7 +108,8 @@ export interface RocketDetonationCallback {
     seed?: number,
     customColorHex?: string,
     silent?: boolean,
-    forcedSpectrumIndex?: number
+    forcedSpectrumIndex?: number,
+    visualScale?: number
   ): void;
 }
 
@@ -148,10 +168,20 @@ export class RocketSystem {
   ): void {
     const preset =
       FIREWORK_PRESETS.find((p) => p.id === type) ?? FIREWORK_PRESETS[0];
+    const usesSurfaceOrigin = trajectory?.usesSurfaceOrigin ?? false;
+    const visualScale =
+      trajectory?.visualScale !== undefined &&
+      Number.isFinite(trajectory.visualScale)
+        ? trajectory.visualScale
+        : 1.0;
 
-    // M9 ground-effect bypass ('none' -> Mine fires directly from base, above waterline if enabled — B4)
+    // M9 ground-effect bypass ('none' -> Mine fires directly from real curved surface or classic base)
     if ((preset.ascentStyle as string) === 'none') {
-      const launchY = waterEnabled ? Math.max(bottomY, waterY + 0.55) : bottomY;
+      const launchY = usesSurfaceOrigin
+        ? bottomY + 0.65
+        : waterEnabled
+          ? Math.max(bottomY, waterY + 0.55)
+          : bottomY;
       onDetonate(
         targetX,
         launchY,
@@ -164,12 +194,18 @@ export class RocketSystem {
         seed,
         customColorHex,
         silent,
-        forcedSpectrumIndex
+        forcedSpectrumIndex,
+        visualScale
       );
       return;
     }
 
-    const minBurstY = bottomY + 10;
+    const visibleFloorY =
+      trajectory?.visibleFloorY !== undefined &&
+      Number.isFinite(trajectory.visibleFloorY)
+        ? Math.max(bottomY, trajectory.visibleFloorY)
+        : bottomY;
+    const minBurstY = visibleFloorY + Math.max(10, 10 * visualScale);
     const finalTargetY = targetY < minBurstY ? minBurstY : targetY;
 
     const initialRngState =
@@ -182,8 +218,10 @@ export class RocketSystem {
     let wobblePhase = 0;
     let nextRngState = initialRngState;
     try {
-      const randStartX = targetX + rand(-5.5, 5.5);
-      startZ = targetZ + rand(-2.5, 2.5);
+      const randStartX = targetX + rand(-5.5, 5.5) * Math.min(visualScale, 2.2);
+      startZ =
+        targetZ +
+        rand(-2.5, 2.5) * (usesSurfaceOrigin ? Math.min(visualScale, 1.5) : 1.0);
       const randWobbleFreq = rand(14, 22);
       const randWobbleAmp = rand(0.18, 0.42);
       const randWobblePhase = rand(0, Math.PI * 2);
@@ -196,11 +234,15 @@ export class RocketSystem {
         trajectory?.wobbleFreq !== undefined && Number.isFinite(trajectory.wobbleFreq)
           ? trajectory.wobbleFreq
           : randWobbleFreq;
-      wobbleAmp =
+      const baseWobbleAmp =
         trajectory?.swayIntensity !== undefined &&
         Number.isFinite(trajectory.swayIntensity)
           ? swayIntensityToWorldAmp(trajectory.swayIntensity)
           : randWobbleAmp;
+      wobbleAmp =
+        visualScale === 1.0
+          ? baseWobbleAmp
+          : baseWobbleAmp * Math.pow(visualScale, 0.8);
       wobblePhase =
         trajectory?.wobblePhase !== undefined && Number.isFinite(trajectory.wobblePhase)
           ? trajectory.wobblePhase
@@ -209,7 +251,7 @@ export class RocketSystem {
       nextRngState = exitMulberryState();
     }
 
-    const startY = bottomY - 1.5;
+    const startY = usesSurfaceOrigin ? bottomY : bottomY - 1.5;
     const height = Math.max(finalTargetY - startY, 8);
     const hasQuadraticCurve =
       trajectory?.launchAngleDeg !== undefined &&
@@ -220,22 +262,24 @@ export class RocketSystem {
 
     const hasCustomFlight =
       customFlightTime !== undefined && Number.isFinite(customFlightTime);
+    const normalizedHeightForFlight =
+      visualScale === 1.0 ? height : height / Math.pow(visualScale, 0.65);
     const flightTime = hasCustomFlight
       ? THREE.MathUtils.clamp(customFlightTime!, 0.25, 29.65)
-      : estimateRocketFlightTime(height);
+      : estimateRocketFlightTime(normalizedHeightForFlight);
 
     // Exact monotonic analytic ballistic parabola reaching exact targetY at t = flightTime
     let gRocket: number;
     let vy0: number;
     if (hasCustomFlight) {
-      const vApex = Math.min(4.2, (0.35 * height) / flightTime);
+      const vApex = Math.min(4.2 * visualScale, (0.35 * height) / flightTime);
       gRocket = Math.max(
         0.001,
         (2 * (height - vApex * flightTime)) / (flightTime * flightTime)
       );
       vy0 = height / flightTime + 0.5 * gRocket * flightTime;
     } else {
-      const vApex = 4.2;
+      const vApex = 4.2 * Math.max(1.0, visualScale * 0.75);
       gRocket = Math.max(
         12,
         (2 * (height - vApex * flightTime)) / (flightTime * flightTime)
@@ -252,10 +296,22 @@ export class RocketSystem {
           ? GOLD_WARM
           : { r: 1.0, g: 0.76, b: 0.36 };
 
+    if (usesSurfaceOrigin) {
+      trajectory?.onSurfaceLaunchFlash?.(
+        startX,
+        startY + 0.45,
+        startZ,
+        visualScale,
+        trailColor
+      );
+    }
+
     this.rockets.push({
       startX,
       startY,
       startZ,
+      launchFloorY: usesSurfaceOrigin ? visibleFloorY : waterY,
+      visualScale,
       targetX,
       targetY: finalTargetY,
       targetZ,
@@ -291,7 +347,12 @@ export class RocketSystem {
     });
 
     if (!silent) {
-      audio?.onLaunch(pan, preset.ascentStyle, flightTime);
+      audio?.onLaunch(
+        pan,
+        preset.ascentStyle,
+        flightTime,
+        trajectory?.launchDist3D
+      );
     }
   }
 
@@ -347,8 +408,10 @@ export class RocketSystem {
       const isCracklingTail = r.ascentStyle === 'crackling-tail';
       const isWhistle = r.ascentStyle === 'whistle';
 
+      const vScale = r.visualScale;
+      const sizeScale = vScale === 1.0 ? 1.0 : Math.pow(vScale, 0.82);
       const headLife = Math.max(dt * 1.85, 0.034);
-      const headSize = isThickGold ? 0.42 : isWhistle ? 0.30 : 0.27;
+      const headSize = (isThickGold ? 0.42 : isWhistle ? 0.30 : 0.27) * sizeScale;
       const headBright = isThickGold ? 1.65 : 1.35;
       const headStreak = isThickGold ? 0.068 : 0.052;
       const cullCutoff =
@@ -357,9 +420,8 @@ export class RocketSystem {
       enterMulberryState(r.rngState);
       try {
         if (cullCutoff >= 0 && sparks.replayCurrentTime + headLife < cullCutoff) {
-          // Pure leaf head spark expires before scrub target: preserve RNG parity
-          rngNext();
-          rngUint32();
+          // Pure leaf head spark expires before scrub target: O(1) RNG parity skip
+          skipRngDraws(2);
         } else if (
           !gpuSparks?.queueSpawn(
             x, y, z,
@@ -367,7 +429,7 @@ export class RocketSystem {
             headLife,
             r.trailColor.r, r.trailColor.g, r.trailColor.b, 0,
             headSize, headBright, 1.0, headStreak,
-            0.02, 0.2, 0.2, 0, 0, 0
+            0.02 / vScale, 0.2, 0.2 * vScale, 0, 0, 0
           )
         ) {
           sparks.spawn(
@@ -376,7 +438,7 @@ export class RocketSystem {
             headLife,
             r.trailColor.r, r.trailColor.g, r.trailColor.b, 0,
             headSize, headBright, 1.0, headStreak,
-            0.02, 0.2, 0.2, 0
+            0.02 / vScale, 0.2, 0.2 * vScale, 0
           );
         }
 
@@ -390,57 +452,66 @@ export class RocketSystem {
         const count = Math.floor(r.shedAccum);
         r.shedAccum -= count;
 
-        const spread = isThickGold ? 2.6 : isCracklingTail ? 3.8 : 1.7;
+        const spread = (isThickGold ? 2.6 : isCracklingTail ? 3.8 : 1.7) * vScale;
         const tailCurve = isSilver || isWhistle ? 6 : isCracklingTail ? 7 : 1;
+        const maxTailLife = isThickGold ? 1.35 : isSilver ? 0.62 : 0.72;
 
-        for (let s = 0; s < count; s++) {
-          const frac = (s + rngNext()) / Math.max(count, 1);
-          const sx = r.prevX + (x - r.prevX) * frac + rand(-0.08, 0.08);
-          const sy = r.prevY + (y - r.prevY) * frac + rand(-0.08, 0.08);
-          const sz = r.prevZ + (z - r.prevZ) * frac + rand(-0.08, 0.08);
+        if (
+          count > 0 &&
+          cullCutoff >= 0 &&
+          sparks.replayCurrentTime + maxTailLife < cullCutoff
+        ) {
+          // All tail sparks emitted this step expire before scrub target: O(1) RNG parity skip
+          skipRngDraws(count * (isThickGold || isCracklingTail ? 16 : 15));
+        } else {
+          for (let s = 0; s < count; s++) {
+            const frac = (s + rngNext()) / Math.max(count, 1);
+            const sx = r.prevX + (x - r.prevX) * frac + rand(-0.08, 0.08) * vScale;
+            const sy = r.prevY + (y - r.prevY) * frac + rand(-0.08, 0.08) * vScale;
+            const sz = r.prevZ + (z - r.prevZ) * frac + rand(-0.08, 0.08) * vScale;
 
-          const life = isThickGold
-            ? rand(0.75, 1.35)
-            : isSilver
-              ? rand(0.32, 0.62)
-              : rand(0.38, 0.72);
+            const life = isThickGold
+              ? rand(0.75, 1.35)
+              : isSilver
+                ? rand(0.32, 0.62)
+                : rand(0.38, 0.72);
 
-          const col = isThickGold
-            ? jitterRgb(GOLD_WARM, 0.07)
-            : isSilver
-              ? jitterRgb(SILVER_BRIGHT, 0.05)
-              : jitterRgb(r.trailColor, 0.08);
+            const col = isThickGold
+              ? jitterRgb(GOLD_WARM, 0.07)
+              : isSilver
+                ? jitterRgb(SILVER_BRIGHT, 0.05)
+                : jitterRgb(r.trailColor, 0.08);
 
-          const svx = -vx * 0.05 + rand(-spread, spread);
-          const svy = -vy * 0.06 + rand(-spread * 0.7, spread * 0.4);
-          const svz = -vz * 0.05 + rand(-spread, spread);
-          const sSize = isThickGold ? rand(0.16, 0.28) : rand(0.1, 0.18);
-          const sBright = isThickGold ? rand(0.85, 1.25) : rand(0.55, 0.95);
-          const sHeat = isThickGold ? 0.65 : 0.45;
-          const sStreak = isThickGold ? 0.048 : 0.032;
-          const sGrav = isThickGold ? 0.45 : 0.6;
-          const sTurb = isThickGold ? 2.8 : 1.8;
-          const fFreq = isThickGold || isCracklingTail ? rand(26, 48) : 0;
-          const fMode = isCracklingTail ? 1.0 : isThickGold ? 0.5 : 0;
+            const svx = -vx * 0.05 + rand(-spread, spread);
+            const svy = -vy * 0.06 + rand(-spread * 0.7, spread * 0.4);
+            const svz = -vz * 0.05 + rand(-spread, spread);
+            const sSize = (isThickGold ? rand(0.16, 0.28) : rand(0.1, 0.18)) * sizeScale;
+            const sBright = isThickGold ? rand(0.85, 1.25) : rand(0.55, 0.95);
+            const sHeat = isThickGold ? 0.65 : 0.45;
+            const sStreak = isThickGold ? 0.048 : 0.032;
+            const sGrav = (isThickGold ? 0.45 : 0.6) * vScale;
+            const sTurb = (isThickGold ? 2.8 : 1.8) * vScale;
+            const fFreq = isThickGold || isCracklingTail ? rand(26, 48) : 0;
+            const fMode = isCracklingTail ? 1.0 : isThickGold ? 0.5 : 0;
 
-          if (cullCutoff >= 0 && sparks.replayCurrentTime + life < cullCutoff) {
-            rngNext();
-            rngUint32();
-          } else if (
-            !gpuSparks?.queueSpawn(
-              sx, sy, sz, svx, svy, svz, life,
-              col.r, col.g, col.b, tailCurve,
-              sSize, sBright, sHeat, sStreak,
-              0.22, 1.8, sGrav, sTurb, fFreq, fMode
-            )
-          ) {
-            const idx = sparks.spawn(
-              sx, sy, sz, svx, svy, svz, life,
-              col.r, col.g, col.b, tailCurve,
-              sSize, sBright, sHeat, sStreak,
-              0.22, 1.8, sGrav, sTurb
-            );
-            if (fFreq > 0) sparks.setFlicker(idx, fFreq, fMode);
+            if (cullCutoff >= 0 && sparks.replayCurrentTime + life < cullCutoff) {
+              skipRngDraws(2);
+            } else if (
+              !gpuSparks?.queueSpawn(
+                sx, sy, sz, svx, svy, svz, life,
+                col.r, col.g, col.b, tailCurve,
+                sSize, sBright, sHeat, sStreak,
+                0.22 / vScale, 1.8, sGrav, sTurb, fFreq, fMode
+              )
+            ) {
+              const idx = sparks.spawn(
+                sx, sy, sz, svx, svy, svz, life,
+                col.r, col.g, col.b, tailCurve,
+                sSize, sBright, sHeat, sStreak,
+                0.22 / vScale, 1.8, sGrav, sTurb
+              );
+              if (fFreq > 0) sparks.setFlicker(idx, fFreq, fMode);
+            }
           }
         }
 
@@ -448,15 +519,15 @@ export class RocketSystem {
         while (r.smokeAccum >= 1) {
           r.smokeAccum -= 1;
           smoke.spawn(
-            x + rand(-0.3, 0.3),
-            y + rand(-0.3, 0.3),
-            z + rand(-0.3, 0.3),
-            rand(-0.4, 0.4),
-            rand(0.2, 0.7),
-            rand(-0.3, 0.3),
+            x + rand(-0.3, 0.3) * vScale,
+            y + rand(-0.3, 0.3) * vScale,
+            z + rand(-0.3, 0.3) * vScale,
+            rand(-0.4, 0.4) * vScale,
+            rand(0.2, 0.7) * vScale,
+            rand(-0.3, 0.3) * vScale,
             rand(1.2, 2.0),
-            rand(3.8, 5.8),
-            rand(3.2, 5.2),
+            rand(3.8, 5.8) * vScale,
+            rand(3.2, 5.2) * vScale,
             isThickGold ? 0.22 : 0.14
           );
         }
@@ -481,7 +552,8 @@ export class RocketSystem {
           r.seed,
           r.customColorHex,
           r.silent,
-          r.forcedSpectrumIndex
+          r.forcedSpectrumIndex,
+          r.visualScale
         );
         this.rockets.splice(i, 1);
       }

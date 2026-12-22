@@ -15,10 +15,14 @@ interface PanSlot {
 }
 
 export function computeDelay(dist3D: number): number {
-  return Math.max(
-    0.02,
-    ((dist3D - ACOUSTIC_REF_DIST) / SPEED_OF_SOUND) * ACOUSTIC_SCALE
-  );
+  const linear = ((dist3D - ACOUSTIC_REF_DIST) / SPEED_OF_SOUND) * ACOUSTIC_SCALE;
+  if (dist3D <= 500) {
+    return Math.max(0.02, linear);
+  }
+  // Softly saturate extreme multi-kilometer distances (~2.2s ceiling) so horizon shows
+  // retain authentic distant thunder lag without starving pan slots or arriving 15s late
+  const base500 = ((500 - ACOUSTIC_REF_DIST) / SPEED_OF_SOUND) * ACOUSTIC_SCALE;
+  return base500 + 1.35 * (1 - Math.exp(-(dist3D - 500) / 2200));
 }
 
 export function computeAirAbsorptionHz(dist3D: number): number {
@@ -238,14 +242,19 @@ export class FireworkAudio implements FireworkAudioEvents {
   public onLaunch(
     pan: number,
     style: AscentStyle,
-    flightTimeSec?: number
+    flightTimeSec?: number,
+    dist3D = 66
   ): void {
     if (this.muted) return;
     this.unlock();
     if (!this.ctx || !this.pinkNoise || !this.whiteNoise) return;
 
     const ctx = this.ctx;
-    const now = ctx.currentTime;
+    const safeDist = Number.isFinite(dist3D) ? Math.max(20, dist3D) : 66;
+    const launchDelay =
+      Math.abs(safeDist - 66) < 2 ? 0 : Math.max(0, computeDelay(safeDist) * 0.65);
+    const now = ctx.currentTime + launchDelay;
+    const distAtten = Math.max(0.52, Math.min(1.15, 66 / Math.max(safeDist, 35)));
     const rawFlight = flightTimeSec ?? 0.72;
     const whistleDur = Math.max(0.22, Math.min(3.5, rawFlight));
     const defaultHissDur = style === 'thick-gold' ? 0.72 : 0.56;
@@ -257,7 +266,7 @@ export class FireworkAudio implements FireworkAudioEvents {
       2.8,
       style === 'whistle' ? whistleDur + 0.05 : hissDur + 0.06
     );
-    const out = this.acquirePanSlot(pan, 66, 0.28, now, slotDur, 'long');
+    const out = this.acquirePanSlot(pan, safeDist, 0.28, now, slotDur, 'long');
     if (!out) return;
 
     // 1. Mortar tube lift charge "THOOMP"
@@ -269,7 +278,7 @@ export class FireworkAudio implements FireworkAudioEvents {
     osc.frequency.exponentialRampToValueAtTime(36, now + 0.12);
 
     oscGain.gain.setValueAtTime(0.001, now);
-    oscGain.gain.linearRampToValueAtTime(0.32, now + 0.006);
+    oscGain.gain.linearRampToValueAtTime(0.32 * distAtten, now + 0.006);
     oscGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
 
     osc.connect(oscGain);
@@ -303,7 +312,7 @@ export class FireworkAudio implements FireworkAudioEvents {
 
       const wGain = ctx.createGain();
       wGain.gain.setValueAtTime(0.0008, now);
-      wGain.gain.linearRampToValueAtTime(0.11, now + 0.045);
+      wGain.gain.linearRampToValueAtTime(0.11 * distAtten, now + 0.045);
       wGain.gain.exponentialRampToValueAtTime(0.0008, now + whistleDur);
 
       carrier.connect(resBp);
@@ -333,7 +342,7 @@ export class FireworkAudio implements FireworkAudioEvents {
       bp.frequency.exponentialRampToValueAtTime(f0 * 0.75, now + dur);
 
       const hissGain = ctx.createGain();
-      const peak = style === 'thick-gold' ? 0.24 : 0.14;
+      const peak = (style === 'thick-gold' ? 0.24 : 0.14) * distAtten;
       hissGain.gain.setValueAtTime(0.0008, now);
       hissGain.gain.linearRampToValueAtTime(peak, now + Math.min(0.04, dur * 0.2));
       hissGain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
@@ -354,7 +363,7 @@ export class FireworkAudio implements FireworkAudioEvents {
           ctx,
           out,
           now + Math.min(0.1, span * 0.15) + i * step + Math.random() * Math.min(0.04, step * 0.4),
-          0.055,
+          0.055 * distAtten,
           3400
         );
       }

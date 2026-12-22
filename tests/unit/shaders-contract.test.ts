@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FLASH_FRAGMENT_SHADER,
+  FLASH_VERTEX_SHADER,
   GPU_SPARK_RENDER_FS,
   GPU_SPARK_RENDER_VS,
   MAX_DYNAMIC_LIGHTS,
   RIBBON_FRAGMENT_SHADER,
   RIBBON_VERTEX_SHADER,
+  SMOKE_FRAGMENT_SHADER,
+  SMOKE_VERTEX_SHADER,
   SPARK_FRAGMENT_SHADER,
   SPARK_TF_VERTEX_SHADER,
+  WATER_FRAGMENT_SHADER,
 } from '../../src/engine/shaders';
 import {
   BEACH_OCEAN_FRAGMENT_SHADER,
@@ -58,6 +63,10 @@ describe('GLSL shader contracts (B1, B2, B3, B8)', () => {
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform vec4 uLightPos[MAX_LIGHTS];');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform vec3 uLightColorFw[MAX_LIGHTS];');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightPos[li].w');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('MAX_LOCAL_FW');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('fwPosInvR2');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('odFw');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('beerDirect');
 
     expect(BEACH_OCEAN_VERTEX_SHADER).toContain('uniform float uScenarioTime;');
     expect(BEACH_OCEAN_VERTEX_SHADER).toContain('getShoreZ');
@@ -67,5 +76,68 @@ describe('GLSL shader contracts (B1, B2, B3, B8)', () => {
     expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform vec4 uLightPos[MAX_LIGHTS];');
     expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform vec3 uLightColorFw[MAX_LIGHTS];');
     expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uLightPos[i].w');
+  });
+
+  it('enforces Feature 011 US1 planar reflection & 24-light water/flash shader contracts', () => {
+    expect(MAX_DYNAMIC_LIGHTS).toBe(24);
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('#define MAX_LIGHTS 24');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform int uLightCount;');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform vec4 uLightMeta[MAX_LIGHTS];');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform sampler2D uReflSharpTex;');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform sampler2D uReflBlurTex;');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform mat4 uReflViewProj;');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform vec2 uReflUvScale;');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('uniform float uHasReflTex;');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('vec3(vWorldPos.x, WATER_Y, vWorldPos.z)');
+    // Depth-accurate Cox-Munk ocean reflection column for distant & offshore fireworks
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('vec3 H = normalize(L + V);');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('farAtmo');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('horizVis');
+    expect(BEACH_OCEAN_FRAGMENT_SHADER).toContain('reflMistTransmit');
+
+    expect(WATER_FRAGMENT_SHADER).toContain('#define MAX_LIGHTS 24');
+    expect(WATER_FRAGMENT_SHADER).toContain('uniform int uLightCount;');
+    expect(WATER_FRAGMENT_SHADER).toContain('uniform vec4 uLightMeta[MAX_LIGHTS];');
+    expect(WATER_FRAGMENT_SHADER).toContain('uniform sampler2D uReflSharpTex;');
+    expect(WATER_FRAGMENT_SHADER).toContain('uniform sampler2D uReflBlurTex;');
+    expect(WATER_FRAGMENT_SHADER).toContain('uniform mat4 uReflViewProj;');
+    expect(WATER_FRAGMENT_SHADER).toContain('uniform vec2 uReflUvScale;');
+    expect(WATER_FRAGMENT_SHADER).toContain('uniform float uHasReflTex;');
+
+    expect(FLASH_VERTEX_SHADER).toContain('varying float vWorldY;');
+    expect(FLASH_FRAGMENT_SHADER).toContain('uniform float uWaterEnabled;');
+    expect(FLASH_FRAGMENT_SHADER).toContain('uniform float uWaterY;');
+    expect(FLASH_FRAGMENT_SHADER).toContain('uniform float uSoftScale;');
+    expect(FLASH_FRAGMENT_SHADER).toContain('smoothstep(0.0, uSoftScale, vWorldY - uWaterY)');
+  });
+
+  it('enforces Feature 011 US2 two-phase volumetric cloud gating contract in BEACH_SKY_FRAGMENT_SHADER', () => {
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('#define MAX_LIGHTS 24');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform int uLightCount;');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform vec4 uLightMeta[MAX_LIGHTS];');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightMeta[li].x');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightMeta[li].y');
+    // Existing Feature 009 volumetric contracts remain preserved
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightPos[li].w');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('MAX_LOCAL_FW');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('fwPosInvR2');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('odFw');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('beerDirect');
+  });
+
+  it('enforces Feature 011 US3 directional 24-light smoke & Night-Beach-only coastal haze contracts', () => {
+    expect(SMOKE_VERTEX_SHADER).toContain('varying vec3 vCamRight;');
+    expect(SMOKE_VERTEX_SHADER).toContain('varying vec3 vCamUp;');
+    expect(SMOKE_FRAGMENT_SHADER).toContain('#define MAX_LIGHTS 24');
+    expect(SMOKE_FRAGMENT_SHADER).toContain('uniform int uLightCount;');
+    expect(SMOKE_FRAGMENT_SHADER).toContain('uniform vec4 uLightMeta[MAX_LIGHTS];');
+    expect(SMOKE_FRAGMENT_SHADER).toContain('uLightMeta[i].y');
+    // Strict pure-black sky guard for Fundo Preto (SC-007)
+    expect(SMOKE_FRAGMENT_SHADER).toContain('if (totalLight <= 0.002) discard;');
+
+    // Local coastal marine haze via uLightMeta[li].z exists ONLY in BEACH_SKY_FRAGMENT_SHADER
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightMeta[li].z');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('coastalHaze');
+    expect(SMOKE_FRAGMENT_SHADER).not.toContain('coastalHaze');
   });
 });

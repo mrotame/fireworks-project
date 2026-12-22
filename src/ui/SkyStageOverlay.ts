@@ -5,6 +5,11 @@ import {
   resolveCueColorHex,
 } from '../show/FireworkTiming';
 import {
+  ResolvedLayerLaunchDepth,
+  resolveCueLaunchDepth,
+  resolveProjectLaunchDepth,
+} from '../show/LaunchDepth';
+import {
   computeQuadraticControlX,
   computeQuadraticMidpointX,
   resolveCueTrajectory,
@@ -22,11 +27,22 @@ export interface SkyStageOverlayCallbacks {
   onMoveCueTarget(cueId: string, nx: number, ny: number): void;
   onChangeCueLaunchX?(cueId: string, launchX: number): void;
   onChangeCueLaunchAngle?(cueId: string, launchAngleDeg: number): void;
+  resolveCueDepth?(cue: ShowCue): ResolvedLayerLaunchDepth;
+  resolveSkyDropDepth?(): ResolvedLayerLaunchDepth;
   projectStageToScreen?(
     nx: number,
-    ny: number
+    ny: number,
+    planeZ?: number
   ): { x: number; y: number; visible: boolean };
-  screenToStageNormalized?(clientX: number, clientY: number): StageDropPick;
+  projectSurfaceToScreen?(
+    nx: number,
+    planeZ: number
+  ): { x: number; y: number; visible: boolean; stageNy: number };
+  screenToStageNormalized?(
+    clientX: number,
+    clientY: number,
+    planeZ?: number
+  ): StageDropPick;
 }
 
 interface VisibleCueEntry {
@@ -44,10 +60,14 @@ const HUD_BLOCKING_SELECTORS = [
   '#top-bar',
   '#timeline-dock',
   '#camera-hud-pill',
+  '#launch-depth-overlay',
   '.cue-context-menu',
   '.toast-modal',
   '.mcp-popover',
   '.scenario-menu',
+  '.file-menu',
+  '.layer-depth-popover',
+  '.settings-backdrop',
 ] as const;
 
 function clamp(v: number, min: number, max: number): number {
@@ -106,7 +126,10 @@ export class SkyStageOverlay {
 
     window.addEventListener('pointermove', (e) => {
       if (!this.draggingCueId || !this.draggingKind) return;
-      const picked = this.pickStageNormalized(e.clientX, e.clientY);
+      const cue = this.lastProject?.cues.find((c) => c.id === this.draggingCueId);
+      const cueDepth = cue ? this.getCueDepth(cue) : null;
+      const planeZ = cueDepth?.worldZ ?? 0;
+      const picked = this.pickStageNormalized(e.clientX, e.clientY, planeZ);
       if (!picked.valid) return;
 
       if (this.draggingKind === 'target') {
@@ -125,14 +148,25 @@ export class SkyStageOverlay {
       }
 
       if (this.draggingKind === 'angle') {
-        const cue = this.lastProject?.cues.find((c) => c.id === this.draggingCueId);
         if (!cue) return;
         const { w, h } = this.getStageDimensions();
         const traj = resolveCueTrajectory(cue);
+        let baseStageNy = 1.0;
+        if (
+          cueDepth &&
+          !cueDepth.usesClassicScreenBase &&
+          this.callbacks.projectSurfaceToScreen
+        ) {
+          baseStageNy = this.callbacks.projectSurfaceToScreen(
+            traj.launchX,
+            planeZ
+          ).stageNy;
+        }
         const x0 = traj.launchX * w;
         const x1 = cue.x * w;
         const burstY = cue.y * h;
-        const verticalSpan = Math.max(h - burstY, 24);
+        const baseY = baseStageNy * h;
+        const verticalSpan = Math.max(baseY - burstY, 24);
         const draggedX = picked.nx * w;
         const angleDeg = solveLaunchAngleFromMidpointX(x0, x1, verticalSpan, draggedX);
         this.callbacks.onChangeCueLaunchAngle?.(this.draggingCueId, angleDeg);
@@ -195,15 +229,36 @@ export class SkyStageOverlay {
     }
   }
 
+  private getCueDepth(cue: ShowCue): ResolvedLayerLaunchDepth {
+    if (this.callbacks.resolveCueDepth) {
+      return this.callbacks.resolveCueDepth(cue);
+    }
+    if (this.lastProject) {
+      return resolveCueLaunchDepth(this.lastProject, cue);
+    }
+    const proj = resolveProjectLaunchDepth({ scenario: 'black' });
+    return {
+      mode: 'inherit',
+      source: 'scenario-default',
+      configuredCm: null,
+      effectiveCm: proj.effectiveCm,
+      worldZ: proj.worldZ,
+      worldDistanceM: proj.worldDistanceM,
+      visualScale: proj.visualScale,
+      usesClassicScreenBase: proj.usesClassicScreenBase,
+    };
+  }
+
   private projectStagePoint(
     nx: number,
     ny: number,
+    planeZ: number,
     rect: DOMRect,
     w: number,
     h: number
   ): { x: number; y: number; visible: boolean } {
     if (this.callbacks.projectStageToScreen) {
-      const p = this.callbacks.projectStageToScreen(nx, ny);
+      const p = this.callbacks.projectStageToScreen(nx, ny, planeZ);
       return {
         x: p.x - rect.left,
         y: p.y - rect.top,
@@ -213,9 +268,34 @@ export class SkyStageOverlay {
     return { x: nx * w, y: ny * h, visible: true };
   }
 
-  public pickStageNormalized(clientX: number, clientY: number): StageDropPick {
+  private projectSurfacePoint(
+    nx: number,
+    planeZ: number,
+    rect: DOMRect,
+    w: number,
+    h: number
+  ): { x: number; y: number; visible: boolean; stageNy: number } {
+    if (this.callbacks.projectSurfaceToScreen) {
+      const p = this.callbacks.projectSurfaceToScreen(nx, planeZ);
+      return {
+        x: p.x - rect.left,
+        y: p.y - rect.top,
+        visible: p.visible,
+        stageNy: p.stageNy,
+      };
+    }
+    return { x: nx * w, y: h, visible: true, stageNy: 1.0 };
+  }
+
+  public pickStageNormalized(
+    clientX: number,
+    clientY: number,
+    planeZ?: number
+  ): StageDropPick {
+    const resolvedZ =
+      planeZ ?? this.callbacks.resolveSkyDropDepth?.().worldZ ?? 0;
     if (this.callbacks.screenToStageNormalized) {
-      return this.callbacks.screenToStageNormalized(clientX, clientY);
+      return this.callbacks.screenToStageNormalized(clientX, clientY, resolvedZ);
     }
     const { nx, ny } = this.clientToNormalizedSky(clientX, clientY);
     return { valid: true, nx, ny };
@@ -336,10 +416,17 @@ export class SkyStageOverlay {
   ): string {
     const selectedId = project.view.selectedCueId ?? '';
     const sel = entries.find((e) => e.cue.id === selectedId);
+    const selDepth = sel ? this.getCueDepth(sel.cue) : null;
     const selKey = sel
-      ? `${sel.cue.type}:${sel.cue.x}:${sel.cue.y}:${sel.cue.seed}:${sel.cue.launchX ?? 'a'}:${sel.cue.launchAngleDeg ?? 'a'}:${sel.cue.swayIntensity ?? 'a'}:${sel.layerVisible ? 1 : 0}`
+      ? `${sel.cue.type}:${sel.cue.x}:${sel.cue.y}:${sel.cue.seed}:${sel.cue.launchX ?? 'a'}:${sel.cue.launchAngleDeg ?? 'a'}:${sel.cue.swayIntensity ?? 'a'}:${sel.layerVisible ? 1 : 0}:${selDepth?.effectiveCm ?? ''}:${selDepth?.usesClassicScreenBase ? 1 : 0}`
       : '';
-    return `${entries.map((e) => `${e.cue.id}:${e.layerVisible ? 1 : 0}`).join(',')}|${selectedId}|${selKey}`;
+    const depthSig = entries
+      .map((e) => {
+        const d = this.getCueDepth(e.cue);
+        return `${e.cue.id}:${e.layerVisible ? 1 : 0}:${d.effectiveCm}`;
+      })
+      .join(',');
+    return `${project.settings.scenario}|${depthSig}|${selectedId}|${selKey}`;
   }
 
   private rebuildMarkers(project: ShowProject, entries: VisibleCueEntry[]): void {
@@ -356,18 +443,79 @@ export class SkyStageOverlay {
 
     for (const { cue, layerVisible } of entries) {
       const isSelected = cue.id === selectedId;
-      if (isSelected && hasRocketAscent(cue.type)) {
-        this.appendTrajectoryOverlay(cue, layerVisible, rect, w, h, visibleBaseY);
+      const depth = this.getCueDepth(cue);
+      if (isSelected) {
+        if (hasRocketAscent(cue.type)) {
+          this.appendTrajectoryOverlay(
+            cue,
+            depth,
+            layerVisible,
+            rect,
+            w,
+            h,
+            visibleBaseY
+          );
+        } else if (!depth.usesClassicScreenBase) {
+          this.appendSurfaceDepthGuideOnly(depth, layerVisible, rect, w, h);
+        }
       }
-      const el = this.createMarker(cue, isSelected, layerVisible, rect, w, h);
+      const el = this.createMarker(cue, depth, isSelected, layerVisible, rect, w, h);
       if (el) {
         this.container.appendChild(el);
       }
     }
   }
 
+  private buildSurfaceGuidePathD(
+    planeZ: number,
+    rect: DOMRect,
+    w: number,
+    h: number
+  ): string {
+    const segs = 20;
+    const parts: string[] = [];
+    let drawing = false;
+    for (let i = 0; i <= segs; i++) {
+      const nx = 0.04 + (0.92 * i) / segs;
+      const pt = this.projectSurfacePoint(nx, planeZ, rect, w, h);
+      if (!pt.visible) {
+        drawing = false;
+        continue;
+      }
+      parts.push(`${drawing ? 'L' : 'M'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
+      drawing = true;
+    }
+    return parts.join(' ');
+  }
+
+  private appendSurfaceDepthGuideOnly(
+    depth: ResolvedLayerLaunchDepth,
+    layerVisible: boolean,
+    rect: DOMRect,
+    w: number,
+    h: number
+  ): void {
+    const guideD = this.buildSurfaceGuidePathD(depth.worldZ, rect, w, h);
+    if (!guideD) return;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute(
+      'class',
+      `sky-trajectory-svg${layerVisible ? '' : ' hidden-layer'}`
+    );
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.setAttribute('width', String(w));
+    svg.setAttribute('height', String(h));
+
+    const guide = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    guide.setAttribute('class', 'sky-depth-guide-line');
+    guide.setAttribute('d', guideD);
+    svg.appendChild(guide);
+    this.container.appendChild(svg);
+  }
+
   private appendTrajectoryOverlay(
     cue: ShowCue,
+    depth: ResolvedLayerLaunchDepth,
     layerVisible: boolean,
     rect: DOMRect,
     w: number,
@@ -376,10 +524,23 @@ export class SkyStageOverlay {
   ): void {
     const traj = resolveCueTrajectory(cue);
     const color = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);
+    const planeZ = depth.worldZ;
+
+    const projTarget = this.projectStagePoint(cue.x, cue.y, planeZ, rect, w, h);
+    let projBase: { x: number; y: number; visible: boolean };
+    let baseStageNy = 1.0;
+
+    if (!depth.usesClassicScreenBase) {
+      const surfBase = this.projectSurfacePoint(traj.launchX, planeZ, rect, w, h);
+      projBase = surfBase;
+      baseStageNy = surfBase.stageNy;
+    } else {
+      projBase = this.projectStagePoint(traj.launchX, 1.0, planeZ, rect, w, h);
+    }
 
     // Compute canonical quadratic Bézier in normalized stage coordinates (aspect-preserving)
     const x0 = traj.launchX * w;
-    const y0 = h;
+    const y0 = baseStageNy * h;
     const x1 = cue.x * w;
     const y1 = cue.y * h;
     const verticalSpan = Math.max(y0 - y1, 24);
@@ -388,10 +549,14 @@ export class SkyStageOverlay {
 
     const midX = computeQuadraticMidpointX(x0, xc, x1);
     const rawMidY = 0.5 * (y0 + y1);
-
-    const projTarget = this.projectStagePoint(cue.x, cue.y, rect, w, h);
-    const projBase = this.projectStagePoint(traj.launchX, 1.0, rect, w, h);
-    const projMid = this.projectStagePoint(midX / w, rawMidY / h, rect, w, h);
+    const projMid = this.projectStagePoint(
+      midX / w,
+      rawMidY / h,
+      planeZ,
+      rect,
+      w,
+      h
+    );
 
     if (!projTarget.visible && !projBase.visible && !projMid.visible) {
       return;
@@ -406,7 +571,7 @@ export class SkyStageOverlay {
       const omt = 1 - t;
       const px = omt * omt * x0 + 2 * omt * t * xc + t * t * x1;
       const py = omt * omt * y0 + 2 * omt * t * yc + t * t * y1;
-      const proj = this.projectStagePoint(px / w, py / h, rect, w, h);
+      const proj = this.projectStagePoint(px / w, py / h, planeZ, rect, w, h);
       if (!proj.visible) {
         drawing = false;
         continue;
@@ -418,13 +583,23 @@ export class SkyStageOverlay {
     const isAutoCurve =
       traj.launchXMode === 'auto' && traj.launchAngleMode === 'auto';
 
-    // 1. Projected 3D Quadratic Bézier Guide
+    // 1. Projected 3D Quadratic Bézier Guide + Subtle Surface Dashed Guide Line
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', `sky-trajectory-svg${layerVisible ? '' : ' hidden-layer'}`);
     svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
     svg.setAttribute('width', String(w));
     svg.setAttribute('height', String(h));
     svg.style.setProperty('--marker-color', color);
+
+    if (!depth.usesClassicScreenBase) {
+      const guideD = this.buildSurfaceGuidePathD(planeZ, rect, w, h);
+      if (guideD) {
+        const guide = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        guide.setAttribute('class', 'sky-depth-guide-line');
+        guide.setAttribute('d', guideD);
+        svg.appendChild(guide);
+      }
+    }
 
     if (pathParts.length > 1) {
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -449,14 +624,14 @@ export class SkyStageOverlay {
 
     this.container.appendChild(svg);
 
-    // 2. Launch Origin Handle (base X)
+    // 2. Launch Origin Handle (base X anchored to effective depth line)
     if (projBase.visible) {
       const launchEl = document.createElement('div');
       launchEl.className = `sky-launch-handle${traj.launchXMode === 'fixed' ? ' is-fixed' : ' is-auto'}${layerVisible ? '' : ' hidden-layer'}`;
       launchEl.style.setProperty('--marker-color', color);
       launchEl.style.left = `${projBase.x}px`;
       launchEl.style.top = `${clamp(launchHandleY, 64, visibleBaseY)}px`;
-      launchEl.title = 'Arraste horizontalmente para fixar o ponto de partida na base';
+      launchEl.title = `Arraste horizontalmente ao longo da linha de disparo (${depth.effectiveCm} cm)`;
       launchEl.innerHTML = `
         <span class="sky-launch-dot" aria-hidden="true"></span>
         <span class="sky-handle-pill">Base ${Math.round(traj.launchX * 100)}% · ${traj.launchXMode === 'fixed' ? 'Fixo' : 'Auto'}</span>
@@ -534,13 +709,21 @@ export class SkyStageOverlay {
 
   private createMarker(
     cue: ShowCue,
+    depth: ResolvedLayerLaunchDepth,
     isSelected: boolean,
     layerVisible: boolean,
     rect: DOMRect,
     w: number,
     h: number
   ): HTMLDivElement | null {
-    const projected = this.projectStagePoint(cue.x, cue.y, rect, w, h);
+    const projected = this.projectStagePoint(
+      cue.x,
+      cue.y,
+      depth.worldZ,
+      rect,
+      w,
+      h
+    );
     if (!projected.visible) return null;
 
     const color = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);

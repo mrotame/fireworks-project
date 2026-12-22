@@ -5,29 +5,40 @@ export function burstMine(ctx: BurstContext, p: BurstParams): void {
   const count = ctx.scaleCount(90);
   const thetaMax = 0.38; // ~22 deg half-angle cone
   const dist3D = ctx.computeDist3D(p.cx, p.cy, p.cz);
+  const s = ctx.sparks.spawnSpatialScale;
+  const falloffDiv = s !== 1.0 ? Math.min(Math.pow(s, 1.4), 22.0) : 1.0;
 
   ctx.flashes.spawn(
     p.cx,
-    p.cy + 1.0,
+    p.cy + 1.0 * s,
     p.cz,
     p.primary.r,
     p.primary.g,
     p.primary.b,
-    1.8,
-    12.0,
+    1.8 * s,
+    12.0 * s,
     0.2,
     1.2
   );
+  ctx.burstLighting?.markGroundEffect(ctx.sparks.spawnBurstGroupId);
+
+  // Surface ground effect: intense low water/foam/sand/smoke light, strictly zero high-cloud bleed (FR-005, FR-007)
   ctx.lights.add(
     p.cx,
-    p.cy + 2.0,
+    p.cy + 2.0 * s,
     p.cz,
     p.primary.r,
     p.primary.g,
     p.primary.b,
-    0.009,
-    2.4,
-    0.45
+    0.009 / falloffDiv,
+    1.68,
+    0.45,
+    {
+      cloudGain: 0.0,
+      areaRadius: 3.5 * s,
+      hazeGain: 0.35,
+      priority: 2,
+    }
   );
   if (ctx.audio?.onMineLaunch) {
     ctx.audio.onMineLaunch(p.pan, dist3D, 1.0);

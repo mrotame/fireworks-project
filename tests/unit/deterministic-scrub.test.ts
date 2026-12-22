@@ -7,11 +7,27 @@ import {
   MAX_SPARKS,
   SceneRenderer,
 } from '../../src/engine/SceneRenderer';
+import {
+  getScenarioSurfaceY,
+  resolveLayerLaunchDepth,
+} from '../../src/show/LaunchDepth';
+import { ScenarioId } from '../../src/show/ScenarioCatalog';
 import { ShowCue } from '../../src/show/ShowTypes';
 import { FireworkAudioEvents, FireworkTypeId } from '../../src/types';
 
-function createHeadlessMockRenderer(): {
+function createHeadlessMockRenderer(initialScenario: ScenarioId = 'black'): {
   renderer: SceneRenderer;
+  setScenario: (scenario: ScenarioId) => void;
+  dynamicLights: Array<{
+    index: number;
+    x: number;
+    y: number;
+    z: number;
+    falloff: number;
+    r: number;
+    g: number;
+    b: number;
+  }>;
   committedCounts: Array<{
     sparks: number;
     smoke: number;
@@ -24,6 +40,17 @@ function createHeadlessMockRenderer(): {
   camera.lookAt(0, 22, 0);
   camera.updateMatrixWorld();
 
+  const dynamicLights: Array<{
+    index: number;
+    x: number;
+    y: number;
+    z: number;
+    falloff: number;
+    r: number;
+    g: number;
+    b: number;
+  }> = [];
+
   const committedCounts: Array<{
     sparks: number;
     smoke: number;
@@ -32,6 +59,7 @@ function createHeadlessMockRenderer(): {
   }> = [];
 
   let statelessHighWater = 0;
+  let scenario: ScenarioId = initialScenario;
 
   const mock = {
     camera,
@@ -65,8 +93,9 @@ function createHeadlessMockRenderer(): {
       pushSample: () => {},
     },
     initGpuSparks: () => null,
+    getScenario: () => scenario,
     isWaterEnabled: () => false,
-    isSurfaceWaterActive: () => false,
+    isSurfaceWaterActive: () => scenario === 'night-beach',
     setElapsedTime: () => {},
     spawnStateless: () => {
       statelessHighWater++;
@@ -75,13 +104,41 @@ function createHeadlessMockRenderer(): {
     resetStateless: () => {
       statelessHighWater = 0;
     },
-    setDynamicLight: () => {},
-    clearDynamicLightsFrom: () => {},
-    resetAllDynamicLights: () => {},
+    setDynamicLight: (
+      index: number,
+      x: number,
+      y: number,
+      z: number,
+      falloff: number,
+      r: number,
+      g: number,
+      b: number
+    ) => {
+      dynamicLights[index] = { index, x, y, z, falloff, r, g, b };
+    },
+    clearDynamicLightsFrom: (startIndex: number) => {
+      dynamicLights.length = Math.min(dynamicLights.length, startIndex);
+    },
+    resetAllDynamicLights: () => {
+      dynamicLights.length = 0;
+    },
     normalizedToWorld: (nx: number, ny: number, planeZ = 0) =>
       new THREE.Vector3((nx - 0.5) * 70, 5 + (1 - ny) * 42, planeZ),
-    normalizedStageToWorld: (nx: number, ny: number, planeZ = 0) =>
-      new THREE.Vector3((nx - 0.5) * 70, 5 + (1 - ny) * 42, planeZ),
+    normalizedStageToWorld: (nx: number, ny: number, planeZ = 0) => {
+      const distRatio =
+        scenario === 'night-beach' ? Math.max(10, 66 - planeZ) / 66 : 1;
+      return new THREE.Vector3(
+        (nx - 0.5) * 70 * distRatio,
+        5 + (1 - ny) * 42 * distRatio,
+        planeZ
+      );
+    },
+    stageNormalizedXOnSurface: (nx: number, planeZ = 0) => {
+      const distRatio = Math.max(10, 66 - planeZ) / 66;
+      const x = (nx - 0.5) * 70 * distRatio;
+      const y = getScenarioSurfaceY(scenario, x, planeZ);
+      return new THREE.Vector3(x, y, planeZ);
+    },
     screenToWorld: (cx: number, cy: number, planeZ = 0) =>
       new THREE.Vector3((cx / 1280 - 0.5) * 70, 5 + (1 - cy / 720) * 42, planeZ),
     screenToSandboxTarget: (cx: number, cy: number, planeZ = 0) => ({
@@ -104,7 +161,14 @@ function createHeadlessMockRenderer(): {
     },
   };
 
-  return { renderer: mock as unknown as SceneRenderer, committedCounts };
+  return {
+    renderer: mock as unknown as SceneRenderer,
+    setScenario: (next: ScenarioId) => {
+      scenario = next;
+    },
+    dynamicLights,
+    committedCounts,
+  };
 }
 
 function makeAudioSpy(): FireworkAudioEvents {
@@ -379,5 +443,162 @@ describe('Deterministic Seed Replay, Pause Freeze & Scrubbing (US1)', () => {
     expect(posB.amp).toBe(0);
     expect(posA.x).toBeCloseTo(posB.x, 5);
     expect(posA.y).toBeCloseTo(posB.y, 5);
+  });
+
+  it('anchors rockets on night-beach ocean surface and rebuilds deterministic scrub cleanly when launch depth changes (Feature 010)', () => {
+    const { renderer } = createHeadlessMockRenderer('night-beach');
+    const engine = new FireworkEngine(renderer, undefined, { forceCpu: true });
+    engine.setDeterministicMode(true);
+
+    const cue = makeCue({
+      id: 'beach-cue',
+      type: 'peony',
+      seed: 33445,
+      startTime: 0,
+      x: 0.5,
+      y: 0.25,
+      customAscentSec: 1.5,
+    });
+
+    const depth1500 = resolveLayerLaunchDepth(
+      {
+        settings: {
+          waterEnabled: false,
+          loopShow: false,
+          muted: false,
+          scenario: 'night-beach',
+        },
+      },
+      { launchDepthCm: undefined }
+    );
+    expect(depth1500.effectiveCm).toBe(1500);
+    expect(depth1500.worldZ).toBe(-84);
+
+    // Seek immediately after launch (0.05s) on night-beach 1500 cm -> rocket sits near ocean surface z ≈ -84, y >= -2.0
+    engine.seekShowToTime([cue], 0.05, true, () => depth1500);
+    const rockets1500 = (
+      engine as unknown as {
+        rockets: {
+          rockets: Array<{ startY: number; startZ: number; visualScale: number }>;
+        };
+      }
+    ).rockets.rockets;
+    expect(rockets1500.length).toBe(1);
+    expect(rockets1500[0].startY).toBeCloseTo(-2.0, 2);
+    expect(rockets1500[0].startZ).toBeLessThan(-75);
+    expect(rockets1500[0].startZ).toBeGreaterThan(-95);
+    const rocketScale1500 = rockets1500[0].visualScale;
+    expect(rocketScale1500).toBeGreaterThan(1.5);
+
+    // Change effective depth to 3000 cm (without forceRebuild!) -> buildCuesSignature invalidates cache automatically
+    const depth3000 = resolveLayerLaunchDepth(
+      {
+        settings: {
+          waterEnabled: false,
+          loopShow: false,
+          muted: false,
+          scenario: 'night-beach',
+          launchDepthCm: 3000,
+        },
+      },
+      { launchDepthCm: undefined }
+    );
+    expect(depth3000.worldZ).toBe(-234);
+
+    engine.seekShowToTime([cue], 0.05, false, () => depth3000);
+    const rockets3000 = (
+      engine as unknown as {
+        rockets: {
+          rockets: Array<{ startY: number; startZ: number; visualScale: number }>;
+        };
+      }
+    ).rockets.rockets;
+    expect(rockets3000.length).toBe(1);
+    expect(rockets3000[0].startZ).toBeLessThan(-220);
+    expect(rockets3000[0].startZ).toBeGreaterThan(-250);
+    expect(rockets3000[0].visualScale).toBeGreaterThan(rocketScale1500);
+
+    // Seek mid-burst at both depths: sparks at 3000 cm live far deeper in -Z and carry larger spatialScale
+    engine.seekShowToTime([cue], 2.0, true, () => depth1500);
+    const sp = engine.getSparkPool();
+    expect(sp.count).toBeGreaterThan(50);
+    const avgZ1500 =
+      Array.from(sp.pz.subarray(0, sp.count)).reduce((a, b) => a + b, 0) / sp.count;
+    const scale1500 = sp.spatialScale[0];
+
+    engine.seekShowToTime([cue], 2.0, false, () => depth3000);
+    expect(sp.count).toBeGreaterThan(50);
+    const avgZ3000 =
+      Array.from(sp.pz.subarray(0, sp.count)).reduce((a, b) => a + b, 0) / sp.count;
+    const scale3000 = sp.spatialScale[0];
+
+    expect(avgZ3000).toBeLessThan(avgZ1500 - 120);
+    expect(scale3000).toBeGreaterThan(scale1500);
+  });
+
+  it('launches distant night-beach rockets from behind Earth curvature without illuminating the sky on launch or ascent', () => {
+    const { renderer, dynamicLights } = createHeadlessMockRenderer('night-beach');
+    const engine = new FireworkEngine(renderer, undefined, { forceCpu: true });
+    engine.setDeterministicMode(true);
+
+    const cue = makeCue({
+      id: 'far-horizon-cue',
+      type: 'peony',
+      seed: 91234,
+      startTime: 0,
+      x: 0.5,
+      y: 0.25,
+      customAscentSec: 1.8,
+    });
+
+    const depth50000 = resolveLayerLaunchDepth(
+      {
+        settings: {
+          waterEnabled: false,
+          loopShow: false,
+          muted: false,
+          scenario: 'night-beach',
+          launchDepthCm: 50000,
+        },
+      },
+      { launchDepthCm: undefined }
+    );
+    expect(depth50000.worldZ).toBe(-4934);
+
+    // At t = 0.0s exact launch instant: rocket starts below curved Earth horizon (< -65 m)
+    // and emits ZERO surface flash light behind the horizon (and never any falloff < 0.028)!
+    engine.seekShowToTime([cue], 0.0, true, () => depth50000);
+    const rockets = (
+      engine as unknown as {
+        rockets: { rockets: Array<{ startY: number; launchFloorY: number; prevY: number }> };
+      }
+    ).rockets.rockets;
+    expect(rockets.length).toBe(1);
+    expect(rockets[0].startY).toBeLessThan(-65);
+    expect(rockets[0].launchFloorY).toBeGreaterThan(rockets[0].startY + 10);
+    expect(dynamicLights.length).toBe(0);
+
+    // Mid-ascent (t = 0.9s): rocket is visible above the horizon, yet rocket light falloff
+    // MUST still remain strictly > 0.04 (> 0.028 cloud shader burst gate) so the sky/clouds never illuminate!
+    engine.seekShowToTime([cue], 0.9, false, () => depth50000);
+    expect(dynamicLights.length).toBe(1);
+    expect(dynamicLights[0].falloff).toBeGreaterThan(0.04);
+
+    // Also verify near-sea mortar flash (1500 cm, in front of horizon) at t = 0.0s keeps falloff > 0.04!
+    const depth1500 = resolveLayerLaunchDepth(
+      {
+        settings: {
+          waterEnabled: false,
+          loopShow: false,
+          muted: false,
+          scenario: 'night-beach',
+          launchDepthCm: 1500,
+        },
+      },
+      { launchDepthCm: undefined }
+    );
+    engine.seekShowToTime([cue], 0.0, true, () => depth1500);
+    expect(dynamicLights.length).toBe(1);
+    expect(dynamicLights[0].falloff).toBeGreaterThan(0.04);
   });
 });

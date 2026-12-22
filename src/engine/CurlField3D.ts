@@ -5,14 +5,29 @@ export const CURL_EPS = 0.01;
 export const CURL_SPATIAL_FREQ = 0.085;
 export const CURL_TIME_SPEED = 0.18;
 
+let cachedDefaultCurl32: Float32Array | null = null;
+
 export class CurlField3D {
   public readonly gridSize: number;
   private readonly data: Float32Array;
+  private readonly mask: number;
+  private readonly strideY: number;
+  private readonly strideZ: number;
 
   constructor(gridSize = CURL_GRID_SIZE) {
     this.gridSize = gridSize;
+    this.mask = (gridSize & (gridSize - 1)) === 0 ? gridSize - 1 : 0;
+    this.strideY = gridSize * 3;
+    this.strideZ = gridSize * gridSize * 3;
+    if (gridSize === CURL_GRID_SIZE && cachedDefaultCurl32) {
+      this.data = cachedDefaultCurl32;
+      return;
+    }
     this.data = new Float32Array(gridSize * gridSize * gridSize * 3);
     this.bake();
+    if (gridSize === CURL_GRID_SIZE) {
+      cachedDefaultCurl32 = this.data;
+    }
   }
 
   private potentialX(x: number, y: number, z: number): number {
@@ -115,8 +130,8 @@ export class CurlField3D {
     let x1: number;
     let y1: number;
     let z1: number;
-    if ((N & (N - 1)) === 0) {
-      const mask = N - 1;
+    const mask = this.mask;
+    if (mask > 0) {
       x0 = ix & mask;
       y0 = iy & mask;
       z0 = iz & mask;
@@ -137,36 +152,68 @@ export class CurlField3D {
     const oz = 1.0 - tz;
 
     const d = this.data;
-    const z0N = z0 * N;
-    const z1N = z1 * N;
-    const i000 = ((z0N + y0) * N + x0) * 3;
-    const i100 = ((z0N + y0) * N + x1) * 3;
-    const i010 = ((z0N + y1) * N + x0) * 3;
-    const i110 = ((z0N + y1) * N + x1) * 3;
-    const i001 = ((z1N + y0) * N + x0) * 3;
-    const i101 = ((z1N + y0) * N + x1) * 3;
-    const i011 = ((z1N + y1) * N + x0) * 3;
-    const i111 = ((z1N + y1) * N + x1) * 3;
+    const sy = this.strideY;
+    const sz = this.strideZ;
+    const x03 = x0 * 3;
+    const x13 = x1 * 3;
+    const y0s = y0 * sy;
+    const y1s = y1 * sy;
+    const z0s = z0 * sz;
+    const z1s = z1 * sz;
 
-    // Unrolled 3-component trilinear interpolation
-    const w000 = ox * oy * oz;
-    const w100 = tx * oy * oz;
-    const w010 = ox * ty * oz;
-    const w110 = tx * ty * oz;
-    const w001 = ox * oy * tz;
-    const w101 = tx * oy * tz;
-    const w011 = ox * ty * tz;
-    const w111 = tx * ty * tz;
+    const i000 = z0s + y0s + x03;
+    const i100 = z0s + y0s + x13;
+    const i010 = z0s + y1s + x03;
+    const i110 = z0s + y1s + x13;
+    const i001 = z1s + y0s + x03;
+    const i101 = z1s + y0s + x13;
+    const i011 = z1s + y1s + x03;
+    const i111 = z1s + y1s + x13;
 
-    out[0] =
-      d[i000] * w000 + d[i100] * w100 + d[i010] * w010 + d[i110] * w110 +
-      d[i001] * w001 + d[i101] * w101 + d[i011] * w011 + d[i111] * w111;
-    out[1] =
-      d[i000 + 1] * w000 + d[i100 + 1] * w100 + d[i010 + 1] * w010 + d[i110 + 1] * w110 +
-      d[i001 + 1] * w001 + d[i101 + 1] * w101 + d[i011 + 1] * w011 + d[i111 + 1] * w111;
-    out[2] =
-      d[i000 + 2] * w000 + d[i100 + 2] * w100 + d[i010 + 2] * w010 + d[i110 + 2] * w110 +
-      d[i001 + 2] * w001 + d[i101 + 2] * w101 + d[i011 + 2] * w011 + d[i111 + 2] * w111;
+    const oyoz = oy * oz;
+    const tyoz = ty * oz;
+    const oytz = oy * tz;
+    const tytz = ty * tz;
+
+    let w = ox * oyoz;
+    let rx = d[i000] * w;
+    let ry = d[i000 + 1] * w;
+    let rz = d[i000 + 2] * w;
+
+    w = tx * oyoz;
+    rx += d[i100] * w;
+    ry += d[i100 + 1] * w;
+    rz += d[i100 + 2] * w;
+
+    w = ox * tyoz;
+    rx += d[i010] * w;
+    ry += d[i010 + 1] * w;
+    rz += d[i010 + 2] * w;
+
+    w = tx * tyoz;
+    rx += d[i110] * w;
+    ry += d[i110 + 1] * w;
+    rz += d[i110 + 2] * w;
+
+    w = ox * oytz;
+    rx += d[i001] * w;
+    ry += d[i001 + 1] * w;
+    rz += d[i001 + 2] * w;
+
+    w = tx * oytz;
+    rx += d[i101] * w;
+    ry += d[i101 + 1] * w;
+    rz += d[i101 + 2] * w;
+
+    w = ox * tytz;
+    rx += d[i011] * w;
+    ry += d[i011 + 1] * w;
+    rz += d[i011 + 2] * w;
+
+    w = tx * tytz;
+    out[0] = rx + d[i111] * w;
+    out[1] = ry + d[i111 + 1] * w;
+    out[2] = rz + d[i111 + 2] * w;
   }
 
   public createData3DTexture(): THREE.Data3DTexture {

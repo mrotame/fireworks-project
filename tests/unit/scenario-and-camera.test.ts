@@ -141,19 +141,19 @@ describe('ShowStore scenario & 3D camera settings lifecycle', () => {
     expect(store.isDirty()).toBe(false);
   });
 
-  it('suppresses LightManager rocket emission while rocket is below waterline before rising into view', () => {
+  it('suppresses LightManager rocket emission while rocket is below waterline/horizon and keeps falloff strictly above cloud burst gate', () => {
     const lm = new LightManager();
-    const calls: Array<{ idx: number; y: number; r: number }> = [];
+    const calls: Array<{ idx: number; y: number; falloff: number; r: number }> = [];
     const mockRenderer = {
       setDynamicLight: (
         idx: number,
         _x: number,
         y: number,
         _z: number,
-        _falloff: number,
+        falloff: number,
         r: number
       ) => {
-        calls.push({ idx, y, r });
+        calls.push({ idx, y, falloff, r });
       },
       clearDynamicLightsFrom: () => {},
     } as unknown as SceneRenderer;
@@ -164,12 +164,33 @@ describe('ShowStore scenario & 3D camera settings lifecycle', () => {
     ]);
     expect(calls).toHaveLength(0);
 
-    // Once rocket rises into visible sky (prevY = 10), it emits light normally
+    // Distant rocket hidden behind Earth's horizon curvature (launchFloorY = -45, prevY = -60) must emit zero light
     lm.upload(mockRenderer, [
-      { prevX: 0, prevY: 10, prevZ: 0, trailColor: { r: 1, g: 0.76, b: 0.36 } },
+      {
+        prevX: 0,
+        prevY: -60,
+        prevZ: -4934,
+        launchFloorY: -45,
+        visualScale: 22.5,
+        trailColor: { r: 1, g: 0.76, b: 0.36 },
+      },
+    ]);
+    expect(calls).toHaveLength(0);
+
+    // Once rocket rises into visible sky (even at huge distance visualScale=22.5), falloff MUST stay > 0.028 so clouds never light up!
+    lm.upload(mockRenderer, [
+      {
+        prevX: 0,
+        prevY: 120,
+        prevZ: -4934,
+        launchFloorY: -45,
+        visualScale: 22.5,
+        trailColor: { r: 1, g: 0.76, b: 0.36 },
+      },
     ]);
     expect(calls).toHaveLength(1);
     expect(calls[0].r).toBeGreaterThan(0.5);
+    expect(calls[0].falloff).toBeGreaterThan(0.04);
   });
 
   it('generates deterministic 3D Perlin-Worley RG8 cloud noise spanning full [0..255] contrast', () => {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PlanarReflectionUniforms } from '../PlanarReflectionPass';
 import {
   BEACH_OCEAN_FRAGMENT_SHADER,
   BEACH_OCEAN_VERTEX_SHADER,
@@ -8,7 +9,7 @@ import {
 } from './beachShaders';
 import { CLOUD_NOISE_SIZE, buildCloudNoise } from './cloudNoise';
 
-const SKY_DOME_RADIUS = 12000;
+const SKY_DOME_RADIUS = 18000;
 const GRID_SEGMENTS_X = 280;
 const GRID_SEGMENTS_Z = 260;
 const GRID_HALF_WIDTH = 10000;
@@ -268,6 +269,7 @@ export class NightBeachScenario {
   private readonly group: THREE.Group;
   private readonly cloudNoise3D: THREE.Data3DTexture;
   private readonly oceanFoamTex: THREE.DataTexture;
+  private readonly fallbackReflTex: THREE.DataTexture | null = null;
 
   private readonly skyGeo: THREE.SphereGeometry;
   private readonly skyMat: THREE.ShaderMaterial;
@@ -285,10 +287,37 @@ export class NightBeachScenario {
 
   constructor(
     lightPosUniform: THREE.Vector4[],
-    lightColorUniform: THREE.Vector3[]
+    lightColorUniform: THREE.Vector3[],
+    lightMetaUniform?: THREE.Vector4[],
+    lightCountUniform?: { value: number },
+    planarUniforms?: PlanarReflectionUniforms
   ) {
     this.group = new THREE.Group();
     this.group.visible = false;
+
+    const sharedLightMeta =
+      lightMetaUniform ??
+      Array.from(
+        { length: lightPosUniform.length },
+        () => new THREE.Vector4(0, 2.0, 0, 0)
+      );
+    const sharedLightCount = lightCountUniform ?? { value: 0 };
+
+    let resolvedPlanar: PlanarReflectionUniforms;
+    if (planarUniforms) {
+      resolvedPlanar = planarUniforms;
+    } else {
+      const dummy = new THREE.DataTexture(new Uint8Array(4), 1, 1, THREE.RGBAFormat);
+      dummy.needsUpdate = true;
+      this.fallbackReflTex = dummy;
+      resolvedPlanar = {
+        uReflSharpTex: { value: dummy },
+        uReflBlurTex: { value: dummy },
+        uReflViewProj: { value: new THREE.Matrix4() },
+        uReflUvScale: { value: new THREE.Vector2(1, 1) },
+        uHasReflTex: { value: 0.0 },
+      };
+    }
 
     this.cloudNoise3D = createCloudNoise3DTexture();
     this.oceanFoamTex = createOceanFoamTexture(256);
@@ -313,6 +342,8 @@ export class NightBeachScenario {
         uSalt: { value: 1.0 },
         uLightPos: { value: lightPosUniform },
         uLightColorFw: { value: lightColorUniform },
+        uLightMeta: { value: sharedLightMeta },
+        uLightCount: sharedLightCount,
       },
       side: THREE.BackSide,
       depthTest: false,
@@ -341,6 +372,13 @@ export class NightBeachScenario {
         uOceanFoamTex: { value: this.oceanFoamTex },
         uLightPos: { value: lightPosUniform },
         uLightColorFw: { value: lightColorUniform },
+        uLightMeta: { value: sharedLightMeta },
+        uLightCount: sharedLightCount,
+        uReflSharpTex: resolvedPlanar.uReflSharpTex,
+        uReflBlurTex: resolvedPlanar.uReflBlurTex,
+        uReflViewProj: resolvedPlanar.uReflViewProj,
+        uReflUvScale: resolvedPlanar.uReflUvScale,
+        uHasReflTex: resolvedPlanar.uHasReflTex,
       },
       side: THREE.FrontSide,
       depthTest: true,
@@ -364,6 +402,21 @@ export class NightBeachScenario {
   public setVisible(visible: boolean): void {
     this.visible = visible;
     this.group.visible = visible;
+  }
+
+  public setCloudSteps(steps: number): void {
+    const clamped = Math.max(
+      SONORA_CLOUDS.minSteps,
+      Math.min(SONORA_CLOUDS.steps, Math.round(steps))
+    );
+    if (this.cloudSteps !== clamped) {
+      this.cloudSteps = clamped;
+      this.skyMat.uniforms.uCloudSteps.value = clamped;
+    }
+  }
+
+  public getCloudSteps(): number {
+    return this.cloudSteps;
   }
 
   public update(dt: number, emaDtMs?: number): void {
@@ -401,6 +454,7 @@ export class NightBeachScenario {
   public dispose(): void {
     this.cloudNoise3D.dispose();
     this.oceanFoamTex.dispose();
+    this.fallbackReflTex?.dispose();
     this.skyGeo.dispose();
     this.skyMat.dispose();
     this.oceanGeo.dispose();

@@ -3,6 +3,10 @@ import { z } from 'zod';
 import { resolveCameraView } from '../show/CameraState';
 import { getPyroLabCatalog } from '../show/FireworkCatalog';
 import {
+  resolveLayerLaunchDepth,
+  resolveProjectLaunchDepth,
+} from '../show/LaunchDepth';
+import {
   ChoreographyPatternSpec,
   ChoreographyValidationError,
   applyChoreographyToStore,
@@ -16,7 +20,7 @@ import {
   formatMcpErrorResult,
   formatMcpJsonResult,
 } from './McpError';
-import { McpShowSession } from './ShowSession';
+import { McpShowSession, validateLaunchDepthCmOrThrow } from './ShowSession';
 
 export interface CreatePyroLabMcpServerOptions {
   session?: McpShowSession;
@@ -137,8 +141,8 @@ export function createPyroLabMcpServer(
                 '',
                 'Siga este fluxo recomendado:',
                 '1. Consulte get_pyrolab_catalog para conferir os 17 tipos de fogos, 9 paletas químicas, tempos de subida e limites do céu.',
-                '2. Crie o projeto com create_show definindo título, duração e camadas temáticas claras (ex.: Abertura, Ato Principal, Respiro, Gran Finale).',
-                '3. Componha os atos combinando compose_choreography (salvo, fan, wave, symmetric_pair, rhythm, finale) e add_cues (usando burstTime para explosões sincronizadas e customAfterglowSec para efeitos dramáticos em câmera lenta).',
+                '2. Crie o projeto com create_show definindo título, duração, cenário ("black" ou "night-beach"), launchDepthCm opcional (escala 1:10 em cm: 250..100000) e camadas temáticas claras (ex.: Abertura, Ato Principal, Respiro, Gran Finale).',
+                '3. Componha os atos combinando compose_choreography (salvo, fan, wave, symmetric_pair, rhythm, finale — podendo definir layerLaunchDepthCm por ato para múltiplos planos de profundidade!) e add_cues (usando burstTime para explosões sincronizadas e customAfterglowSec para efeitos dramáticos em câmera lenta).',
                 '4. Execute inspect_show e diagnose_show para revisar equilíbrio horizontal, lacunas, acúmulos e silêncio final; ajuste o que melhorar a coreografia.',
                 '5. Se o usuário estiver com a aba conectada ao vivo, use sync_to_browser; para salvar em arquivo .fw, SEMPRE pergunte primeiro em qual pasta/nome o usuário deseja salvar antes de chamar save_fw_show.',
               ]
@@ -160,7 +164,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Consultar Catálogo do PyroLab',
       description:
-        'Retorna todos os 17 tipos de fogos, 11 paletas de cor, cenários 3D disponíveis (black, night-beach), limites da câmera 3D (x, y, z, yawDeg, pitchDeg), perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites de trajetória/balanço (launchX, launchAngleDeg -60..60, swayIntensity 0..1) e recomendações coreográficas.',
+        'Retorna todos os 17 tipos de fogos, 11 paletas de cor, cenários 3D disponíveis (black, night-beach), limites da câmera 3D (x, y, z, yawDeg, pitchDeg), limites e marcos de profundidade de disparo em cm na escala 1:10 (250..100000 cm, incluindo horizonte e curvatura da Terra), perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites de trajetória/balanço (launchX, launchAngleDeg -60..60, swayIntensity 0..1) e recomendações coreográficas.',
       inputSchema: {},
     },
     async () => formatMcpJsonResult(getPyroLabCatalog())
@@ -199,9 +203,15 @@ export function createPyroLabMcpServer(
             camera: cameraPatchSchema
               .optional()
               .describe('Enquadramento personalizado da câmera 3D (opcional)'),
+            launchDepthCm: z
+              .number()
+              .optional()
+              .describe(
+                'Profundidade padrão de disparo do projeto em cm na escala 1:10 (250..100000; 1 cm = 10 cm no cenário 3D; omitir = automático do cenário)'
+              ),
           })
           .optional()
-          .describe('Configurações de apresentação (cenário, câmera 3D, água/reflexo, loop, mudo)'),
+          .describe('Configurações de apresentação (cenário, câmera 3D, profundidade de disparo, água/reflexo, loop, mudo)'),
         initialLayers: z
           .array(z.string())
           .optional()
@@ -227,7 +237,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Abrir Show .fw',
       description:
-        'Lê um arquivo .fw (v1, v2, v3, v4 ou v5) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D e câmera) e retorna o resumo completo.',
+        'Lê um arquivo .fw (v1, v2, v3, v4, v5 ou v6) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera e profundidades de projeto/camadas) e retorna o resumo completo.',
       inputSchema: {
         filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw existente'),
       },
@@ -259,7 +269,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Salvar Show em Arquivo .fw',
       description:
-        'Salva o rascunho ativo em um arquivo nativo .fw v5 (com cenário 3D, câmera, seeds, cores livres e trajetória/balanço). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
+        'Salva o rascunho ativo em um arquivo nativo .fw v6 (com cenário 3D, câmera, profundidade de disparo do projeto e por camada em cm 1:10, seeds, cores livres e trajetória/balanço). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
       inputSchema: {
         filePath: z
           .string()
@@ -298,7 +308,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Atualizar Configurações do Show',
       description:
-        'Atualiza título, duração total (5..3600s), cenário 3D ("black" ou "night-beach"), enquadramento de câmera 3D (ou null para redefinir) e configurações globais (água/reflexo, loop, mudo) do show ativo.',
+        'Atualiza título, duração total (5..3600s), cenário 3D ("black" ou "night-beach"), enquadramento de câmera 3D (ou null para redefinir), profundidade padrão de disparo em cm na escala 1:10 (250..100000 ou null para automático) e configurações globais (água/reflexo, loop, mudo) do show ativo.',
       inputSchema: {
         title: z.string().optional().describe('Novo título do show (1..120 caracteres)'),
         durationSec: z.number().optional().describe('Nova duração total em segundos (5..3600)'),
@@ -313,6 +323,13 @@ export function createPyroLabMcpServer(
           .nullable()
           .optional()
           .describe('Ajusta parcial ou totalmente a câmera 3D; informe null para restaurar o enquadramento padrão'),
+        launchDepthCm: z
+          .number()
+          .nullable()
+          .optional()
+          .describe(
+            'Profundidade padrão de disparo do projeto em cm na escala 1:10 (250..100000); informe null para voltar ao padrão automático do cenário'
+          ),
       },
     },
     async (args) => {
@@ -333,6 +350,7 @@ export function createPyroLabMcpServer(
             project.settings.camera,
             project.settings.scenario
           ),
+          launchDepth: resolveProjectLaunchDepth(project.settings),
           ...(warnings.length > 0 ? { warnings } : {}),
         });
       } catch (err) {
@@ -350,15 +368,22 @@ export function createPyroLabMcpServer(
     {
       title: 'Gerenciar Camadas',
       description:
-        'Cria, renomeia, alterna visibilidade/recolhimento ou remove camadas mantendo sempre no mínimo 1 camada no show.',
+        'Cria, renomeia, alterna visibilidade/recolhimento, define profundidade própria de disparo em cm (escala 1:10, ou null para herdar do projeto) ou remove camadas mantendo sempre no mínimo 1 camada no show.',
       inputSchema: {
         action: z
-          .enum(['create', 'rename', 'set_visibility', 'set_collapsed', 'remove'])
+          .enum([
+            'create',
+            'rename',
+            'set_visibility',
+            'set_collapsed',
+            'set_launch_depth',
+            'remove',
+          ])
           .describe('Operação a executar na camada'),
         layerId: z
           .string()
           .optional()
-          .describe('ID da camada (obrigatório para rename, set_visibility, set_collapsed e remove)'),
+          .describe('ID da camada (obrigatório para rename, set_visibility, set_collapsed, set_launch_depth e remove)'),
         name: z
           .string()
           .optional()
@@ -371,6 +396,13 @@ export function createPyroLabMcpServer(
           .boolean()
           .optional()
           .describe('Estado recolhido na timeline (obrigatório em set_collapsed, opcional em create)'),
+        launchDepthCm: z
+          .number()
+          .nullable()
+          .optional()
+          .describe(
+            'Profundidade própria da camada em cm na escala 1:10 (250..100000), ou null para herdar do projeto (obrigatório em set_launch_depth, opcional em create)'
+          ),
         force: z
           .boolean()
           .optional()
@@ -385,6 +417,7 @@ export function createPyroLabMcpServer(
             name: args.name,
             visible: args.visible,
             collapsed: args.collapsed,
+            launchDepthCm: args.launchDepthCm,
           });
           return formatMcpJsonResult(result);
         }
@@ -440,6 +473,22 @@ export function createPyroLabMcpServer(
               action: 'set_collapsed',
               layerId: args.layerId,
               collapsed: args.collapsed,
+            })
+          );
+        }
+
+        if (args.action === 'set_launch_depth') {
+          if (args.launchDepthCm === undefined) {
+            throw new McpDomainError(
+              'INVALID_INPUT',
+              'launchDepthCm (number em 250..100000 ou null para herdar) é obrigatório para action "set_launch_depth".'
+            );
+          }
+          return formatMcpJsonResult(
+            session.manageLayer({
+              action: 'set_launch_depth',
+              layerId: args.layerId,
+              launchDepthCm: args.launchDepthCm,
             })
           );
         }
@@ -783,6 +832,13 @@ export function createPyroLabMcpServer(
           .describe('Quando true em salvo/rhythm, alinha o pico de explosão no instante alvo'),
         customAscentSec: z.number().optional().describe('Subida customizada opcional (s)'),
         customAfterglowSec: z.number().optional().describe('Pós-explosão customizada opcional (s)'),
+        layerLaunchDepthCm: z
+          .number()
+          .nullable()
+          .optional()
+          .describe(
+            'Profundidade própria opcional em cm (escala 1:10, 250..100000) aplicada à camada alvo, ou null para herdar do projeto'
+          ),
       },
     },
     async (args) => {
@@ -953,15 +1009,32 @@ export function createPyroLabMcpServer(
             break;
         }
 
+        const validatedLayerDepth =
+          args.layerLaunchDepthCm !== undefined && args.layerLaunchDepthCm !== null
+            ? validateLaunchDepthCmOrThrow(args.layerLaunchDepthCm)
+            : args.layerLaunchDepthCm;
+
         const layer = session.resolveTargetLayer(
           args.layerId,
           args.layerName ?? (args.layerId ? undefined : defaultLayerNameForPattern(args.pattern)),
           true
         );
 
+        if (validatedLayerDepth !== undefined) {
+          session.store.setLayerLaunchDepth(layer.id, validatedLayerDepth);
+        }
+
         const result = applyChoreographyToStore(session.store, layer.id, spec);
         const revision = session.bumpRevision('mcp');
-        return formatMcpJsonResult({ revision, result });
+        const updatedLayer = session.store.getLayerById(layer.id);
+        return formatMcpJsonResult({
+          revision,
+          result,
+          layerLaunchDepth: resolveLayerLaunchDepth(
+            session.getProject(),
+            updatedLayer
+          ),
+        });
       } catch (err) {
         if (err instanceof ChoreographyValidationError) {
           return formatMcpErrorResult(

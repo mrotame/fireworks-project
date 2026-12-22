@@ -86,6 +86,30 @@ describe('FireworkCatalog (Three.js-free pure domain)', () => {
     expect(catalog.limits.launchAngleDeg).toMatchObject({ min: -60, max: 60 });
     expect(catalog.limits.swayIntensity).toMatchObject({ min: 0, max: 1 });
     expect(catalog.scenarios.map((s) => s.id)).toEqual(['black', 'night-beach']);
+    expect(catalog.scenarios[0]).toMatchObject({
+      id: 'black',
+      defaultLaunchDepthCm: 660,
+      hasTerrainSurface: false,
+    });
+    expect(catalog.scenarios[1]).toMatchObject({
+      id: 'night-beach',
+      defaultLaunchDepthCm: 1500,
+      hasTerrainSurface: true,
+    });
+    expect(catalog.limits.launchDepthCm).toMatchObject({
+      unit: 'cm',
+      min: 250,
+      max: 100000,
+      defaultsByScenario: {
+        black: 660,
+        'night-beach': 1500,
+      },
+    });
+    expect(catalog.limits.launchDepthCm.scaleRatio).toContain('1:10');
+    expect(catalog.limits.launchDepthCm.landmarks.length).toBeGreaterThanOrEqual(5);
+    expect(
+      catalog.compositionGuidelines.some((g) => g.includes('launchDepthCm'))
+    ).toBe(true);
     expect(catalog.limits.camera.defaultPose).toMatchObject({
       x: 0,
       y: 17,

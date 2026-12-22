@@ -1,6 +1,12 @@
 import { FireworkTypeId } from '../types';
 import { ResolvedCameraView, resolveCameraView } from './CameraState';
 import { resolveCueTiming } from './FireworkTiming';
+import {
+  ResolvedLayerLaunchDepth,
+  ResolvedProjectLaunchDepth,
+  resolveLayerLaunchDepth,
+  resolveProjectLaunchDepth,
+} from './LaunchDepth';
 import { TrajectoryParamMode, resolveCueTrajectory } from './RocketTrajectory';
 import { ShowCue, ShowProject, ShowSettings } from './ShowTypes';
 
@@ -81,6 +87,7 @@ export interface InspectedLayerSummary {
   name: string;
   visible: boolean;
   collapsed: boolean;
+  launchDepth: ResolvedLayerLaunchDepth;
   trackCount: number;
   cueCount: number;
   tracks: InspectedTrackSummary[];
@@ -129,6 +136,7 @@ export interface ShowInspectionSummary {
   effectiveEndSec: number;
   settings: ShowSettings;
   cameraView: ResolvedCameraView;
+  launchDepth: ResolvedProjectLaunchDepth;
   sourceFilePath?: string | null;
   isDirty: boolean;
   totalCues: number;
@@ -206,6 +214,7 @@ export function inspectShow(
       name: layer.name,
       visible: layer.visible,
       collapsed: layer.collapsed,
+      launchDepth: resolveLayerLaunchDepth(project, layer),
       trackCount: layerTracks.length,
       cueCount,
       tracks: layerTracks,
@@ -283,6 +292,7 @@ export function inspectShow(
       project.settings.camera,
       project.settings.scenario
     ),
+    launchDepth: resolveProjectLaunchDepth(project.settings),
     ...(options.sourceFilePath !== undefined
       ? { sourceFilePath: options.sourceFilePath }
       : {}),

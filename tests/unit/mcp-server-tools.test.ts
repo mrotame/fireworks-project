@@ -914,4 +914,216 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     );
     expect((resetRes.cameraView as { mode: string }).mode).toBe('default');
   });
+
+  it('Feature 010: exposes launch depth 1:10 cm in catalog, create_show, update_show_settings, manage_layer, compose_choreography, inspect_show, and .fw v6 save/open', async () => {
+    const catalog = parseToolJson(
+      await client.callTool({ name: 'get_pyrolab_catalog', arguments: {} })
+    );
+    const launchLimits = (
+      catalog.limits as {
+        launchDepthCm: {
+          unit: string;
+          scaleRatio: string;
+          min: number;
+          max: number;
+          defaultsByScenario: Record<string, number>;
+        };
+      }
+    ).launchDepthCm;
+    expect(launchLimits).toMatchObject({
+      unit: 'cm',
+      min: 250,
+      max: 100000,
+      defaultsByScenario: {
+        black: 660,
+        'night-beach': 1500,
+      },
+    });
+    expect(launchLimits.scaleRatio).toContain('1:10');
+
+    // 1. Create show on night-beach with explicit project launchDepthCm = 2000
+    const created = parseToolJson(
+      await client.callTool({
+        name: 'create_show',
+        arguments: {
+          title: 'Show Profundidade 3D',
+          durationSec: 35,
+          settings: {
+            scenario: 'night-beach',
+            launchDepthCm: 2000,
+          },
+          initialLayers: ['Base Mar'],
+        },
+      })
+    );
+    const createdShow = created.show as {
+      launchDepth: { mode: string; effectiveCm: number; worldZ: number };
+      layers: Array<{
+        id: string;
+        name: string;
+        launchDepth: { mode: string; source: string; effectiveCm: number };
+      }>;
+    };
+    expect(createdShow.launchDepth).toMatchObject({
+      mode: 'fixed',
+      effectiveCm: 2000,
+      worldZ: -134,
+    });
+    expect(createdShow.layers[0].launchDepth).toMatchObject({
+      mode: 'inherit',
+      source: 'project',
+      effectiveCm: 2000,
+    });
+
+    // 2. Create a layer with its own launchDepthCm = 3200 via manage_layer
+    const createdLayerRes = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: {
+          action: 'create',
+          name: 'Alto-Mar Finale',
+          launchDepthCm: 3200,
+        },
+      })
+    );
+    const l2Id = (createdLayerRes.layer as { id: string }).id;
+    expect(
+      createdLayerRes.launchDepth as { mode: string; effectiveCm: number }
+    ).toMatchObject({
+      mode: 'fixed',
+      effectiveCm: 3200,
+    });
+
+    // 3. Update layer depth via set_launch_depth, then reset to inherit via null
+    const updLayerRes = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: {
+          action: 'set_launch_depth',
+          layerId: l2Id,
+          launchDepthCm: 1400,
+        },
+      })
+    );
+    expect(
+      updLayerRes.launchDepth as { mode: string; source: string; effectiveCm: number }
+    ).toMatchObject({
+      mode: 'fixed',
+      source: 'layer',
+      effectiveCm: 1400,
+    });
+
+    const resetLayerRes = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: {
+          action: 'set_launch_depth',
+          layerId: l2Id,
+          launchDepthCm: null,
+        },
+      })
+    );
+    expect(
+      resetLayerRes.launchDepth as { mode: string; source: string; effectiveCm: number }
+    ).toMatchObject({
+      mode: 'inherit',
+      source: 'project',
+      effectiveCm: 2000,
+    });
+
+    // Set layer 2 to 50000 cm (behind Earth's horizon curvature!) for persistence check
+    await client.callTool({
+      name: 'manage_layer',
+      arguments: {
+        action: 'set_launch_depth',
+        layerId: l2Id,
+        launchDepthCm: 50000,
+      },
+    });
+
+    // 4. Compose choreography with layerLaunchDepthCm creates a layer anchored at 2600 cm
+    const compRes = parseToolJson(
+      await client.callTool({
+        name: 'compose_choreography',
+        arguments: {
+          layerName: 'Leque Oceano',
+          layerLaunchDepthCm: 2600,
+          pattern: 'fan',
+          count: 3,
+          startTime: 2.0,
+          stepSec: 0.25,
+          types: ['peony'],
+          colors: ['gold'],
+        },
+      })
+    );
+    expect((compRes.result as { cueCount: number }).cueCount).toBe(3);
+
+    // 5. Validation errors for out-of-range launchDepthCm
+    const badProjDepth = await client.callTool({
+      name: 'update_show_settings',
+      arguments: { launchDepthCm: 100 },
+    });
+    expect(badProjDepth.isError).toBe(true);
+    expect(parseToolJson(badProjDepth).code).toBe('INVALID_INPUT');
+
+    const badLayerDepth = await client.callTool({
+      name: 'manage_layer',
+      arguments: {
+        action: 'set_launch_depth',
+        layerId: l2Id,
+        launchDepthCm: 150000,
+      },
+    });
+    expect(badLayerDepth.isError).toBe(true);
+    expect(parseToolJson(badLayerDepth).code).toBe('INVALID_INPUT');
+
+    // 6. Save & reopen .fw v6 preserves both project & per-layer launch depths
+    const outPath = path.join(tmpDir, 'depth-v6.fw');
+    await client.callTool({
+      name: 'save_fw_show',
+      arguments: { filePath: outPath },
+    });
+    await client.callTool({
+      name: 'create_show',
+      arguments: { title: 'Reset Temp' },
+    });
+    const reopened = parseToolJson(
+      await client.callTool({
+        name: 'open_fw_show',
+        arguments: { filePath: outPath },
+      })
+    );
+    const reopenedShow = reopened.show as typeof createdShow;
+    expect(reopenedShow.launchDepth).toMatchObject({
+      mode: 'fixed',
+      effectiveCm: 2000,
+    });
+    const reopenedL2 = reopenedShow.layers.find((l) => l.name === 'Alto-Mar Finale')!;
+    const reopenedFan = reopenedShow.layers.find((l) => l.name === 'Leque Oceano')!;
+    expect(reopenedL2.launchDepth).toMatchObject({
+      mode: 'fixed',
+      source: 'layer',
+      effectiveCm: 50000,
+    });
+    expect(reopenedFan.launchDepth).toMatchObject({
+      mode: 'fixed',
+      source: 'layer',
+      effectiveCm: 2600,
+    });
+
+    // 7. Reset project launchDepthCm to automatic scenario default via null
+    const resetProj = parseToolJson(
+      await client.callTool({
+        name: 'update_show_settings',
+        arguments: { launchDepthCm: null },
+      })
+    );
+    expect(
+      (resetProj.launchDepth as { mode: string; effectiveCm: number })
+    ).toMatchObject({
+      mode: 'auto',
+      effectiveCm: 1500,
+    });
+  });
 });

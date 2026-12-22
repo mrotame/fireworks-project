@@ -2,6 +2,7 @@ import {
   CameraPose,
   validateCameraPoseValues,
 } from './CameraState';
+import { isValidLaunchDepthCm } from './LaunchDepth';
 import {
   DEFAULT_SCENARIO_ID,
   SCENARIO_ORDER,
@@ -30,6 +31,7 @@ const FORMAT_VERSION_V2 = 2;
 const FORMAT_VERSION_V3 = 3;
 const FORMAT_VERSION_V4 = 4;
 const FORMAT_VERSION_V5 = 5;
+const FORMAT_VERSION_V6 = 6;
 const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
 const SENTINEL_SIZE = 4;
@@ -40,11 +42,16 @@ const FLAG_LOOP = 0x02;
 const FLAG_MUTED = 0x04;
 const FLAG_SNAP = 0x08;
 const FLAG_CUSTOM_CAMERA = 0x10;
+const FLAG_CUSTOM_LAUNCH_DEPTH = 0x20;
 const FLAGS_V5_MASK =
   FLAG_WATER | FLAG_LOOP | FLAG_MUTED | FLAG_SNAP | FLAG_CUSTOM_CAMERA;
+const FLAGS_V6_MASK = FLAGS_V5_MASK | FLAG_CUSTOM_LAUNCH_DEPTH;
 
 const LAYER_FLAG_COLLAPSED = 0x01;
 const LAYER_FLAG_VISIBLE = 0x02;
+const LAYER_FLAG_CUSTOM_LAUNCH_DEPTH = 0x04;
+const LAYER_FLAGS_V6_MASK =
+  LAYER_FLAG_COLLAPSED | LAYER_FLAG_VISIBLE | LAYER_FLAG_CUSTOM_LAUNCH_DEPTH;
 
 const CUE_FLAG_CUSTOM_ASCENT = 0x01;
 const CUE_FLAG_CUSTOM_AFTERGLOW = 0x02;
@@ -365,7 +372,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   payload.writeString(project.updatedAt);
   payload.writeFloat64(project.durationSec);
 
-  // 2. Settings & Editor View State (v5)
+  // 2. Settings & Editor View State (v6)
   const scenario: ScenarioId = project.settings.scenario ?? DEFAULT_SCENARIO_ID;
   const scenarioCode = SCENARIO_ORDER.indexOf(scenario);
   assertData(scenarioCode >= 0);
@@ -375,12 +382,18 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     assertData(validateCameraPoseValues(customCamera));
   }
 
+  const customProjectDepth = project.settings.launchDepthCm;
+  if (customProjectDepth !== undefined) {
+    assertData(isValidLaunchDepthCm(customProjectDepth));
+  }
+
   let flags = 0;
   if (project.settings.waterEnabled) flags |= FLAG_WATER;
   if (project.settings.loopShow) flags |= FLAG_LOOP;
   if (project.settings.muted) flags |= FLAG_MUTED;
   if (project.view.snapEnabled) flags |= FLAG_SNAP;
   if (customCamera !== undefined) flags |= FLAG_CUSTOM_CAMERA;
+  if (customProjectDepth !== undefined) flags |= FLAG_CUSTOM_LAUNCH_DEPTH;
   payload.writeUint8(flags);
   payload.writeFloat64(project.view.playheadSec);
   payload.writeFloat64(project.view.zoomPxPerSec);
@@ -394,16 +407,28 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     payload.writeFloat64(customCamera.yawDeg);
     payload.writeFloat64(customCamera.pitchDeg);
   }
+  if (customProjectDepth !== undefined) {
+    payload.writeFloat64(customProjectDepth);
+  }
 
-  // 3. Layers
+  // 3. Layers (v6)
   payload.writeUint16(project.layers.length);
   for (const layer of project.layers) {
+    if (layer.launchDepthCm !== undefined) {
+      assertData(isValidLaunchDepthCm(layer.launchDepthCm));
+    }
     payload.writeString(layer.id);
     payload.writeString(layer.name);
     let layerFlags = 0;
     if (layer.collapsed) layerFlags |= LAYER_FLAG_COLLAPSED;
     if (layer.visible) layerFlags |= LAYER_FLAG_VISIBLE;
+    if (layer.launchDepthCm !== undefined) {
+      layerFlags |= LAYER_FLAG_CUSTOM_LAUNCH_DEPTH;
+    }
     payload.writeUint8(layerFlags);
+    if (layer.launchDepthCm !== undefined) {
+      payload.writeFloat64(layer.launchDepthCm);
+    }
   }
 
   // 4. Tracks
@@ -501,7 +526,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   out[3] = MAGIC[3];
 
   // Header metadata bytes 4..11
-  headerView.setUint16(4, FORMAT_VERSION_V5, true);
+  headerView.setUint16(4, FORMAT_VERSION_V6, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -655,10 +680,12 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V3
     | typeof FORMAT_VERSION_V4
     | typeof FORMAT_VERSION_V5
+    | typeof FORMAT_VERSION_V6
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
   const hasV4Fields = version >= FORMAT_VERSION_V4;
   const hasV5Fields = version >= FORMAT_VERSION_V5;
+  const hasV6Fields = version >= FORMAT_VERSION_V6;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -680,8 +707,11 @@ function decodePayloadV2OrHigher(
 
   let scenario: ScenarioId = DEFAULT_SCENARIO_ID;
   let camera: CameraPose | undefined;
+  let projectLaunchDepthCm: number | undefined;
   if (hasV5Fields) {
-    assertData((boolFlags & ~FLAGS_V5_MASK) === 0);
+    assertData(
+      (boolFlags & ~(hasV6Fields ? FLAGS_V6_MASK : FLAGS_V5_MASK)) === 0
+    );
     const scenarioCode = reader.readUint8();
     assertData(scenarioCode < SCENARIO_ORDER.length);
     scenario = SCENARIO_ORDER[scenarioCode];
@@ -695,6 +725,10 @@ function decodePayloadV2OrHigher(
         pitchDeg: reader.readFloat64(),
       };
       assertData(validateCameraPoseValues(camera));
+    }
+    if (hasV6Fields && (boolFlags & FLAG_CUSTOM_LAUNCH_DEPTH) !== 0) {
+      projectLaunchDepthCm = reader.readFloat64();
+      assertData(isValidLaunchDepthCm(projectLaunchDepthCm));
     }
   }
 
@@ -723,12 +757,23 @@ function decodePayloadV2OrHigher(
     const layerFlags = reader.readUint8();
     assertData(id.length > 0 && !layerIds.has(id));
     assertData(name.trim().length > 0 && name.length <= SHOW_LIMITS.MAX_LAYER_NAME_LEN);
+    let layerLaunchDepthCm: number | undefined;
+    if (hasV6Fields) {
+      assertData((layerFlags & ~LAYER_FLAGS_V6_MASK) === 0);
+      if ((layerFlags & LAYER_FLAG_CUSTOM_LAUNCH_DEPTH) !== 0) {
+        layerLaunchDepthCm = reader.readFloat64();
+        assertData(isValidLaunchDepthCm(layerLaunchDepthCm));
+      }
+    }
     layerIds.add(id);
     layers.push({
       id,
       name,
       collapsed: (layerFlags & LAYER_FLAG_COLLAPSED) !== 0,
       visible: (layerFlags & LAYER_FLAG_VISIBLE) !== 0,
+      ...(layerLaunchDepthCm !== undefined
+        ? { launchDepthCm: layerLaunchDepthCm }
+        : {}),
     });
   }
 
@@ -878,6 +923,9 @@ function decodePayloadV2OrHigher(
       muted: (boolFlags & FLAG_MUTED) !== 0,
       scenario,
       ...(camera !== undefined ? { camera } : {}),
+      ...(projectLaunchDepthCm !== undefined
+        ? { launchDepthCm: projectLaunchDepthCm }
+        : {}),
     },
     layers,
     tracks,
@@ -920,7 +968,8 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
     version !== FORMAT_VERSION_V2 &&
     version !== FORMAT_VERSION_V3 &&
     version !== FORMAT_VERSION_V4 &&
-    version !== FORMAT_VERSION_V5
+    version !== FORMAT_VERSION_V5 &&
+    version !== FORMAT_VERSION_V6
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',
