@@ -66,7 +66,7 @@ http://127.0.0.1:47822/mcp
 ### Passo 3 — Validar a instalação
 
 1. Recarregue ou reconecte o cliente MCP.
-2. Chame a ferramenta **`get_pyrolab_catalog`** e confirme que ela retorna os **17 tipos de fogos** e **9 paletas químicas** do PyroLab.
+2. Chame a ferramenta **`get_pyrolab_catalog`** e confirme que ela retorna os **17 tipos de fogos** e **11 paletas de cor** do PyroLab.
 3. Avise o usuário que o PyroLab MCP está instalado e pronto para criar shows personalizados!
 
 ---

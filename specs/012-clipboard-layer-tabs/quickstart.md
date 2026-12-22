@@ -27,9 +27,9 @@ Esperado: zero erros de TypeScript; suítes `undo-history`, `show-clipboard`, `s
 
 ### S1 — Copiar/colar seleção na mesma janela (US1, FR-001..FR-006)
 
-1. Criar 3+ cues em camadas/faixas diferentes; Shift+clique e marquee para montar uma seleção mista.
-2. `Ctrl+C` → `Ctrl+V` com o playhead em outro ponto.
-3. Esperado: nova seleção colada na **camada ativa**, primeira faixa livre (ou faixa nova criada), menor startTime remontado ao playhead, intervalos relativos preservados; ids regenerados (inspetor mostra cues novos); toast/feedback de contagem conforme spec.
+1. Criar 3+ cues em faixas diferentes da camada ativa; Shift+clique e marquee para montar uma seleção mista (confirmar destaque reforçado no último clicado e resumo `"N elementos selecionados"` no inspetor).
+2. `Ctrl+C` (toast identifica contagem + camada de origem) → `Ctrl+V` com o playhead em outro ponto.
+3. Esperado: nova seleção colada na **camada ativa**, primeira faixa livre (ou faixa nova criada), menor startTime remontado ao playhead, intervalos relativos preservados; ids regenerados (inspetor mostra cues novos); toast explícito `"N elementos colados em M faixas"`.
 
 ### S2 — Colar entre janelas (FR-001 "entre janelas", R3)
 
@@ -58,10 +58,10 @@ Esperado: zero erros de TypeScript; suítes `undo-history`, `show-clipboard`, `s
 ### S6 — Abas de camadas (US3/US4, FR-013/FR-014/FR-024/FR-026, SC-005/SC-010)
 
 1. Criar 12+ camadas; verificar barra no canto inferior direito: rótulos completos com scroll horizontal, auto-scroll da aba ativa, badge de olho desligado em camada oculta, botão "+" ativa a nova camada.
-2. `Alt+1..9` troca abas; PageUp/PageDown com foco na barra/timeline naveiam anterior/próxima; botões ‹ › funcionam; roda do mouse rola horizontalmente.
-3. Arrastar aba para reordenar: indicador de drop visível; soltar → ordem canônica muda; `Ctrl+Z` desfaz a reordenação.
+2. `Alt+1..9` troca abas; PageUp/PageDown com foco na barra/timeline navegam anterior/próxima (e com câmera 3D ativa, confirmar que não há dupla ação — precedência exclusiva da câmera); botões ‹ › funcionam; roda do mouse rola horizontalmente.
+3. Arrastar aba para reordenar: indicador vertical de inserção visível; `Esc` cancela sem efeito; soltar → ordem canônica muda; `Ctrl+Z` desfaz a reordenação com toast.
 4. Salvar `.fw`, reabrir: ordem das abas, aba ativa e seleção persistem (v7). Em arquivo v6 anterior: aba ativa cai na primeira camada, seleção única vira lista.
-5. Esperado: apenas uma camada visível na timeline por vez; marcadores do céu inalterados; seleção sobrevive à troca de aba com o inspetor indicando a camada dona (FR-017).
+5. Esperado: apenas uma camada visível na timeline por vez; controles da camada ativa no cabeçalho acima das faixas + duplo clique para renomear e menu contextual na aba; marcadores do céu inalterados; seleção sobrevive à troca de aba com o inspetor exibindo banner + botão `"Ir para camada"` (FR-017).
 
 ### S7 — Sem teto de cues (FR-025, SC-002)
 
@@ -78,4 +78,4 @@ Esperado: zero erros de TypeScript; suítes `undo-history`, `show-clipboard`, `s
 
 ## Critérios de aceite da spec
 
-Todos os cenários Given/When/Then de US1–US5 em `spec.md` devem ser reproduzíveis manualmente; os SC-001..SC-010 mapeiam para: S1/S2 (colagem), S3 (camada inteira), S4 (operação em lote), S5 (undo), S6 (abas/reordenação/overflow), S7 (sem teto), S8 (paridade MCP). Qualquer diverância entre comportamento observado e contrato em `contracts/` bloqueia a conclusão da implementação.
+Todos os cenários Given/When/Then de US1–US5 em `spec.md` devem ser reproduzíveis manualmente; os SC-001..SC-010 mapeiam para: S1/S2 (colagem), S3 (camada inteira), S4 (operação em lote), S5 (undo), S6 (abas/reordenação/overflow), S7 (sem teto), S8 (paridade MCP). Qualquer divergência entre comportamento observado e contrato em `contracts/` bloqueia a conclusão da implementação.

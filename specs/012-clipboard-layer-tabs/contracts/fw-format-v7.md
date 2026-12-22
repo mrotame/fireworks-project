@@ -8,7 +8,7 @@ Formato binário proprietário PyroLab (`src/show/FwFormat.ts`). A 012 faz duas 
 
 ## Deltas do bloco de view state (ramo v7)
 
-Layout v6 (encode atual, `FwFormat.ts:~391-401`; decode `~568-669`):
+Layout v6 (encode atual, `FwFormat.ts:~391-411`; decode em `decodePayloadV2OrHigher`, `~676+`, view state `~701-716`):
 
 | Ordem v6 | Campo | Tipo |
 |---|---|---|
@@ -17,16 +17,21 @@ Layout v6 (encode atual, `FwFormat.ts:~391-401`; decode `~568-669`):
 | 3 | `zoomPxPerSec` | `float64` |
 | 4 | `timelineHeightPx` | `uint16` |
 | 5 | `selectedCueId` (string, `''` = nulo) | string |
+| 6 | `scenarioCode` | `uint8` |
+| 7 | `camera` (opcional, se `FLAG_CUSTOM_CAMERA`) | `5 × float64` (`x`, `y`, `z`, `yawDeg`, `pitchDeg`) |
+| 8 | `launchDepthCm` (opcional, se `FLAG_CUSTOM_LAUNCH_DEPTH`) | `float64` |
 
-Layout **v7** (substitui os itens 4–5 do bloco de view state; demais blocos do payload preservados):
+Layout **v7** (substitui o item 5 `selectedCueId` **in place**, entre `timelineHeightPx` e `scenarioCode`; demais blocos preservados exatamente na mesma ordem):
 
 | Ordem v7 | Campo | Tipo | Regra de decode |
 |---|---|---|---|
-| 1–3 | idênticos ao v6 | — | — |
-| 4 | `timelineHeightPx` | `uint16` | idêntico ao v6 |
+| 1–4 | idênticos ao v6 (`flags`, `playheadSec`, `zoomPxPerSec`, `timelineHeightPx`) | — | — |
 | 5 | `activeLayerId` | string (`''` = não definido) | `''` ou id inexistente → **fallback: primeira camada** da ordem canônica (edge case da spec) |
 | 6 | contagem de seleção | `uint16` | 0..N cues |
 | 7 | `selectedCueIds[i]` | N × string | ids inexistentes são filtrados na renderização; lista vazia = sem seleção |
+| 8 | `scenarioCode` | `uint8` | idêntico ao item 6 do v6 |
+| 9 | `camera` (opcional, se `FLAG_CUSTOM_CAMERA`) | `5 × float64` | idêntico ao item 7 do v6 |
+| 10 | `launchDepthCm` (opcional, se `FLAG_CUSTOM_LAUNCH_DEPTH`) | `float64` | idêntico ao item 8 do v6 |
 
 Nenhuma flag bit nova é necessária: os bits 0x01–0x20 continuam designando apenas settings. A ordem canônica de camadas já é a ordem gravada do array `layers` (FR-026 não exige campo novo — reordenação persiste por simples permutação).
 
@@ -50,6 +55,6 @@ Nenhuma flag bit nova é necessária: os bits 0x01–0x20 continuam designando a
 
 - Roundtrip v7: projeto com `activeLayerId` definido + `selectedCueIds` multi-elemento → encode/decode idênticos (incl. `''` → fallback primeira camada).
 - v7 com seleção vazia e `activeLayerId` ausente.
-- Arquivos v1–v6 existentes no repositório de fixtures continuam decodificando byte-a-byte (seleção única vira lista de 0..1 elemento).
+- Buffers sintéticos v1–v6 construídos nos testes (estendendo o padrão `buildLegacyV1Buffer` de `tests/unit/fw-format.test.ts` para v2–v6; não há arquivos `.fw` de fixture no repositório) continuam decodificando byte-a-byte (seleção única vira lista de 0..1 elemento).
 - Show com > 2000 cues: encode v7 bem-sucedido + roundtrip íntegro (antes: reprovação).
 - CRC/sentinela intactos para todas as versões.

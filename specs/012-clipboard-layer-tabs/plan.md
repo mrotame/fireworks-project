@@ -72,9 +72,9 @@ src/
 │   ├── FwFormat.ts                        # MODIFY: encode/decode v7 (view state) + remoção dos asserts MAX_CUES (encode/decode)
 │   └── FireworkCatalog.ts                 # MODIFY: remover maxCues dos limites expostos em get_pyrolab_catalog()
 ├── ui/
-│   ├── TimelineView.ts                    # MODIFY: multi-seleção (Shift+clique + marquee), arraste rígido de blocos, ciência de aba ativa, inspetor indica camada dona
-│   ├── LayerTabsBar.ts                    # NEW: abas por camada, scroll horizontal + auto-scroll, reordenação DnD nativa, botões prev/next, "+"
-│   └── ToastOverlay.ts                    # MODIFY (se necessário): mensagens de permissão do clipboard e feedback de colagem
+│   ├── TimelineView.ts                    # MODIFY: multi-seleção (Shift+clique + marquee + destaque primário), arraste rígido, cabeçalho da camada ativa, inspetor com resumo N>1 e banner "Ir para camada"
+│   ├── LayerTabsBar.ts                    # NEW: abas por camada, scroll horizontal + auto-scroll, duplo clique p/ renomear, menu contextual, reordenação DnD nativa com indicador vertical/Esc, botões ‹ › e "+"
+│   └── ToastOverlay.ts                    # MODIFY (se necessário): mensagens explícitas de clipboard, undo com label, ação "Desfazer" e permissão
 ├── mcp/
 │   ├── ShowSession.ts                     # MODIFY: duplicateLayer na sessão + remoção dos erros MAX_CUES_EXCEEDED
 │   └── createMcpServer.ts                 # MODIFY: tool 18 (duplicate_layer)
