@@ -68,7 +68,7 @@ describe('FireworkCatalog (Three.js-free pure domain)', () => {
 
   it('mirrors SHOW_LIMITS and sky coordinate guide accurately', () => {
     const catalog = getPyroLabCatalog();
-    expect(catalog.limits.maxCues).toBe(SHOW_LIMITS.MAX_CUES);
+    expect(catalog.limits).not.toHaveProperty('maxCues');
     expect(catalog.limits.minDurationSec).toBe(SHOW_LIMITS.MIN_DURATION_SEC);
     expect(catalog.limits.maxDurationSec).toBe(SHOW_LIMITS.MAX_DURATION_SEC);
     expect(catalog.limits.xRange).toEqual({

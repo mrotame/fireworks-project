@@ -642,6 +642,33 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     expect(a.cues[0].seed).toBe(b.cues[0].seed);
   });
 
+  it('round-trips shows larger than the old 2000-cue ceiling without rejection (FR-025)', () => {
+    const project = createDefaultShowProject('2026-12-22T00:00:00.000Z');
+    project.durationSec = SHOW_LIMITS.MAX_DURATION_SEC;
+    const trackId = project.tracks[0].id;
+    for (let i = 0; i < 2005; i++) {
+      project.cues.push({
+        id: `cue-big-${i}`,
+        trackId,
+        type: 'peony',
+        colorPalette: 'gold',
+        seed: 1 + (i % SHOW_LIMITS.MAX_SEED),
+        startTime: i * 0.5,
+        x: 0.5,
+        y: 0.4,
+      });
+    }
+    project.view.selectedCueIds = ['cue-big-2004'];
+
+    const buf = encodeFwFile(project);
+    const decoded = decodeFwFile(buf);
+    expect(decoded.cues).toHaveLength(2005);
+    expect(decoded.cues[2004].id).toBe('cue-big-2004');
+    expect(decoded.cues[2004].seed).toBe(1 + (2004 % SHOW_LIMITS.MAX_SEED));
+    // v6 adapter persists only the first selected id (wire unchanged until T023).
+    expect(decoded.view.selectedCueIds).toEqual(['cue-big-2004']);
+  });
+
   it('sanitizes Portuguese show titles into clean .fw filenames', () => {
     expect(buildFwFilename('Réveillon Copacabana 2026!')).toBe(
       'reveillon-copacabana-2026.fw'

@@ -324,7 +324,6 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     project.tracks.length >= project.layers.length &&
       project.tracks.length <= SHOW_LIMITS.MAX_TRACKS_BINARY
   );
-  assertData(project.cues.length <= SHOW_LIMITS.MAX_CUES);
 
   const rawHeight = Math.round(
     Number.isFinite(project.view.timelineHeightPx)
@@ -601,7 +600,6 @@ function decodePayloadV1(reader: BinaryReader): ShowProject {
   }
 
   const cueCount = reader.readUint32();
-  assertData(cueCount <= SHOW_LIMITS.MAX_CUES);
 
   const cues: ShowCue[] = [];
   const cueIds = new Set<string>();
@@ -804,7 +802,6 @@ function decodePayloadV2OrHigher(
   }
 
   const cueCount = reader.readUint32();
-  assertData(cueCount <= SHOW_LIMITS.MAX_CUES);
 
   const cues: ShowCue[] = [];
   const cueIds = new Set<string>();

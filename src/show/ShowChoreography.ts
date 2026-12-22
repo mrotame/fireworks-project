@@ -669,13 +669,6 @@ export function applyChoreographyToStore(
   }
 
   const drafts = expandChoreographyPattern(spec);
-  const currentCues = store.getProject().cues.length;
-  if (currentCues + drafts.length > SHOW_LIMITS.MAX_CUES) {
-    throw new ChoreographyValidationError(
-      'MAX_CUES_EXCEEDED',
-      `O padrão gera ${drafts.length} fogos, excedendo o limite de ${SHOW_LIMITS.MAX_CUES} fogos (atual: ${currentCues}).`
-    );
-  }
 
   const existingTrackIds = new Set(store.getTracksInLayer(layerId).map((t) => t.id));
   const createdCueIds: string[] = [];
@@ -706,8 +699,8 @@ export function applyChoreographyToStore(
     });
     if (!added) {
       throw new ChoreographyValidationError(
-        'MAX_CUES_EXCEEDED',
-        `Não foi possível inserir todos os fogos da coreografia (limite ${SHOW_LIMITS.MAX_CUES}).`
+        'INVALID_INPUT',
+        'Não foi possível inserir um fogo da coreografia (entrada inválida).'
       );
     }
     createdCueIds.push(added.id);

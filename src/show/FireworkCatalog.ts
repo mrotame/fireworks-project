@@ -70,7 +70,6 @@ export interface PyroLabCatalog {
     minDurationSec: number;
     maxDurationSec: number;
     defaultDurationSec: number;
-    maxCues: number;
     minLayers: number;
     minTracksPerLayer: number;
     xRange: { min: number; max: number };
@@ -607,7 +606,6 @@ export function getPyroLabCatalog(): PyroLabCatalog {
       minDurationSec: SHOW_LIMITS.MIN_DURATION_SEC,
       maxDurationSec: SHOW_LIMITS.MAX_DURATION_SEC,
       defaultDurationSec: SHOW_LIMITS.DEFAULT_DURATION_SEC,
-      maxCues: SHOW_LIMITS.MAX_CUES,
       minLayers: SHOW_LIMITS.MIN_LAYERS,
       minTracksPerLayer: SHOW_LIMITS.MIN_TRACKS_PER_LAYER,
       xRange: { min: SHOW_LIMITS.MIN_NORM_X, max: SHOW_LIMITS.MAX_NORM_X },

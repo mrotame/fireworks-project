@@ -1070,7 +1070,6 @@ export class ShowStore {
   // =========================================================================
 
   public addCue(input: AddCueInput): ShowCue | null {
-    if (this.project.cues.length >= SHOW_LIMITS.MAX_CUES) return null;
     if (!isValidFireworkType(input.type) || !isValidColorPalette(input.colorPalette)) {
       return null;
     }

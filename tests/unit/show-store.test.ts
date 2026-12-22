@@ -492,4 +492,21 @@ describe('ShowStore launch depth cascade (Feature 010)', () => {
     expect(store.getProject().settings.launchDepthCm).toBe(250);
     expect(store.getProject().layers[0].launchDepthCm).toBe(100000);
   });
+
+  it('accepts cues far beyond the old 2000-cue ceiling (FR-025)', () => {
+    const store = new ShowStore();
+    const trackId = store.getProject().tracks[0].id;
+    let accepted = 0;
+    for (let i = 0; i < 2001; i++) {
+      const cue = store.addCue({
+        trackId,
+        type: 'peony',
+        colorPalette: 'gold',
+        startTime: i,
+      });
+      if (cue) accepted++;
+    }
+    expect(accepted).toBe(2001);
+    expect(store.getProject().cues).toHaveLength(2001);
+  });
 });

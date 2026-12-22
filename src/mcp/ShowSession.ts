@@ -1048,15 +1048,6 @@ export class McpShowSession {
       );
     }
 
-    const currentTotal = this.store.getProject().cues.length;
-    if (currentTotal + input.cues.length > SHOW_LIMITS.MAX_CUES) {
-      throw new McpDomainError(
-        'MAX_CUES_EXCEEDED',
-        `Limite máximo de ${SHOW_LIMITS.MAX_CUES} fogos no show excedido (atual: ${currentTotal}, tentando adicionar: ${input.cues.length}).`,
-        'Remova alguns fogos antes de adicionar novos.'
-      );
-    }
-
     // Pre-validate all cues before mutating state (atomic batch validation)
     const validated = input.cues.map((item, idx) => {
       const type = validateFireworkTypeOrThrow(item.type);
@@ -1222,8 +1213,8 @@ export class McpShowSession {
 
       if (!added) {
         throw new McpDomainError(
-          'MAX_CUES_EXCEEDED',
-          `Não foi possível adicionar fogo (limite máximo de ${SHOW_LIMITS.MAX_CUES} fogos).`
+          'INVALID_INPUT',
+          'Não foi possível adicionar o fogo informado ao show.'
         );
       }
 
