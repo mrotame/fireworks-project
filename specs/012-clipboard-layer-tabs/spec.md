@@ -17,12 +17,13 @@
 - Q1 (`FR-017`): Ao trocar de aba de camada, o que acontece com a seleção de elementos ativa na camada anterior? → A: **Manter a seleção** — o inspetor passa a indicar a que camada o elemento selecionado pertence; a troca de aba nunca limpa a seleção.
 - Q2 (`FR-019`/US5): Ao colar uma cópia de camada inteira, os tempos dos elementos devem ser...? → A: **Clone fiel** — preserva os tempos absolutos originais da composição; a reancoragem relativa ao cursor de tempo vale apenas para a cópia de seleção de elementos.
 - Q3 (`FR-022`): Paridade MCP — incluir capacidade programática de duplicar camada inteira nesta feature? → A: **Sim** — ferramenta MCP dedicada que reaproveita a mesma operação de domínio da UI (1 chamada atômica). Demais decisões de paridade permanecem: encaixe headless na primeira camada visível (FR-020) e mecanismo de undo do bridge inalterado (FR-021).
+- Q4 (`FR-023`): Com a multi-seleção ativa, o que acontece com as operações já existentes — excluir (`Delete`/`Backspace`), duplicar (`Ctrl+D`) e arrastar para mover? → A: **Todas as operações agem sobre a seleção inteira**, inclusive arrastar/mover vários blocos de uma só vez (movimento rígido que preserva os espaçamentos relativos, respeitando a ocupação exclusiva de faixas na camada ativa).
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Seleção múltipla e cópia/cola de elementos na timeline (Priority: P1)
 
-No Planejador, o usuário seleciona um ou mais blocos da timeline e os copia com `Ctrl+C`, move o cursor de tempo e cola com `Ctrl+V`. A seleção múltipla funciona de duas formas: `shift` + clique adiciona/remove blocos individualmente, e arrastar o mouse sobre uma área vazia da timeline desenha um retângulo de seleção (marquee) que seleciona todos os blocos tocados. Todos os blocos selecionados ficam visualmente destacados. Ao colar, os elementos mantêm o espaçamento temporal relativo entre si, ancorados no instante do cursor, e são acomodados respeitando a ocupação exclusiva das faixas: blocos que se sobrepõem no tempo nunca dividem a mesma faixa; quando não há faixa livre suficiente, faixas novas são criadas dentro da camada de trabalho, sem jamais pular para outra camada. O usuário recebe um retorno discreto do resultado (ex.: "12 elementos colados em 3 faixas"). `Esc` ou clique em área vazia limpa a seleção.
+No Planejador, o usuário seleciona um ou mais blocos da timeline e os copia com `Ctrl+C`, move o cursor de tempo e cola com `Ctrl+V`. A seleção múltipla funciona de duas formas: `shift` + clique adiciona/remove blocos individualmente, e arrastar o mouse sobre uma área vazia da timeline desenha um retângulo de seleção (marquee) que seleciona todos os blocos tocados. Todos os blocos selecionados ficam visualmente destacados. Ao colar, os elementos mantêm o espaçamento temporal relativo entre si, ancorados no instante do cursor, e são acomodados respeitando a ocupação exclusiva das faixas: blocos que se sobrepõem no tempo nunca dividem a mesma faixa; quando não há faixa livre suficiente, faixas novas são criadas dentro da camada de trabalho, sem jamais pular para outra camada. O usuário recebe um retorno discreto do resultado (ex.: "12 elementos colados em 3 faixas"). As operações de edição já existentes passam a valer para todos os elementos selecionados: excluir (`Delete`/`Backspace`) e duplicar (`Ctrl+D`) atuam sobre o lote inteiro de uma só vez, e arrastar qualquer bloco da seleção move todos os demais rigidamente, preservando o espaçamento temporal relativo entre eles e respeitando a ocupação exclusiva de faixas dentro da mesma camada (Clarifications Q4). `Esc` ou clique em área vazia limpa a seleção.
 
 **Why this priority**: É o prerequisito de todo o resto (nada se copia sem seleção) e ataca diretamente a dor declarada: hoje não é possível copiar um ou mais elementos da timeline.
 
@@ -35,6 +36,8 @@ No Planejador, o usuário seleciona um ou mais blocos da timeline e os copia com
 3. **Given** há 4 blocos selecionados com espaamentos temporais distintos entre si, **When** o usuário move o cursor de tempo para outro instante e pressiona `Ctrl+V`, **Then** os 4 blocos são colados preservando exatamente os espaamentos relativos entre eles, ancorados no novo instante do cursor.
 4. **Given** os blocos colados se sobrepõem no tempo entre si, **When** o paste é executado, **Then** cada bloco sobreposto ocupa uma faixa própria dentro da mesma camada (criando faixas novas se necessário), sem sobreposição e sem migrar para outra camada.
 5. **Given** há uma seleção ativa, **When** o usuário pressiona `Esc` ou clica em área vazia da timeline, **Then** a seleção é limpa e o destaque visual desaparece.
+6. **Given** há 5 blocos selecionados, **When** o usuário pressiona `Delete`, **Then** os 5 blocos são excluídos de uma só vez e um único `Ctrl+Z` restaura todos (Clarifications Q4).
+7. **Given** há 3 blocos com espaçamentos temporais distintos selecionados, **When** o usuário arrasta um deles para outro instante e solta o botão, **Then** os 3 se movem juntos preservando os espaçamentos relativos; conflitos no destino são acomodados em faixas distintas da mesma camada (ocupação exclusiva), sem migrar para outra camada.
 
 ---
 
@@ -112,6 +115,7 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 ### Edge Cases
 
 - **Blocos colados que se sobrepõem no tempo**: paste de seleção com elementos sobrepostos deve acomodá-los em faixas distintas (ocupação exclusiva), criando faixas novas dentro da mesma camada — nunca sobrepondo nem pulando de camada.
+- **Arraste múltiplo com colisão no destino**: mover vários blocos selecionados para uma região já ocupada MUST redistribuir os conflitantes em faixas distintas da mesma camada (ocupação exclusiva), preservando o espaçamento relativo entre eles; nunca migra para outra camada e conta como uma única ação de desfazer.
 - **Clipboard com conteúdo não-PyroLab ou JSON corrompido/incompleto**: `Ctrl+V` não altera o show, informa discretamente e mantém a seleção anterior intacta.
 - **Valores válidos em formato porém fora dos limites do projeto** (seed, durações, coordenadas): corrigidos para os limites vigentes ou payload rejeitado com mensagem; nenhum estado inválido entra no show.
 - **Paste excedendo o limite máximo de elementos do projeto (2000)**: colagem parcial com feedback claro do que foi colado e do que excedeu — ou rejeição total, desde que a mensagem seja inequívoca (decidir na fase de plano, mantendo o show válido em qualquer caso).
@@ -136,6 +140,7 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 - **FR-004**: `Ctrl+V` MUST colar os elementos copiados ancorados no instante atual do cursor de tempo, preservando o espaçamento temporal relativo entre os elementos copiados.
 - **FR-005**: O paste MUST usar a primeira faixa livre da camada de trabalho (camada ativa na barra de abas), criando faixas novas quando necessário e NUNCA distribuindo elementos entre camadas diferentes; elementos colados que se sobrepõem no tempo MUST ocupar faixas distintas (ocupação exclusiva).
 - **FR-006**: O paste MUST respeitar todos os limites vigentes do projeto (máximo de elementos, durações, seed, coordenadas) e produzir feedback discreto do resultado da operação.
+- **FR-023**: Com uma ou mais seleções ativas, as operações de edição MUST agir sobre TODOS os elementos selecionados: excluir (`Delete`/`Backspace`), duplicar (`Ctrl+D`) e arrastar/mover. O movimento múltiplo MUST ser rígido (preservar o espaçamento temporal relativo entre os blocos) e MUST respeitar a ocupação exclusiva de faixas na camada ativa — elementos que ficarem sobrepostos no destino MUST ocupar faixas distintas, criadas quando necessário, sem migrar para outra camada. Cada operação em lote conta como uma única ação no histórico de desfazer (Clarifications Q4).
 
 **Desfazer global (US2)**
 
@@ -170,7 +175,7 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 
 ### Key Entities
 
-- **Seleção múltipla**: conjunto de blocos da timeline selecionados pelo usuário (via shift-clique e/ou marquee), restrito à camada exibida, com destaque visual próprio.
+- **Seleção múltipla**: conjunto de blocos da timeline selecionados pelo usuário (via shift-clique e/ou marquee), restrito à camada exibida, com destaque visual próprio; as operações de edição (excluir, duplicar, arrastar/mover) incidem sobre o conjunto inteiro como ação única de desfazer (FR-023).
 - **Payload de área de transferência**: texto JSON versionado que transporta conteúdo autoral entre janelas/aplicativos — envelope de identificação (app, formato, versão) + corpo (seleção de elementos ou camada inteira com faixas e configurações).
 - **Camada copiada**: instantâneo completo de uma camada (nome, visibilidade, profundidade própria, faixas, elementos e estrutura interna), regenerado com identificadores novos no paste.
 - **Aba/camada ativa**: estado de visão que define qual camada a timeline exibe e onde colagens/drops são acomodados; persistido no show e no arquivo `.fw`.
@@ -188,6 +193,7 @@ Com nenhum elemento selecionado, o usuário "clica na camada" (ativa sua aba) e 
 - **SC-006**: 100% dos arquivos `.fw` v1–v6 existentes abrem sem erros na nova versão; um show salvo com aba ativa restaura exatamente essa aba ao reabrir; arquivos antigos sem a informação assumem a primeira camada.
 - **SC-007**: A cópia de camada inteira reproduz 100% das configurações (nome, visibilidade, profundidade), da estrutura de faixas e de todos os elementos, verificável por inspeção e por ciclo salvar → reabrir; a camada de origem permanece com conteúdo idêntico após o paste, e a capacidade equivalente do MCP (duplicar camada, FR-022) produz resultado igual ao fluxo da interface.
 - **SC-008**: Nenhuma regressão nos fluxos existentes: Play Preview, Play Show com Loop, Modo Teste, marcadores no céu e drop da biblioteca continuam funcionando de forma idêntica ou com a única mudança esperada (alvo de drop/cola passando a ser a camada ativa).
+- **SC-009**: Com seleção de N blocos (N ≥ 3), excluir, duplicar e arrastar-mover executam sobre os N blocos em uma única ação de edição — um único `Ctrl+Z` restaura o lote inteiro em 100% dos testes.
 
 ## Assumptions
 
