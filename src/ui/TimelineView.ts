@@ -923,9 +923,13 @@ export class TimelineView {
   }
 
   private renderInspector(project: ShowProject): void {
-    const cue = project.view.selectedCueId
-      ? project.cues.find((c) => c.id === project.view.selectedCueId) ?? null
-      : null;
+    const selectedIds = project.view.selectedCueIds;
+    const cue =
+      selectedIds.length > 0
+        ? project.cues.find(
+            (c) => c.id === selectedIds[selectedIds.length - 1]
+          ) ?? null
+        : null;
 
     if (!cue) {
       this.inspectorEl.innerHTML = `<span class="tl-inspector-empty">Arraste um fogo para a timeline · Arraste o pico ou a borda direita para ajustar o tempo</span>`;
@@ -1380,11 +1384,11 @@ export class TimelineView {
       }
     }
 
-    const selectedId = project.view.selectedCueId;
+    const selectedIds = new Set(project.view.selectedCueIds);
     for (const cue of project.cues) {
       const lane = trackRowMap.get(cue.trackId);
       if (!lane) continue;
-      const clip = this.createClipElement(cue, zoom, cue.id === selectedId);
+      const clip = this.createClipElement(cue, zoom, selectedIds.has(cue.id));
       lane.appendChild(clip);
     }
   }

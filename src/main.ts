@@ -248,7 +248,7 @@ const playback = new ShowPlayback({
 
 const timeline = new TimelineView({
   onSelectCue: (cueId) => {
-    store.updateView({ selectedCueId: cueId });
+    store.updateView({ selectedCueIds: cueId === null ? [] : [cueId] });
   },
   onDropNewCue: (type, colorPalette, target, startTime, cueDurationSec) => {
     const trackId = store.findTrackInLayerForDrop(target, startTime, cueDurationSec);
@@ -454,7 +454,7 @@ const cueContextMenu = new CueContextMenu({
 
 const skyOverlay = new SkyStageOverlay({
   onSelectCue: (cueId) => {
-    store.updateView({ selectedCueId: cueId });
+    store.updateView({ selectedCueIds: cueId === null ? [] : [cueId] });
   },
   onMoveCueTarget: (cueId, nx, ny) => {
     store.updateCue(cueId, { x: nx, y: ny });
@@ -1591,7 +1591,7 @@ window.addEventListener('keydown', (e) => {
 
     if (e.key === 'Escape') {
       if (cameraController.isActive()) return;
-      store.updateView({ selectedCueId: null });
+      store.updateView({ selectedCueIds: [] });
       return;
     }
   }

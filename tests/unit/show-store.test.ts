@@ -32,7 +32,7 @@ describe('ShowStore', () => {
       playheadSec: 0,
       zoomPxPerSec: 64,
       snapEnabled: true,
-      selectedCueId: null,
+      selectedCueIds: [],
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     });
     expect(store.isDirty()).toBe(false);
@@ -214,13 +214,13 @@ describe('ShowStore', () => {
       colorPalette: 'gold',
       startTime: 1.0,
     })!;
-    expect(store.getProject().view.selectedCueId).toBe(c.id);
+    expect(store.getProject().view.selectedCueIds).toEqual([c.id]);
 
     // Non-force delete fails on populated track
     expect(store.removeTrack(t2, false)).toBe(false);
     // Force delete succeeds and clears selection
     expect(store.removeTrack(t2, true)).toBe(true);
-    expect(store.getProject().view.selectedCueId).toBeNull();
+    expect(store.getProject().view.selectedCueIds).toEqual([]);
     expect(store.getProject().cues.length).toBe(0);
 
     // Add a second layer with a cue
@@ -231,14 +231,14 @@ describe('ShowStore', () => {
       colorPalette: 'strontium',
       startTime: 2.0,
     })!;
-    expect(store.getProject().view.selectedCueId).toBe(c2.id);
+    expect(store.getProject().view.selectedCueIds).toEqual([c2.id]);
 
     // Non-force delete fails on populated layer; force delete cleans up layer, tracks, cues & selection
     expect(store.removeLayer(added.layer.id, false)).toBe(false);
     expect(store.removeLayer(added.layer.id, true)).toBe(true);
     expect(store.getProject().layers.length).toBe(1);
     expect(store.getProject().cues.length).toBe(0);
-    expect(store.getProject().view.selectedCueId).toBeNull();
+    expect(store.getProject().view.selectedCueIds).toEqual([]);
   });
 
   it('clamps timelineHeightPx, playheadSec, and snaps timestamps cleanly', () => {

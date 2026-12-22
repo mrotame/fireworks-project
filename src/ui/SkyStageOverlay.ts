@@ -397,12 +397,12 @@ export class SkyStageOverlay {
     const activeTrackIds = new Set(
       project.tracks.filter((t) => visibleLayerIds.has(t.layerId)).map((t) => t.id)
     );
-    const selectedId = project.view.selectedCueId;
+    const selectedIds = new Set(project.view.selectedCueIds);
 
     const visible: VisibleCueEntry[] = [];
     for (const cue of project.cues) {
       const layerVisible = activeTrackIds.has(cue.trackId);
-      const isSelected = cue.id === selectedId;
+      const isSelected = selectedIds.has(cue.id);
       if (isCueMarkerVisible(cue, layerVisible, playheadSec, isSelected)) {
         visible.push({ cue, layerVisible });
       }
@@ -414,8 +414,10 @@ export class SkyStageOverlay {
     project: ShowProject,
     entries: VisibleCueEntry[]
   ): string {
-    const selectedId = project.view.selectedCueId ?? '';
-    const sel = entries.find((e) => e.cue.id === selectedId);
+    const selectedIds = project.view.selectedCueIds;
+    const primaryId =
+      selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : '';
+    const sel = entries.find((e) => e.cue.id === primaryId);
     const selDepth = sel ? this.getCueDepth(sel.cue) : null;
     const selKey = sel
       ? `${sel.cue.type}:${sel.cue.x}:${sel.cue.y}:${sel.cue.seed}:${sel.cue.launchX ?? 'a'}:${sel.cue.launchAngleDeg ?? 'a'}:${sel.cue.swayIntensity ?? 'a'}:${sel.layerVisible ? 1 : 0}:${selDepth?.effectiveCm ?? ''}:${selDepth?.usesClassicScreenBase ? 1 : 0}`
@@ -426,7 +428,7 @@ export class SkyStageOverlay {
         return `${e.cue.id}:${e.layerVisible ? 1 : 0}:${d.effectiveCm}`;
       })
       .join(',');
-    return `${project.settings.scenario}|${depthSig}|${selectedId}|${selKey}`;
+    return `${project.settings.scenario}|${depthSig}|${selectedIds.join(',')}|${selKey}`;
   }
 
   private rebuildMarkers(project: ShowProject, entries: VisibleCueEntry[]): void {
@@ -437,12 +439,12 @@ export class SkyStageOverlay {
       this.container.appendChild(existingPreview);
     }
 
-    const selectedId = project.view.selectedCueId;
+    const selectedIds = new Set(project.view.selectedCueIds);
     const { rect, w, h } = this.getStageDimensions();
     const visibleBaseY = this.getVisibleBaseY(h);
 
     for (const { cue, layerVisible } of entries) {
-      const isSelected = cue.id === selectedId;
+      const isSelected = selectedIds.has(cue.id);
       const depth = this.getCueDepth(cue);
       if (isSelected) {
         if (hasRocketAscent(cue.type)) {

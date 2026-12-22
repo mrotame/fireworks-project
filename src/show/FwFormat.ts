@@ -398,7 +398,8 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   payload.writeFloat64(project.view.playheadSec);
   payload.writeFloat64(project.view.zoomPxPerSec);
   payload.writeUint16(timelineHeightPx);
-  payload.writeString(project.view.selectedCueId ?? '');
+  // T003 adapter (v6 wire unchanged until T023): v6 only stores one selected cue id.
+  payload.writeString(project.view.selectedCueIds[0] ?? '');
   payload.writeUint8(scenarioCode);
   if (customCamera !== undefined) {
     payload.writeFloat64(customCamera.x);
@@ -644,9 +645,11 @@ function decodePayloadV1(reader: BinaryReader): ShowProject {
 
   assertData(reader.remaining() === 0);
 
-  const selectedCueId = selectedCueRaw.length > 0 ? selectedCueRaw : null;
-  if (selectedCueId !== null) {
-    assertData(cueIds.has(selectedCueId));
+  // T003 adapter: v6 stores a single selected cue id → [raw] or [] (wire bytes unchanged).
+  const selectedCueIds: string[] = [];
+  if (selectedCueRaw.length > 0) {
+    assertData(cueIds.has(selectedCueRaw));
+    selectedCueIds.push(selectedCueRaw);
   }
 
   return {
@@ -667,7 +670,7 @@ function decodePayloadV1(reader: BinaryReader): ShowProject {
       playheadSec,
       zoomPxPerSec,
       snapEnabled: (boolFlags & FLAG_SNAP) !== 0,
-      selectedCueId,
+      selectedCueIds,
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     },
   };
@@ -907,9 +910,11 @@ function decodePayloadV2OrHigher(
   // Must consume payload completely with zero trailing junk bytes
   assertData(reader.remaining() === 0);
 
-  const selectedCueId = selectedCueRaw.length > 0 ? selectedCueRaw : null;
-  if (selectedCueId !== null) {
-    assertData(cueIds.has(selectedCueId));
+  // T003 adapter: v6 stores a single selected cue id → [raw] or [] (wire bytes unchanged).
+  const selectedCueIds: string[] = [];
+  if (selectedCueRaw.length > 0) {
+    assertData(cueIds.has(selectedCueRaw));
+    selectedCueIds.push(selectedCueRaw);
   }
 
   return {
@@ -934,7 +939,7 @@ function decodePayloadV2OrHigher(
       playheadSec,
       zoomPxPerSec,
       snapEnabled: (boolFlags & FLAG_SNAP) !== 0,
-      selectedCueId,
+      selectedCueIds,
       timelineHeightPx,
     },
   };

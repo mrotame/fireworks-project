@@ -208,7 +208,7 @@ export function createDefaultShowProject(
       playheadSec: 0,
       zoomPxPerSec: SHOW_LIMITS.DEFAULT_ZOOM_PX_PER_SEC,
       snapEnabled: true,
-      selectedCueId: null,
+      selectedCueIds: [],
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     },
   };
@@ -246,7 +246,13 @@ export function cloneShowProject(project: ShowProject): ShowProject {
     })),
     tracks: project.tracks.map((t) => ({ ...t })),
     cues: project.cues.map((c) => ({ ...c })),
-    view: { ...project.view },
+    view: {
+      ...project.view,
+      // Defensive normalization: legacy/remote projects may lack the array (T003 migration).
+      selectedCueIds: Array.isArray(project.view.selectedCueIds)
+        ? [...project.view.selectedCueIds]
+        : [],
+    },
   };
 }
 
@@ -587,14 +593,31 @@ export class ShowStore {
       this.project.view.snapEnabled = patch.snapEnabled;
       changed = true;
     }
-    if (patch.selectedCueId !== undefined) {
-      const validId =
-        patch.selectedCueId !== null &&
-        this.project.cues.some((c) => c.id === patch.selectedCueId)
-          ? patch.selectedCueId
-          : null;
-      if (validId !== this.project.view.selectedCueId) {
-        this.project.view.selectedCueId = validId;
+    if (patch.selectedCueIds !== undefined) {
+      const cueIdSet = new Set(this.project.cues.map((c) => c.id));
+      const next = patch.selectedCueIds.filter((id) => cueIdSet.has(id));
+      const current = this.project.view.selectedCueIds;
+      if (
+        next.length !== current.length ||
+        next.some((id, idx) => id !== current[idx])
+      ) {
+        this.project.view.selectedCueIds = next;
+        changed = true;
+      }
+    }
+    if ('activeLayerId' in patch) {
+      const requested = patch.activeLayerId;
+      const nextActive =
+        requested !== undefined &&
+        this.project.layers.some((l) => l.id === requested)
+          ? requested
+          : undefined;
+      if (nextActive !== this.project.view.activeLayerId) {
+        if (nextActive === undefined) {
+          delete this.project.view.activeLayerId;
+        } else {
+          this.project.view.activeLayerId = nextActive;
+        }
         changed = true;
       }
     }
@@ -762,11 +785,10 @@ export class ShowStore {
         }
         return true;
       });
-      if (
-        this.project.view.selectedCueId &&
-        removedCueIds.has(this.project.view.selectedCueId)
-      ) {
-        this.project.view.selectedCueId = null;
+      if (removedCueIds.size > 0) {
+        this.project.view.selectedCueIds = this.project.view.selectedCueIds.filter(
+          (id) => !removedCueIds.has(id)
+        );
       }
     }
 
@@ -846,11 +868,10 @@ export class ShowStore {
         }
         return true;
       });
-      if (
-        this.project.view.selectedCueId &&
-        removedIds.has(this.project.view.selectedCueId)
-      ) {
-        this.project.view.selectedCueId = null;
+      if (removedIds.size > 0) {
+        this.project.view.selectedCueIds = this.project.view.selectedCueIds.filter(
+          (id) => !removedIds.has(id)
+        );
       }
     }
 
@@ -1116,7 +1137,7 @@ export class ShowStore {
     const resolvedDuration = input.cueDurationSec ?? resolveCueTiming(cue).totalDurationSec;
     this.project.cues.push(cue);
     this.ensureDurationFits(cue.startTime, resolvedDuration);
-    this.project.view.selectedCueId = cue.id;
+    this.project.view.selectedCueIds = [cue.id];
     this.touch();
     this.emit();
     return cue;
@@ -1460,17 +1481,35 @@ export class ShowStore {
     const idx = this.project.cues.findIndex((c) => c.id === cueId);
     if (idx < 0) return false;
     this.project.cues.splice(idx, 1);
-    if (this.project.view.selectedCueId === cueId) {
-      this.project.view.selectedCueId = null;
-    }
+    this.project.view.selectedCueIds = this.project.view.selectedCueIds.filter(
+      (id) => id !== cueId
+    );
     this.touch();
     this.emit();
     return true;
   }
 
+  /** Primary selection = last existing selected id (stable order, FR-013). */
+  public getPrimarySelectedCue(): ShowCue | null {
+    const ids = this.project.view.selectedCueIds;
+    if (ids.length === 0) return null;
+    return this.project.cues.find((c) => c.id === ids[ids.length - 1]) ?? null;
+  }
+
+  public isSelected(cueId: string): boolean {
+    return this.project.view.selectedCueIds.includes(cueId);
+  }
+
+  /** Active layer tab with first-canonical-layer fallback; never part of undo (R2). */
+  public getActiveLayerId(): string | null {
+    const active = this.project.view.activeLayerId;
+    if (active !== undefined && this.project.layers.some((l) => l.id === active)) {
+      return active;
+    }
+    return this.project.layers.length > 0 ? this.project.layers[0].id : null;
+  }
+
   public getSelectedCue(): ShowCue | null {
-    const id = this.project.view.selectedCueId;
-    if (!id) return null;
-    return this.project.cues.find((c) => c.id === id) ?? null;
+    return this.getPrimarySelectedCue();
   }
 }

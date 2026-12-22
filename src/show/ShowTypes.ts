@@ -82,7 +82,10 @@ export interface TimelineViewState {
   playheadSec: number;
   zoomPxPerSec: number;
   snapEnabled: boolean;
-  selectedCueId: string | null;
+  /** Selected cue ids in stable order; last element = primary selection; empty = no selection (FR-013). */
+  selectedCueIds: string[];
+  /** Active layer tab id; undefined/unknown falls back to the first canonical layer; never part of undo (R2/FR-024). */
+  activeLayerId?: string;
   timelineHeightPx: number;
 }
 

@@ -82,7 +82,7 @@ function makeRichV2Project(): ShowProject {
     playheadSec: 12.5,
     zoomPxPerSec: 96.25,
     snapEnabled: false,
-    selectedCueId: 'cue-3',
+    selectedCueIds: ['cue-3'],
     timelineHeightPx: 384,
   };
   return base;
@@ -213,7 +213,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       playheadSec: 3.25,
       zoomPxPerSec: 80,
       snapEnabled: true,
-      selectedCueId: 'cue-v1-1',
+      selectedCueIds: ['cue-v1-1'],
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     });
 
