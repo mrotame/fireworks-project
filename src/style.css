@@ -1929,29 +1929,29 @@ select:focus-visible,
   z-index: 6;
 }
 
-/* Layer Header Row (32px) */
-.tl-layer-header {
-  height: 32px;
-  padding: 0 6px;
+/* Compact Active-Layer Header Bar (T019 / FR-013) */
+.tl-active-layer-bar {
+  min-height: 30px;
+  flex: 0 0 auto;
+  padding: 0 8px;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   background: var(--surface-layer);
   border-bottom: 1px solid var(--border-divider);
   font-size: 11.5px;
   color: var(--text-primary);
 }
 
-.tl-layer-header.layer-hidden {
+.tl-active-layer-bar.layer-hidden {
   opacity: 0.55;
 }
 
-.tl-layer-header.layer-hidden .tl-layer-name {
+.tl-active-layer-bar.layer-hidden .tl-layer-name {
   text-decoration: line-through;
   color: var(--text-muted);
 }
 
-.tl-layer-chevron,
 .tl-layer-eye {
   width: 22px;
   height: 22px;
@@ -1967,20 +1967,14 @@ select:focus-visible,
   transition: background 0.12s ease, color 0.12s ease, transform 0.14s ease;
 }
 
-.tl-layer-chevron:hover,
 .tl-layer-eye:hover {
   background: var(--surface-control-hover);
   color: var(--text-primary);
 }
 
-.tl-layer-chevron svg,
 .tl-layer-eye svg {
   width: 13px;
   height: 13px;
-}
-
-.tl-layer-chevron.collapsed svg {
-  transform: rotate(-90deg);
 }
 
 .tl-layer-eye.active {
@@ -2180,31 +2174,6 @@ select:focus-visible,
     rgba(255, 255, 255, 0.038) 1px,
     transparent 1px
   );
-}
-
-.tl-lane-layer-band {
-  position: relative;
-  height: 32px;
-  background: var(--surface-layer);
-  border-bottom: 1px solid var(--border-divider);
-  display: flex;
-  align-items: center;
-  padding-left: 10px;
-}
-
-.tl-lane-layer-band.layer-hidden {
-  background: rgba(255, 255, 255, 0.015);
-}
-
-.tl-layer-band-info {
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--text-muted);
-  background: var(--surface-recessed);
-  border: 1px solid var(--border-divider);
-  border-radius: 5px;
-  padding: 2px 7px;
-  pointer-events: none;
 }
 
 .tl-lane {
@@ -3102,12 +3071,11 @@ select:focus-visible,
     line-height: 1.3;
   }
 
-  .tl-layer-header {
-    padding: 0 4px;
-    gap: 2px;
+  .tl-active-layer-bar {
+    padding: 0 5px;
+    gap: 3px;
   }
 
-  .tl-layer-chevron,
   .tl-layer-eye {
     width: 20px;
     height: 20px;

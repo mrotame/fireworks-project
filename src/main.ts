@@ -530,12 +530,9 @@ const timeline = new TimelineView({
     const captured = captureGestureEdit('renomear camada');
     if (!store.renameLayer(layerId, name)) discardGestureCapture(captured);
   },
-  onToggleLayerCollapsed: (layerId) => {
-    const layer = store.getLayerById(layerId);
-    if (!layer) return;
-    captureGestureEdit(layer.collapsed ? 'expandir camada' : 'recolher camada');
-    store.toggleLayerCollapsed(layerId);
-  },
+  // T019: onToggleLayerCollapsed removido do timeline — o recolher por camada
+  // perdeu função com uma camada exibida por vez (FR-013). O store mantém
+  // toggleLayerCollapsed para compatibilidade (.fw + MCP).
   onToggleLayerVisible: (layerId) => {
     const layer = store.getLayerById(layerId);
     if (!layer) return;
@@ -1017,7 +1014,13 @@ const sidebar = new Sidebar({
         altKey
       );
       const dur = estimateTotalDuration(payload.type, picked.ny);
-      const alloc = store.findTrackForSkyDrop(startTime, dur);
+      // T020 / FR-005 (regra unificada): o drop da biblioteca pelo céu mira a
+      // CAMADA ATIVA da aba — cria faixa se necessário, sem pular camadas.
+      const alloc = store.findTrackForSkyDrop(
+        startTime,
+        dur,
+        store.getActiveLayerId() ?? undefined
+      );
       const captured = captureGestureEdit('adicionar elemento no céu');
       if (
         !store.addCue({
@@ -1034,12 +1037,10 @@ const sidebar = new Sidebar({
       ) {
         discardGestureCapture(captured);
       }
-      if (alloc.fellBackToHiddenLayer) {
-        toast.showToast(
-          'Todas as camadas estavam ocultas: fogo inserido na primeira camada.',
-          'info'
-        );
-      }
+      // Sem toast de fallback: com a regra unificada (T020) o drop sempre mira
+      // a camada ativa — se ela está oculta, o fogo permanece nela, e soltar
+      // em camada oculta é permitido por escolha explícita da aba (spec
+      // Assumptions; os marcadores no céu mantêm o selo "Camada oculta").
     }
   },
   onDragCancel: () => {

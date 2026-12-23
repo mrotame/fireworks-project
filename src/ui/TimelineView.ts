@@ -63,7 +63,10 @@ export interface TimelineViewCallbacks {
   onToggleSnap(enabled: boolean): void;
   onAddLayer(): void;
   onRenameLayer(layerId: string, name: string): void;
-  onToggleLayerCollapsed(layerId: string): void;
+  // T019: onToggleLayerCollapsed was removed — per-layer collapse lost its
+  // function with a single layer displayed at a time (FR-013 / spec
+  // Assumptions). The `collapsed` field remains in the .fw format and the
+  // store method for compatibility (MCP still uses it).
   onToggleLayerVisible(layerId: string): void;
   onChangeLayerLaunchDepth?(layerId: string, depthCm: number | null): void;
   onStartVisualLayerDepthDrag?(layerId: string): void;
@@ -75,18 +78,19 @@ export interface TimelineViewCallbacks {
   onResizeTimelineHeight(heightPx: number, commit: boolean): void;
 }
 
-type TimelineRow =
-  | { kind: 'layer'; layer: ShowLayer; topPx: number; heightPx: number }
-  | {
-      kind: 'track';
-      layer: ShowLayer;
-      track: ShowTrack;
-      topPx: number;
-      heightPx: number;
-    };
+/**
+ * One rendered timeline row. Feature 012 / T020: the planner timeline shows
+ * ONLY the active layer, so rows are track-only — the old per-layer header
+ * row and lane band were replaced by the compact active-layer bar (FR-013).
+ */
+interface TimelineRow {
+  layer: ShowLayer;
+  track: ShowTrack;
+  topPx: number;
+  heightPx: number;
+}
 
 const PRESET_MAP = new Map(FIREWORK_PRESETS.map((p) => [p.id, p]));
-const LAYER_ROW_HEIGHT = 32;
 const TRACK_ROW_HEIGHT = 46;
 const RULER_HEIGHT = 24;
 
@@ -109,13 +113,13 @@ function escapeHtml(text: string): string {
 
 const EYE_OPEN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>`;
 const EYE_OFF_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
-const CHEVRON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 
 export class TimelineView {
   private readonly container: HTMLElement;
   private readonly callbacks: TimelineViewCallbacks;
 
   private resizeHandleEl!: HTMLDivElement;
+  private activeLayerBarEl!: HTMLDivElement;
   private trackLabelsEl!: HTMLDivElement;
   private scrollEl!: HTMLDivElement;
   private canvasAreaEl!: HTMLDivElement;
@@ -241,6 +245,8 @@ export class TimelineView {
         </div>
       </div>
 
+      <div class="tl-active-layer-bar" id="tl-active-layer-bar"></div>
+
       <div class="tl-body">
         <div class="tl-track-labels" id="tl-track-labels"></div>
         <div class="tl-scroll" id="tl-scroll">
@@ -260,6 +266,7 @@ export class TimelineView {
     `;
 
     this.resizeHandleEl = document.getElementById('tl-resize-handle') as HTMLDivElement;
+    this.activeLayerBarEl = document.getElementById('tl-active-layer-bar') as HTMLDivElement;
     this.trackLabelsEl = document.getElementById('tl-track-labels') as HTMLDivElement;
     this.scrollEl = document.getElementById('tl-scroll') as HTMLDivElement;
     this.canvasAreaEl = document.getElementById('tl-canvas-area') as HTMLDivElement;
@@ -588,8 +595,7 @@ export class TimelineView {
       const target = e.target as HTMLElement;
       if (
         target === this.lanesEl ||
-        target.classList.contains('tl-lane') ||
-        target.classList.contains('tl-lane-layer-band')
+        target.classList.contains('tl-lane')
       ) {
         e.preventDefault();
         this.marqueeDrag = {
@@ -711,13 +717,15 @@ export class TimelineView {
   private resolveTargetTrackFromY(clientY: number): string | null {
     if (!this.currentProject) return null;
     const row = this.hitTestRow(clientY);
-    if (!row) return this.currentProject.tracks[0]?.id ?? null;
-    if (row.kind === 'track') return row.layer.collapsed ? null : row.track.id;
-    if (row.layer.collapsed) return null;
-    const firstInLayer = this.currentProject.tracks.find(
-      (t) => t.layerId === row.layer.id
+    // T020: rows are tracks of the active layer only — no collapsed/lane-band
+    // branch anymore (one layer displayed at a time, FR-012).
+    if (row) return row.track.id;
+    const activeLayer = this.resolveActiveLayer(this.currentProject);
+    if (!activeLayer) return this.currentProject.tracks[0]?.id ?? null;
+    return (
+      this.currentProject.tracks.find((t) => t.layerId === activeLayer.id)?.id ??
+      null
     );
-    return firstInLayer?.id ?? this.currentProject.tracks[0]?.id ?? null;
   }
 
   private isInsideDropZone(clientX: number, clientY: number): boolean {
@@ -981,11 +989,9 @@ export class TimelineView {
     const zoom = this.currentProject.view.zoomPxPerSec;
     const hex = resolveCueColorHex(this.extDragType, this.extDragColor);
 
-    const ghostTop =
-      row.kind === 'track'
-        ? RULER_HEIGHT + row.topPx + 4
-        : RULER_HEIGHT + row.topPx + 2;
-    const ghostHeight = row.kind === 'track' ? TRACK_ROW_HEIGHT - 8 : LAYER_ROW_HEIGHT - 4;
+    // T020: track-only rows — the ghost always matches a track lane.
+    const ghostTop = RULER_HEIGHT + row.topPx + 4;
+    const ghostHeight = TRACK_ROW_HEIGHT - 8;
 
     this.dropGhostEl.hidden = false;
     this.dropGhostEl.style.left = `${time * zoom}px`;
@@ -1011,12 +1017,15 @@ export class TimelineView {
       altKey
     );
     const row = this.hitTestRow(clientY);
-    const target: TimelineDropTarget =
-      row?.kind === 'track'
-        ? { trackId: row.track.id, layerId: row.layer.id }
-        : row?.kind === 'layer'
-          ? { layerId: row.layer.id }
-          : { trackId: this.currentProject.tracks[0]?.id };
+    // T020 / FR-005: drops land inside the ACTIVE layer — a rendered row is
+    // always that layer's track; with no rows (empty active layer) the store
+    // allocates/creates a track inside the same layer, never across layers.
+    const activeLayer = this.resolveActiveLayer(this.currentProject);
+    const target: TimelineDropTarget = row
+      ? { trackId: row.track.id, layerId: row.layer.id }
+      : activeLayer
+        ? { layerId: activeLayer.id }
+        : {};
 
     const dur = estimateTotalDuration(type, 0.28);
     this.callbacks.onDropNewCue(type, color, target, time, dur);
@@ -1047,28 +1056,40 @@ export class TimelineView {
   // Main Render Pipeline
   // =========================================================================
 
+  /**
+   * Active layer resolution mirroring ShowStore.getActiveLayerId (FR-015 /
+   * data-model §1): an unknown/removed `view.activeLayerId` falls back to the
+   * first canonical layer. Never mutates the view — pure read for rendering.
+   */
+  private resolveActiveLayer(project: ShowProject): ShowLayer | null {
+    const requested = project.view.activeLayerId;
+    if (requested !== undefined && project.layers.some((l) => l.id === requested)) {
+      return project.layers.find((l) => l.id === requested) ?? null;
+    }
+    return project.layers[0] ?? null;
+  }
+
   private computeVisibleRows(project: ShowProject): {
     rows: TimelineRow[];
     totalHeight: number;
   } {
+    // T020 / FR-012: the planner timeline shows ONLY the active layer —
+    // one track row per track of that layer, in canonical order. Collapsed
+    // state no longer hides rows (one layer at a time makes it meaningless;
+    // the field stays in the .fw format for compatibility).
+    const layer = this.resolveActiveLayer(project);
     const rows: TimelineRow[] = [];
     let y = 0;
-
-    for (const layer of project.layers) {
-      rows.push({ kind: 'layer', layer, topPx: y, heightPx: LAYER_ROW_HEIGHT });
-      y += LAYER_ROW_HEIGHT;
-      if (!layer.collapsed) {
-        const layerTracks = project.tracks.filter((t) => t.layerId === layer.id);
-        for (const track of layerTracks) {
-          rows.push({
-            kind: 'track',
-            layer,
-            track,
-            topPx: y,
-            heightPx: TRACK_ROW_HEIGHT,
-          });
-          y += TRACK_ROW_HEIGHT;
-        }
+    if (layer) {
+      const layerTracks = project.tracks.filter((t) => t.layerId === layer.id);
+      for (const track of layerTracks) {
+        rows.push({
+          layer,
+          track,
+          topPx: y,
+          heightPx: TRACK_ROW_HEIGHT,
+        });
+        y += TRACK_ROW_HEIGHT;
       }
     }
 
@@ -1098,6 +1119,7 @@ export class TimelineView {
     )}%`;
 
     this.renderInspector(project);
+    this.renderActiveLayerBar(project);
     this.renderTrackLabels(project, rows);
 
     this.canvasAreaEl.style.width = `${totalWidth}px`;
@@ -1358,151 +1380,149 @@ export class TimelineView {
   }
 
   private renderTrackLabels(project: ShowProject, rows: TimelineRow[]): void {
-    this.trackLabelsEl.innerHTML = `<div class="tl-corner-spacer">Camadas / Faixas</div>`;
+    this.trackLabelsEl.innerHTML = `<div class="tl-corner-spacer">Faixas</div>`;
+
+    // T020: track-only labels — the active layer's controls live in the
+    // compact bar above (renderActiveLayerBar), not per row.
+    for (const row of rows) {
+      const { track, layer } = row;
+      const trackCountInLayer = project.tracks.filter(
+        (t) => t.layerId === layer.id
+      ).length;
+      const canDeleteTrack = trackCountInLayer > SHOW_LIMITS.MIN_TRACKS_PER_LAYER;
+
+      const el = document.createElement('div');
+      el.className = 'tl-track-label';
+      if (!layer.visible) el.classList.add('layer-hidden');
+      el.dataset.trackId = track.id;
+
+      el.innerHTML = `
+        <span class="tl-track-indent" aria-hidden="true"></span>
+        <span class="tl-track-name" title="${escapeHtml(track.name)} — duplo clique para renomear">${escapeHtml(track.name)}</span>
+        <button
+          type="button"
+          class="tl-row-btn tl-row-del"
+          title="${canDeleteTrack ? `Excluir ${escapeHtml(track.name)}` : 'Cada camada precisa de pelo menos 1 faixa'}"
+          aria-label="Excluir ${escapeHtml(track.name)}"
+          ${canDeleteTrack ? '' : 'disabled'}
+        >×</button>
+      `;
+
+      const nameSpan = el.querySelector<HTMLSpanElement>('.tl-track-name')!;
+      nameSpan.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        this.startInlineRename(nameSpan, track.name, (nextName) => {
+          this.callbacks.onRenameTrack(track.id, nextName);
+        });
+      });
+      el.querySelector<HTMLButtonElement>('.tl-row-del')!.addEventListener(
+        'click',
+        () => {
+          if (canDeleteTrack) {
+            this.callbacks.onRemoveTrack(track.id);
+          }
+        }
+      );
+
+      this.trackLabelsEl.appendChild(el);
+    }
+  }
+
+  /**
+   * T019 / FR-013: compact header bar for the ACTIVE layer, above the track
+   * rows — visibility (eye), inline rename (double click), per-layer launch
+   * depth in cm (reuses the existing popover + visual drag mode), add track
+   * and delete. Per-layer collapse is gone from the UI (one layer displayed
+   * at a time; the field stays in the .fw format for compatibility).
+   */
+  private renderActiveLayerBar(project: ShowProject): void {
+    const layer = this.resolveActiveLayer(project);
+    if (!layer) {
+      this.activeLayerBarEl.innerHTML = '';
+      return;
+    }
 
     const canDeleteLayer = project.layers.length > SHOW_LIMITS.MIN_LAYERS;
-    const trackCountByLayer = new Map<string, number>();
-    for (const t of project.tracks) {
-      trackCountByLayer.set(t.layerId, (trackCountByLayer.get(t.layerId) ?? 0) + 1);
-    }
+    const trackCount = project.tracks.filter(
+      (t) => t.layerId === layer.id
+    ).length;
+    const resolvedDepth = resolveLayerLaunchDepth(project, layer);
+    const depthIsFixed = resolvedDepth.mode === 'fixed';
+    const depthChipLabel = depthIsFixed
+      ? `${resolvedDepth.effectiveCm}cm`
+      : 'Proj.';
+    const depthChipTitle = depthIsFixed
+      ? `Profundidade própria da camada: ${formatLaunchDepthCm(resolvedDepth.effectiveCm)} — clique para editar ou arrastar no palco`
+      : `Herdando profundidade do projeto (${formatLaunchDepthCm(resolvedDepth.effectiveCm)}) — clique para personalizar esta camada`;
 
-    for (const row of rows) {
-      if (row.kind === 'layer') {
-        const { layer } = row;
-        const el = document.createElement('div');
-        el.className = 'tl-layer-header';
-        if (layer.collapsed) el.classList.add('collapsed');
-        if (!layer.visible) el.classList.add('layer-hidden');
-        el.dataset.layerId = layer.id;
+    this.activeLayerBarEl.innerHTML = `
+      <button
+        type="button"
+        class="tl-layer-eye ${layer.visible ? 'active' : 'off'}"
+        title="${layer.visible ? 'Desativar / ocultar camada na reprodução' : 'Ativar camada na reprodução'}"
+        aria-label="${layer.visible ? 'Ocultar' : 'Mostrar'} camada ${escapeHtml(layer.name)}"
+        aria-pressed="${layer.visible ? 'true' : 'false'}"
+      >${layer.visible ? EYE_OPEN_SVG : EYE_OFF_SVG}</button>
 
-        const trackCount = trackCountByLayer.get(layer.id) ?? 0;
-        const resolvedDepth = resolveLayerLaunchDepth(project, layer);
-        const depthIsFixed = resolvedDepth.mode === 'fixed';
-        const depthChipLabel = depthIsFixed
-          ? `${resolvedDepth.effectiveCm}cm`
-          : 'Proj.';
-        const depthChipTitle = depthIsFixed
-          ? `Profundidade própria da camada: ${formatLaunchDepthCm(resolvedDepth.effectiveCm)} — clique para editar ou arrastar no palco`
-          : `Herdando profundidade do projeto (${formatLaunchDepthCm(resolvedDepth.effectiveCm)}) — clique para personalizar esta camada`;
+      <span class="tl-layer-name" title="${escapeHtml(layer.name)} (${trackCount} faixa${trackCount === 1 ? '' : 's'}) — duplo clique para renomear">${escapeHtml(layer.name)}</span>
 
-        el.innerHTML = `
-          <button
-            type="button"
-            class="tl-layer-chevron ${layer.collapsed ? 'collapsed' : ''}"
-            title="${layer.collapsed ? 'Expandir camada' : 'Recolher camada'}"
-            aria-label="${layer.collapsed ? 'Expandir' : 'Recolher'} ${escapeHtml(layer.name)}"
-            aria-expanded="${layer.collapsed ? 'false' : 'true'}"
-          >${CHEVRON_SVG}</button>
+      <button
+        type="button"
+        class="tl-layer-depth-btn${depthIsFixed ? ' is-fixed' : ''}"
+        title="${escapeHtml(depthChipTitle)}"
+        aria-label="Profundidade da camada ${escapeHtml(layer.name)}: ${escapeHtml(depthChipLabel)}"
+      >${depthChipLabel}</button>
 
-          <button
-            type="button"
-            class="tl-layer-eye ${layer.visible ? 'active' : 'off'}"
-            title="${layer.visible ? 'Desativar / ocultar camada na reprodução' : 'Ativar camada na reprodução'}"
-            aria-label="${layer.visible ? 'Ocultar' : 'Mostrar'} camada ${escapeHtml(layer.name)}"
-            aria-pressed="${layer.visible ? 'true' : 'false'}"
-          >${layer.visible ? EYE_OPEN_SVG : EYE_OFF_SVG}</button>
+      <div class="tl-row-actions">
+        <button
+          type="button"
+          class="tl-row-btn tl-add-track-btn"
+          title="Adicionar faixa em ${escapeHtml(layer.name)}"
+          aria-label="Adicionar faixa em ${escapeHtml(layer.name)}"
+        >+</button>
+        <button
+          type="button"
+          class="tl-row-btn tl-row-del"
+          title="${canDeleteLayer ? `Excluir camada ${escapeHtml(layer.name)}` : 'O show precisa manter pelo menos 1 camada'}"
+          aria-label="Excluir camada ${escapeHtml(layer.name)}"
+          ${canDeleteLayer ? '' : 'disabled'}
+        >×</button>
+      </div>
+    `;
 
-          <span class="tl-layer-name" title="${escapeHtml(layer.name)} (${trackCount} faixa${trackCount === 1 ? '' : 's'}) — duplo clique para renomear">${escapeHtml(layer.name)}</span>
+    this.activeLayerBarEl.classList.toggle('layer-hidden', !layer.visible);
 
-          <button
-            type="button"
-            class="tl-layer-depth-btn${depthIsFixed ? ' is-fixed' : ''}"
-            title="${escapeHtml(depthChipTitle)}"
-            aria-label="Profundidade da camada ${escapeHtml(layer.name)}: ${escapeHtml(depthChipLabel)}"
-          >${depthChipLabel}</button>
-
-          <div class="tl-row-actions">
-            <button
-              type="button"
-              class="tl-row-btn tl-add-track-btn"
-              title="Adicionar faixa em ${escapeHtml(layer.name)}"
-              aria-label="Adicionar faixa em ${escapeHtml(layer.name)}"
-            >+</button>
-            <button
-              type="button"
-              class="tl-row-btn tl-row-del"
-              title="${canDeleteLayer ? `Excluir camada ${escapeHtml(layer.name)}` : 'O show precisa manter pelo menos 1 camada'}"
-              aria-label="Excluir camada ${escapeHtml(layer.name)}"
-              ${canDeleteLayer ? '' : 'disabled'}
-            >×</button>
-          </div>
-        `;
-
-        el.querySelector<HTMLButtonElement>('.tl-layer-chevron')!.addEventListener(
-          'click',
-          () => this.callbacks.onToggleLayerCollapsed(layer.id)
-        );
-        el.querySelector<HTMLButtonElement>('.tl-layer-eye')!.addEventListener(
-          'click',
-          () => this.callbacks.onToggleLayerVisible(layer.id)
-        );
-        const depthBtn = el.querySelector<HTMLButtonElement>('.tl-layer-depth-btn')!;
-        depthBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.openLayerDepthPopover(layer, depthBtn);
-        });
-        const nameSpan = el.querySelector<HTMLSpanElement>('.tl-layer-name')!;
-        nameSpan.addEventListener('dblclick', (e) => {
-          e.stopPropagation();
-          this.startInlineRename(nameSpan, layer.name, (nextName) => {
-            this.callbacks.onRenameLayer(layer.id, nextName);
-          });
-        });
-        el.querySelector<HTMLButtonElement>('.tl-add-track-btn')!.addEventListener(
-          'click',
-          () => this.callbacks.onAddTrack(layer.id)
-        );
-        el.querySelector<HTMLButtonElement>('.tl-row-del')!.addEventListener(
-          'click',
-          () => {
-            if (canDeleteLayer) {
-              this.callbacks.onRemoveLayer(layer.id);
-            }
-          }
-        );
-
-        this.trackLabelsEl.appendChild(el);
-      } else {
-        const { track, layer } = row;
-        const canDeleteTrack =
-          (trackCountByLayer.get(layer.id) ?? 0) > SHOW_LIMITS.MIN_TRACKS_PER_LAYER;
-
-        const el = document.createElement('div');
-        el.className = 'tl-track-label';
-        if (!layer.visible) el.classList.add('layer-hidden');
-        el.dataset.trackId = track.id;
-
-        el.innerHTML = `
-          <span class="tl-track-indent" aria-hidden="true"></span>
-          <span class="tl-track-name" title="${escapeHtml(track.name)} — duplo clique para renomear">${escapeHtml(track.name)}</span>
-          <button
-            type="button"
-            class="tl-row-btn tl-row-del"
-            title="${canDeleteTrack ? `Excluir ${escapeHtml(track.name)}` : 'Cada camada precisa de pelo menos 1 faixa'}"
-            aria-label="Excluir ${escapeHtml(track.name)}"
-            ${canDeleteTrack ? '' : 'disabled'}
-          >×</button>
-        `;
-
-        const nameSpan = el.querySelector<HTMLSpanElement>('.tl-track-name')!;
-        nameSpan.addEventListener('dblclick', (e) => {
-          e.stopPropagation();
-          this.startInlineRename(nameSpan, track.name, (nextName) => {
-            this.callbacks.onRenameTrack(track.id, nextName);
-          });
-        });
-        el.querySelector<HTMLButtonElement>('.tl-row-del')!.addEventListener(
-          'click',
-          () => {
-            if (canDeleteTrack) {
-              this.callbacks.onRemoveTrack(track.id);
-            }
-          }
-        );
-
-        this.trackLabelsEl.appendChild(el);
-      }
-    }
+    this.activeLayerBarEl
+      .querySelector<HTMLButtonElement>('.tl-layer-eye')!
+      .addEventListener('click', () =>
+        this.callbacks.onToggleLayerVisible(layer.id)
+      );
+    const depthBtn = this.activeLayerBarEl.querySelector<HTMLButtonElement>(
+      '.tl-layer-depth-btn'
+    )!;
+    depthBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openLayerDepthPopover(layer, depthBtn);
+    });
+    const nameSpan = this.activeLayerBarEl.querySelector<HTMLSpanElement>(
+      '.tl-layer-name'
+    )!;
+    nameSpan.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      this.startInlineRename(nameSpan, layer.name, (nextName) => {
+        this.callbacks.onRenameLayer(layer.id, nextName);
+      });
+    });
+    this.activeLayerBarEl
+      .querySelector<HTMLButtonElement>('.tl-add-track-btn')!
+      .addEventListener('click', () => this.callbacks.onAddTrack(layer.id));
+    this.activeLayerBarEl
+      .querySelector<HTMLButtonElement>('.tl-row-del')!
+      .addEventListener('click', () => {
+        if (canDeleteLayer) {
+          this.callbacks.onRemoveLayer(layer.id);
+        }
+      });
   }
 
   private renderRuler(project: ShowProject, zoom: number): void {
@@ -1542,53 +1562,20 @@ export class TimelineView {
     const stepPx = getSnapStepSec(zoom) * zoom;
     this.lanesEl.style.backgroundSize = `${stepPx}px 100%`;
 
-    const cuesByTrack = new Map<string, ShowCue[]>();
-    for (const cue of project.cues) {
-      const list = cuesByTrack.get(cue.trackId);
-      if (list) list.push(cue);
-      else cuesByTrack.set(cue.trackId, [cue]);
-    }
-
     const trackRowMap = new Map<string, HTMLDivElement>();
     let trackVisualIndex = 0;
 
+    // T020: lanes only — no per-layer bands anymore (the timeline displays a
+    // single active layer; its controls live in the compact bar above).
     for (const row of rows) {
-      if (row.kind === 'layer') {
-        const band = document.createElement('div');
-        band.className = 'tl-lane-layer-band';
-        if (!row.layer.visible) band.classList.add('layer-hidden');
-        band.dataset.layerId = row.layer.id;
-
-        if (row.layer.collapsed || !row.layer.visible) {
-          const layerTracks = project.tracks.filter((t) => t.layerId === row.layer.id);
-          let cueTotal = 0;
-          for (const t of layerTracks) {
-            cueTotal += cuesByTrack.get(t.id)?.length ?? 0;
-          }
-          const badge = document.createElement('span');
-          badge.className = 'tl-layer-band-info';
-          const parts: string[] = [];
-          if (!row.layer.visible) parts.push('Oculta na reprodução');
-          if (row.layer.collapsed) {
-            parts.push(
-              `${layerTracks.length} faixa${layerTracks.length === 1 ? '' : 's'} · ${cueTotal} fogo${cueTotal === 1 ? '' : 's'}`
-            );
-          }
-          badge.textContent = parts.join(' · ');
-          band.appendChild(badge);
-        }
-
-        this.lanesEl.appendChild(band);
-      } else {
-        const lane = document.createElement('div');
-        lane.className = trackVisualIndex % 2 === 1 ? 'tl-lane alt' : 'tl-lane';
-        if (!row.layer.visible) lane.classList.add('layer-hidden');
-        lane.dataset.trackId = row.track.id;
-        lane.dataset.layerId = row.layer.id;
-        this.lanesEl.appendChild(lane);
-        trackRowMap.set(row.track.id, lane);
-        trackVisualIndex++;
-      }
+      const lane = document.createElement('div');
+      lane.className = trackVisualIndex % 2 === 1 ? 'tl-lane alt' : 'tl-lane';
+      if (!row.layer.visible) lane.classList.add('layer-hidden');
+      lane.dataset.trackId = row.track.id;
+      lane.dataset.layerId = row.layer.id;
+      this.lanesEl.appendChild(lane);
+      trackRowMap.set(row.track.id, lane);
+      trackVisualIndex++;
     }
 
     const selectedIds = new Set(project.view.selectedCueIds);
