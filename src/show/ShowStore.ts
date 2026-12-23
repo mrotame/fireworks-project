@@ -42,6 +42,9 @@ import {
 import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
+  AUDIO_FORMAT_ORDER,
+  AudioAsset,
+  AudioFormatId,
   LayerKind,
   SHOW_LIMITS,
   ShowCue,
@@ -50,6 +53,11 @@ import {
   ShowTrack,
   TimelineViewState,
 } from './ShowTypes';
+import {
+  clampTrimSegment,
+  generateCopyName,
+  purgeAssetReferences,
+} from './AudioStash';
 import {
   ClipboardRejectionReason,
   ShowClipboardCuesEnvelope,
@@ -147,6 +155,23 @@ export interface PasteLayerResult {
   pastedCount: number;
   /** Tracks recreated in the new layer. */
   trackCount: number;
+}
+
+export interface ImportAudioAssetInput {
+  /** Original file name — stash identity (Q9); must be unique within the project. */
+  name: string;
+  format: AudioFormatId;
+  /** Decoded duration in seconds (> 0, finite) obtained by MusicPlayer.decode. */
+  durationSec: number;
+  /** Raw file bytes; registered in the parallel non-undo registry (R2). */
+  bytes: Uint8Array;
+}
+
+export interface AudioAssetMutationResult {
+  ok: boolean;
+  /** pt-BR message ready for the toast when `ok` is false. */
+  message?: string;
+  asset?: AudioAsset;
 }
 
 const OVERLAP_EPS = 0.005;
@@ -493,6 +518,8 @@ export class ShowStore {
     this.project = createDefaultShowProject(nowIso);
     this.dirty = false;
     this.dropSpawnIndex = 0;
+    // Fresh project ⇒ the parallel blob registry starts empty too (R2).
+    this.audioBlobs.clear();
     this.emit();
   }
 
@@ -541,6 +568,9 @@ export class ShowStore {
     this.project = cloned;
     this.dirty = false;
     this.dropSpawnIndex = cloned.cues.length;
+    // New project bytes replace the old registry; `.fw` v8 loading registers
+    // decoded blobs right after via registerAudioBlob (T026).
+    this.audioBlobs.clear();
     this.emit();
   }
 
@@ -768,7 +798,7 @@ export class ShowStore {
 
   public addLayer(
     name?: string,
-    options?: { launchDepthCm?: number }
+    options?: { launchDepthCm?: number; kind?: LayerKind }
   ): { layer: ShowLayer; track: ShowTrack } | null {
     if (
       this.project.layers.length >= SHOW_LIMITS.MAX_LAYERS_BINARY ||
@@ -786,6 +816,8 @@ export class ShowStore {
     const layer: ShowLayer = {
       id: layerId,
       name: sanitizeLayerName(name ?? `Camada ${nextLayerNum}`, `Camada ${nextLayerNum}`),
+      // Fireworks stays absent (retro-compat/identity); audio is explicit (FR-001/FR-002).
+      ...(options?.kind === 'audio' ? { kind: 'audio' as const } : {}),
       collapsed: false,
       visible: true,
       ...(options?.launchDepthCm !== undefined &&
@@ -1161,6 +1193,199 @@ export class ShowStore {
     }
 
     this.project.tracks.splice(idx, 1);
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  // =========================================================================
+  // Audio Stash (feature 014) — metadata in project, bytes in a parallel
+  // non-undo registry keyed by immutable `blobId` (R2). Entries are never
+  // garbage-collected while the session lives (undo snapshots may still
+  // reference old blobIds); the registry is reset only with the project.
+  // =========================================================================
+
+  private audioBlobs = new Map<string, Uint8Array>();
+
+  public getAudioBlob(blobId: string): Uint8Array | null {
+    return this.audioBlobs.get(blobId) ?? null;
+  }
+
+  /**
+   * Registers raw bytes under `blobId` OUTSIDE the undoable project state.
+   * Used by the import pipeline and (T026) by `.fw` v8 loading. Bytes of a
+   * blobId are immutable once set: content changes always mint a new id.
+   */
+  public registerAudioBlob(blobId: string, bytes: Uint8Array): void {
+    this.audioBlobs.set(blobId, bytes);
+  }
+
+  private nextAudioAssetId(): string {
+    const assets = this.project.audioAssets ?? [];
+    const existing = new Set(assets.map((a) => a.id));
+    let candidate = '';
+    do {
+      candidate = `audio-${assets.length + 1}`;
+      if (!existing.has(candidate)) return candidate;
+      // Collision (ids removed out of order): fall back to the generator.
+      return this.generateUniqueId('audio', existing);
+    } while (existing.has(candidate));
+    return candidate;
+  }
+
+  private nextBlobId(): string {
+    const existing = new Set(this.audioBlobs.keys());
+    let n = this.audioBlobs.size + 1;
+    let candidate = `blob-${n}`;
+    while (existing.has(candidate)) {
+      n += 1;
+      candidate = `blob-${n}`;
+    }
+    return candidate;
+  }
+
+  private ensureAudioArrays(): void {
+    if (!Array.isArray(this.project.audioAssets)) this.project.audioAssets = [];
+    if (!Array.isArray(this.project.audioCues)) this.project.audioCues = [];
+  }
+
+  private validateImportInput(input: ImportAudioAssetInput): string | null {
+    const name = input.name.trim();
+    if (name.length === 0) return 'nome de arquivo inválido.';
+    if (name.length > SHOW_LIMITS.MAX_AUDIO_NAME_LEN) {
+      return 'nome de arquivo muito longo.';
+    }
+    if (
+      !(AUDIO_FORMAT_ORDER as readonly string[]).includes(input.format)
+    ) {
+      return 'formato não suportado — use MP3, WAV, OGG, M4A/AAC ou FLAC.';
+    }
+    if (!Number.isFinite(input.durationSec) || input.durationSec <= 0) {
+      return 'duração do arquivo inválida.';
+    }
+    if (!input.bytes || input.bytes.length === 0) {
+      return 'arquivo de áudio vazio ou corrompido.';
+    }
+    const taken = (this.project.audioAssets ?? []).some((a) => a.name === name);
+    if (taken) {
+      return `já existe uma música com o nome "${name}" no stash.`;
+    }
+    return null;
+  }
+
+  /**
+   * Imports a decoded audio file into the shared stash (FR-008): metadata +
+   * bytes in one mutation session (single emit → single undo entry). Rejection
+   * is atomic: no mutation, no event. Name conflicts are decided by the UI
+   * (Substituir/cópia — FR-017) BEFORE calling; a duplicate here is rejected.
+   */
+  public importAudioAsset(input: ImportAudioAssetInput): AudioAssetMutationResult {
+    const invalid = this.validateImportInput(input);
+    if (invalid) return { ok: false, message: invalid };
+
+    this.ensureAudioArrays();
+    const blobId = this.nextBlobId();
+    this.registerAudioBlob(blobId, input.bytes);
+    const asset: AudioAsset = {
+      id: this.nextAudioAssetId(),
+      name: input.name.trim(),
+      format: input.format,
+      durationSec: input.durationSec,
+      blobId,
+    };
+    this.project.audioAssets!.push(asset);
+    this.touch();
+    this.emit();
+    return { ok: true, asset };
+  }
+
+  /**
+   * "Substituir" (FR-017): replaces an asset's CONTENT copy-on-write — new
+   * `blobId` + new `durationSec`; previous bytes stay registered so undo
+   * snapshots referencing the old id remain consistent (R2). Referencing
+   * audio cues keep their trims clamped to the new duration. One emit.
+   */
+  public replaceAudioAssetContent(
+    assetId: string,
+    bytes: Uint8Array,
+    durationSec: number
+  ): AudioAssetMutationResult {
+    const asset = (this.project.audioAssets ?? []).find((a) => a.id === assetId);
+    if (!asset) return { ok: false, message: 'música não encontrada no stash.' };
+    if (!bytes || bytes.length === 0) {
+      return { ok: false, message: 'arquivo de áudio vazio ou corrompido.' };
+    }
+    if (!Number.isFinite(durationSec) || durationSec <= 0) {
+      return { ok: false, message: 'duração do arquivo inválida.' };
+    }
+
+    const blobId = this.nextBlobId();
+    this.registerAudioBlob(blobId, bytes);
+    asset.blobId = blobId;
+    asset.durationSec = durationSec;
+
+    // Blocks survive with trims clamped to the new duration (FR-017).
+    if (Array.isArray(this.project.audioCues)) {
+      this.project.audioCues = this.project.audioCues.map((c) =>
+        c.assetId !== assetId
+          ? c
+          : {
+              ...c,
+              ...clampTrimSegment(c.trimStartSec, c.trimEndSec, durationSec),
+            }
+      );
+    }
+
+    this.touch();
+    this.emit();
+    return { ok: true, asset };
+  }
+
+  /**
+   * "Adicionar cópia" (FR-017): independent stash item with a "cópia N" name.
+   * Bytes are shared through the same immutable `blobId` — safe by R2 and
+   * avoids duplicating multi-MB content. One emit.
+   */
+  public copyAudioAsset(assetId: string): AudioAssetMutationResult {
+    const assets = this.project.audioAssets ?? [];
+    const src = assets.find((a) => a.id === assetId);
+    if (!src) return { ok: false, message: 'música não encontrada no stash.' };
+
+    this.ensureAudioArrays();
+    const copy: AudioAsset = {
+      id: this.nextAudioAssetId(),
+      name: generateCopyName(
+        src.name,
+        new Set(this.project.audioAssets!.map((a) => a.name))
+      ),
+      format: src.format,
+      durationSec: src.durationSec,
+      blobId: src.blobId,
+    };
+    this.project.audioAssets!.push(copy);
+    this.touch();
+    this.emit();
+    return { ok: true, asset: copy };
+  }
+
+  /**
+   * Deletes an asset WITH the cascade of referencing audio cues as ONE
+   * reversible operation (FR-014): single mutation session → a single undo
+   * entry captures asset + cues together. Bytes stay registered (undo may
+   * restore metadata referencing them). Returns false when unknown/atomic no-op.
+   */
+  public deleteAudioAsset(assetId: string): boolean {
+    const assets = this.project.audioAssets ?? [];
+    if (!assets.some((a) => a.id === assetId)) return false;
+
+    const cascade = purgeAssetReferences(
+      assetId,
+      assets,
+      this.project.audioCues ?? []
+    );
+    this.ensureAudioArrays();
+    this.project.audioAssets = cascade.assets;
+    this.project.audioCues = cascade.cues;
     this.touch();
     this.emit();
     return true;

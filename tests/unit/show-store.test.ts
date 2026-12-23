@@ -1432,14 +1432,15 @@ describe('ShowStore camadas de áudio e stash (feature 014 — T005)', () => {
       { id: 'acue-seed', trackId: 'track-1', assetId: asset.id, startTime: 0, trimStartSec: 8, trimEndSec: 10 },
     ];
 
+    const originalBlobId = asset.blobId; // captura ANTES: `asset` é referência viva
     const result = store.replaceAudioAssetContent(asset.id, bytesOf(9), 5);
     expect(result.ok).toBe(true);
     const after = store.getProject().audioAssets![0];
-    expect(after.blobId).not.toBe(asset.blobId); // copy-on-write por blobId (R2)
+    expect(after.blobId).not.toBe(originalBlobId); // copy-on-write por blobId (R2)
     expect(after.durationSec).toBe(5);
     expect(store.getAudioBlob(after.blobId)).toEqual(bytesOf(9));
     // Bytes antigos permanecem acessíveis (snapshots de undo podem referenciá-los — R2).
-    expect(store.getAudioBlob(asset.blobId)).toEqual(bytesOf(7));
+    expect(store.getAudioBlob(originalBlobId)).toEqual(bytesOf(7));
     // Blocos permanecem com trecho clampado à nova duração.
     const cue = store.getProject().audioCues![0];
     expect(cue.trimEndSec).toBeLessThanOrEqual(5);
