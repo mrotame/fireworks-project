@@ -1321,3 +1321,214 @@ describe('ShowStore pasteLayerEnvelope — full-layer paste (T028 / FR-019, Q2)'
     expect(ev.get()).toBe(0);
   });
 });
+
+describe('ShowStore camadas de áudio e stash (feature 014 — T005)', () => {
+  function countEvents(store: ShowStore): { get: () => number; reset: () => void } {
+    let n = 0;
+    store.subscribe(() => {
+      n += 1;
+    });
+    return { get: () => n, reset: () => (n = 0) };
+  }
+
+  const bytesOf = (tag: number): Uint8Array =>
+    new Uint8Array([tag, tag ^ 0xff, tag + 1, tag + 2]);
+
+  it('addLayer default é fogos (kind ausente); kind "audio" é setado na criação', () => {
+    const store = new ShowStore();
+    const fw = store.addLayer('Fogos')!;
+    expect(fw.layer.kind).toBeUndefined(); // ausente ⇒ 'fireworks' efetivo
+
+    const audio = store.addLayer('Música', { kind: 'audio' })!;
+    expect(audio.layer.kind).toBe('audio');
+
+    // Coexistência no mesmo projeto.
+    const p = store.getProject();
+    expect(p.layers.map((l) => l.kind ?? 'fireworks')).toEqual([
+      'fireworks',
+      'fireworks',
+      'audio',
+    ]);
+  });
+
+  it('kind é imutável após criação (FR-002): nenhum mutator o altera', () => {
+    const store = new ShowStore();
+    const audio = store.addLayer('Música', { kind: 'audio' })!;
+    store.renameLayer(audio.layer.id, 'Trilha');
+    store.toggleLayerVisible(audio.layer.id);
+    store.toggleLayerCollapsed(audio.layer.id);
+    store.addLayer('Outra');
+    store.moveLayer(audio.layer.id, 2);
+    expect(store.getLayerById(audio.layer.id)?.kind).toBe('audio');
+  });
+
+  it('importa asset com blob não-undo, valida metadata e recusa duplicado/inválido', () => {
+    const store = new ShowStore();
+    const ev = countEvents(store);
+
+    const first = store.importAudioAsset({
+      name: 'cancao.mp3',
+      format: 'mp3',
+      durationSec: 10,
+      bytes: bytesOf(1),
+    });
+    expect(first.ok).toBe(true);
+    expect(first.asset?.id).toMatch(/^audio-/);
+    expect(first.asset?.blobId).toBeTruthy();
+    expect(store.getProject().audioAssets).toHaveLength(1);
+    expect(store.getAudioBlob(first.asset!.blobId)).toEqual(bytesOf(1));
+    expect(ev.get()).toBe(1);
+
+    // Nome duplicado ⇒ recusa atômica (UI decide Substituir/cópia antes).
+    ev.reset();
+    const dup = store.importAudioAsset({
+      name: 'cancao.mp3',
+      format: 'mp3',
+      durationSec: 8,
+      bytes: bytesOf(2),
+    });
+    expect(dup.ok).toBe(false);
+    expect(dup.message).toBeTruthy();
+    expect(store.getProject().audioAssets).toHaveLength(1);
+    expect(ev.get()).toBe(0);
+
+    // Duração inválida (≤ 0 / não fina) ⇒ recusa.
+    expect(
+      store.importAudioAsset({ name: 'a.wav', format: 'wav', durationSec: 0, bytes: bytesOf(3) }).ok
+    ).toBe(false);
+    expect(
+      store.importAudioAsset({ name: 'b.wav', format: 'wav', durationSec: Number.NaN, bytes: bytesOf(3) }).ok
+    ).toBe(false);
+
+    // Nome vazio / fora do limite ⇒ recusa.
+    expect(
+      store.importAudioAsset({ name: '   ', format: 'wav', durationSec: 5, bytes: bytesOf(4) }).ok
+    ).toBe(false);
+    expect(
+      store
+        .importAudioAsset({
+          name: 'x'.repeat(SHOW_LIMITS.MAX_AUDIO_NAME_LEN + 10) + '.wav',
+          format: 'wav',
+          durationSec: 5,
+          bytes: bytesOf(4),
+        })
+        .ok
+    ).toBe(false);
+
+    expect(store.getProject().audioAssets).toHaveLength(1);
+  });
+
+  it('Substituir conteúdo: novo blobId (copy-on-write), duração atualizada e trims clampados', () => {
+    const store = new ShowStore();
+    const asset = store.importAudioAsset({
+      name: 'trilha.wav',
+      format: 'wav',
+      durationSec: 10,
+      bytes: bytesOf(7),
+    }).asset!;
+    // Bloco referenciando com trecho perto do fim (seed direta do estado).
+    const p = store.getProject();
+    p.audioCues = [
+      { id: 'acue-seed', trackId: 'track-1', assetId: asset.id, startTime: 0, trimStartSec: 8, trimEndSec: 10 },
+    ];
+
+    const result = store.replaceAudioAssetContent(asset.id, bytesOf(9), 5);
+    expect(result.ok).toBe(true);
+    const after = store.getProject().audioAssets![0];
+    expect(after.blobId).not.toBe(asset.blobId); // copy-on-write por blobId (R2)
+    expect(after.durationSec).toBe(5);
+    expect(store.getAudioBlob(after.blobId)).toEqual(bytesOf(9));
+    // Bytes antigos permanecem acessíveis (snapshots de undo podem referenciá-los — R2).
+    expect(store.getAudioBlob(asset.blobId)).toEqual(bytesOf(7));
+    // Blocos permanecem com trecho clampado à nova duração.
+    const cue = store.getProject().audioCues![0];
+    expect(cue.trimEndSec).toBeLessThanOrEqual(5);
+    expect(cue.trimEndSec - cue.trimStartSec).toBeGreaterThanOrEqual(
+      SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC - 1e-9
+    );
+  });
+
+  it('Adicionar cópia: item independente com sufixo "cópia N" e blob compartilhado', () => {
+    const store = new ShowStore();
+    const asset = store.importAudioAsset({
+      name: 'loop.ogg',
+      format: 'ogg',
+      durationSec: 6,
+      bytes: bytesOf(11),
+    }).asset!;
+
+    const copy = store.copyAudioAsset(asset.id);
+    expect(copy?.ok).toBe(true);
+    const names = store.getProject().audioAssets!.map((a) => a.name);
+    expect(names).toEqual(['loop.ogg', 'loop cópia 2.ogg']);
+    expect(copy!.asset!.id).not.toBe(asset.id);
+    // Bytes imutáveis por blobId ⇒ compartilhamento é seguro (R2).
+    expect(copy!.asset!.blobId).toBe(asset.blobId);
+
+    // Terceira cópia → próximo sufixo, nome distinto.
+    const copy2 = store.copyAudioAsset(asset.id);
+    expect(copy2?.ok).toBe(true);
+    expect(store.getProject().audioAssets!.map((a) => a.name)).toEqual([
+      'loop.ogg',
+      'loop cópia 2.ogg',
+      'loop cópia 3.ogg',
+    ]);
+
+    // Cópia de id inexistente ⇒ null/recusa sem mutação.
+    const ev = countEvents(store);
+    ev.reset();
+    expect(store.copyAudioAsset('audio-ghost')?.ok).toBe(false);
+    expect(ev.get()).toBe(0);
+  });
+
+  it('deletar asset em uso: cascata dos blocos referenciantes numa ÚNICA operação reversível (FR-014)', () => {
+    const store = new ShowStore();
+    const a = store.importAudioAsset({ name: 'a.mp3', format: 'mp3', durationSec: 10, bytes: bytesOf(1) }).asset!;
+    const b = store.importAudioAsset({ name: 'b.wav', format: 'wav', durationSec: 8, bytes: bytesOf(2) }).asset!;
+    const p = store.getProject();
+    p.audioCues = [
+      { id: 'acue-1', trackId: 'track-1', assetId: a.id, startTime: 0, trimStartSec: 0, trimEndSec: 5 },
+      { id: 'acue-2', trackId: 'track-1', assetId: b.id, startTime: 6, trimStartSec: 0, trimEndSec: 4 },
+      { id: 'acue-3', trackId: 'track-1', assetId: a.id, startTime: 12, trimStartSec: 1, trimEndSec: 3 },
+    ];
+
+    // Undo flow: captura ANTES da deleção (uma entrada para a cascata inteira).
+    const history = new UndoHistory();
+    history.capture(store.getProject(), 'remover música');
+
+    const ev = countEvents(store);
+    expect(store.deleteAudioAsset(a.id)).toBe(true);
+    expect(ev.get()).toBe(1); // UMA entrada de undo para asset + blocos
+    expect(store.getProject().audioAssets!.map((x) => x.id)).toEqual([b.id]);
+    expect(store.getProject().audioCues!.map((c) => c.id)).toEqual(['acue-2']);
+
+    // Reversível: restore traz asset e blocos de volta; bytes permanecem vivos.
+    store.applyStructuralPatch(buildUndoRestorePatch(history.undo()!));
+    expect(store.getProject().audioAssets!.map((x) => x.id).sort()).toEqual([a.id, b.id]);
+    expect(store.getProject().audioCues!).toHaveLength(3);
+    expect(store.getAudioBlob(a.blobId)).toEqual(bytesOf(1));
+
+    // Asset inexistente ⇒ false sem mutação/emit.
+    const ev2 = countEvents(store);
+    ev2.reset();
+    expect(store.deleteAudioAsset('audio-ghost')).toBe(false);
+    expect(ev2.get()).toBe(0);
+  });
+
+  it('snapshot de undo captura metadata de áudio e exclui bytes por construção (R2)', () => {
+    const store = new ShowStore();
+    store.importAudioAsset({ name: 'c.flac', format: 'flac', durationSec: 12, bytes: bytesOf(5) });
+    const history = new UndoHistory();
+    history.capture(store.getProject(), 'importar música');
+    const entry = history.undo()!;
+    expect(entry.snapshot.audioAssets).toHaveLength(1);
+    // O snapshot carrega SOMENTE metadata (5 campos) — nenhum byte vaza (R2).
+    expect(Object.keys(entry.snapshot.audioAssets[0]).sort()).toEqual([
+      'blobId',
+      'durationSec',
+      'format',
+      'id',
+      'name',
+    ]);
+  });
+});
