@@ -44,6 +44,7 @@ import {
   FIREWORK_TYPE_ORDER,
   AUDIO_FORMAT_ORDER,
   AudioAsset,
+  AudioCue,
   AudioFormatId,
   LayerKind,
   SHOW_LIMITS,
@@ -60,6 +61,7 @@ import {
 } from './AudioStash';
 import {
   ClipboardRejectionReason,
+  ShowClipboardAudioCuesEnvelope,
   ShowClipboardCuesEnvelope,
   ShowClipboardLayerEnvelope,
   parseClipboardText,
@@ -172,6 +174,38 @@ export interface AudioAssetMutationResult {
   /** pt-BR message ready for the toast when `ok` is false. */
   message?: string;
   asset?: AudioAsset;
+}
+
+/** Input of `addAudioCue` — places an audio block on a specific track. */
+export interface AddAudioCueInput {
+  /** Must belong to an audio-kind layer (FR-012). */
+  trackId: string;
+  /** Must exist in the stash. */
+  assetId: string;
+  /** Clamped to >= 0; snap/flush placement is the caller's job. */
+  startTime: number;
+  /** Defaults to the full asset duration `[0, durationSec]` (FR-009). */
+  trimStartSec?: number;
+  trimEndSec?: number;
+}
+
+/** Result of `findAudioTrackForDrop` — mirrors SkyDropTrackAllocation. */
+export interface AudioDropTrackAllocation {
+  layerId: string;
+  trackId: string;
+  createdNewTrack: boolean;
+}
+
+/** Result of `pasteAudioCuesEnvelope` — counts feed the discrete toast. */
+export interface PasteAudioCuesResult {
+  ok: boolean;
+  /** pt-BR message ready for the toast when `ok` is false. */
+  message?: string;
+  reason?: ClipboardRejectionReason;
+  pastedCount: number;
+  trackCount: number;
+  layerId: string | null;
+  cues: AudioCue[];
 }
 
 const OVERLAP_EPS = 0.005;
@@ -1392,6 +1426,431 @@ export class ShowStore {
   }
 
   // =========================================================================
+  // Audio Cues (feature 014 — T015): CRUD with the same exclusive-occupancy
+  // rules as ShowCue, cross-type guards (FR-012) and trim clamping (FR-009).
+  // Block duration on the global axis = used segment (trimEnd - trimStart);
+  // R6: show-duration expansion uses startTime + used segment.
+  // =========================================================================
+
+  private nextAudioCueId(): string {
+    const cues = this.project.audioCues ?? [];
+    const existing = new Set(cues.map((c) => c.id));
+    let candidate = '';
+    do {
+      candidate = `acue-${cues.length + 1}`;
+      if (!existing.has(candidate)) return candidate;
+      // Collision (ids removed out of order): fall back to the generator.
+      return this.generateUniqueId('acue', existing);
+    } while (existing.has(candidate));
+    return candidate;
+  }
+
+  public getAudioCueById(cueId: string): AudioCue | null {
+    return (this.project.audioCues ?? []).find((c) => c.id === cueId) ?? null;
+  }
+
+  private getAudioAssetById(assetId: string): AudioAsset | null {
+    return (this.project.audioAssets ?? []).find((a) => a.id === assetId) ?? null;
+  }
+
+  /** Used segment of an audio block on the global timeline axis. */
+  private audioCueUsedSec(cue: AudioCue): number {
+    return Math.max(0, cue.trimEndSec - cue.trimStartSec);
+  }
+
+  /** FR-012: a track only accepts audio blocks when its layer kind is 'audio'. */
+  private isAudioTrack(trackId: string): boolean {
+    const layer = this.getLayerForTrack(trackId);
+    return layer !== null && layer.kind === 'audio';
+  }
+
+  private hasAudioTrackOverlap(
+    trackId: string,
+    startTime: number,
+    durationSec: number,
+    excludeCueId?: string
+  ): boolean {
+    const endTime = startTime + durationSec;
+    for (const c of this.project.audioCues ?? []) {
+      if (c.trackId !== trackId) continue;
+      if (excludeCueId && c.id === excludeCueId) continue;
+      const otherEnd = c.startTime + this.audioCueUsedSec(c);
+      if (startTime < otherEnd - OVERLAP_EPS && endTime > c.startTime + OVERLAP_EPS) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Places an audio block on a specific track. Default trim = the full asset
+   * duration `[0, durationSec]` (FR-009), clamped defensively. Rejects (null,
+   * no mutation) when the track belongs to a fireworks layer, the asset is
+   * missing or the ids are unknown (FR-012). Negative start times clamp to 0.
+   */
+  public addAudioCue(input: AddAudioCueInput): AudioCue | null {
+    if (!this.isAudioTrack(input.trackId)) return null;
+    const asset = this.getAudioAssetById(input.assetId);
+    if (!asset) return null;
+
+    this.ensureAudioArrays();
+    const startTime = roundTime(clamp(input.startTime, 0, SHOW_LIMITS.MAX_DURATION_SEC));
+    const segment = clampTrimSegment(
+      input.trimStartSec ?? 0,
+      input.trimEndSec ?? asset.durationSec,
+      asset.durationSec
+    );
+    const cue: AudioCue = {
+      id: this.nextAudioCueId(),
+      trackId: input.trackId,
+      assetId: asset.id,
+      startTime,
+      trimStartSec: segment.trimStartSec,
+      trimEndSec: segment.trimEndSec,
+    };
+    this.project.audioCues!.push(cue);
+    this.ensureDurationFits(startTime, this.audioCueUsedSec(cue));
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  /**
+   * Allocates a free track for audio drops: scans the target layer's tracks
+   * top-to-bottom (NEVER across layers — FR-012/parity with sky drops) and
+   * creates a new track INSIDE that same layer when all of them collide.
+   * Falls back to the first audio-kind layer when `layerId` is unknown or
+   * fireworks; null only when the project has no audio layer at all.
+   */
+  public findAudioTrackForDrop(
+    layerId: string,
+    startTime: number,
+    durationSec: number
+  ): AudioDropTrackAllocation | null {
+    let targetLayer = this.getLayerById(layerId);
+    if (!targetLayer || targetLayer.kind !== 'audio') {
+      targetLayer = this.project.layers.find((l) => l.kind === 'audio') ?? null;
+    }
+    if (!targetLayer) return null;
+
+    for (const track of this.getTracksInLayer(targetLayer.id)) {
+      if (!this.hasAudioTrackOverlap(track.id, startTime, durationSec)) {
+        return {
+          layerId: targetLayer.id,
+          trackId: track.id,
+          createdNewTrack: false,
+        };
+      }
+    }
+    const created = this.addTrack(targetLayer.id);
+    if (created) {
+      return {
+        layerId: targetLayer.id,
+        trackId: created.id,
+        createdNewTrack: true,
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Non-overlapping move for audio blocks — same flush-boundary rules as
+   * `moveCueNonOverlapping` (left/right flush candidates around colliding
+   * cues, closest within snapping distance, otherwise keep position).
+   * Cross-type targets (fireworks tracks) reject with null, cue intact.
+   */
+  public moveAudioCue(
+    cueId: string,
+    targetTrackId: string,
+    desiredStartTime: number
+  ): AudioCue | null {
+    const cue = this.getAudioCueById(cueId);
+    if (!cue) return null;
+    if (!this.isAudioTrack(targetTrackId)) return null;
+
+    const dur = this.audioCueUsedSec(cue);
+    const desiredStart = roundTime(
+      clamp(desiredStartTime, 0, SHOW_LIMITS.MAX_DURATION_SEC)
+    );
+
+    let resolvedStart = desiredStart;
+    if (this.hasAudioTrackOverlap(targetTrackId, desiredStart, dur, cueId)) {
+      const candidates: number[] = [];
+      for (const other of this.project.audioCues ?? []) {
+        if (other.trackId !== targetTrackId || other.id === cueId) continue;
+        const otherEnd = roundTime(other.startTime + this.audioCueUsedSec(other));
+        if (
+          desiredStart < otherEnd - OVERLAP_EPS &&
+          desiredStart + dur > other.startTime + OVERLAP_EPS
+        ) {
+          const leftFlush = roundTime(other.startTime - dur);
+          if (
+            leftFlush >= 0 &&
+            !this.hasAudioTrackOverlap(targetTrackId, leftFlush, dur, cueId)
+          ) {
+            candidates.push(leftFlush);
+          }
+          const rightFlush = otherEnd;
+          if (
+            rightFlush <= SHOW_LIMITS.MAX_DURATION_SEC &&
+            !this.hasAudioTrackOverlap(targetTrackId, rightFlush, dur, cueId)
+          ) {
+            candidates.push(rightFlush);
+          }
+        }
+      }
+
+      let bestCand: number | null = null;
+      let bestDist = Infinity;
+      const maxClampDist = dur + 0.05;
+      for (const cand of candidates) {
+        const dist = Math.abs(cand - desiredStart);
+        if (dist <= maxClampDist && dist < bestDist) {
+          bestDist = dist;
+          bestCand = cand;
+        }
+      }
+
+      if (bestCand !== null) {
+        resolvedStart = bestCand;
+      } else {
+        // Blocked: keep the cue at its last valid non-overlapping position.
+        return cue;
+      }
+    }
+
+    if (targetTrackId === cue.trackId && resolvedStart === cue.startTime) {
+      return cue;
+    }
+
+    cue.trackId = targetTrackId;
+    cue.startTime = resolvedStart;
+    this.ensureDurationFits(resolvedStart, dur);
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  /**
+   * Duplicates an audio block preserving asset reference and trim segment —
+   * the stash is shared, so NO binary clone happens (FR-014 symmetry). The
+   * copy is placed 0.5s after the original via `findAudioTrackForDrop`
+   * (never overlapping the source, same rule as fireworks duplication).
+   */
+  public duplicateAudioCue(cueId: string): AudioCue | null {
+    const src = this.getAudioCueById(cueId);
+    if (!src) return null;
+    const asset = this.getAudioAssetById(src.assetId);
+    if (!asset) return null;
+    const srcLayer = this.getLayerForTrack(src.trackId);
+    if (!srcLayer) return null;
+
+    const dur = this.audioCueUsedSec(src);
+    const nextStart = Math.min(
+      SHOW_LIMITS.MAX_DURATION_SEC,
+      roundTime(src.startTime + 0.5)
+    );
+    const allocation = this.findAudioTrackForDrop(srcLayer.id, nextStart, dur);
+    if (!allocation) return null;
+
+    this.ensureAudioArrays();
+    const cue: AudioCue = {
+      id: this.nextAudioCueId(),
+      trackId: allocation.trackId,
+      assetId: src.assetId,
+      startTime: nextStart,
+      trimStartSec: src.trimStartSec,
+      trimEndSec: src.trimEndSec,
+    };
+    this.project.audioCues!.push(cue);
+    this.ensureDurationFits(nextStart, dur);
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  public removeAudioCue(cueId: string): boolean {
+    const cues = this.project.audioCues ?? [];
+    const idx = cues.findIndex((c) => c.id === cueId);
+    if (idx < 0) return false;
+    cues.splice(idx, 1);
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Trim-handle resize (FR-009): clamps into `[0, durationSec]` guaranteeing
+   * at least MIN_AUDIO_BLOCK_SEC of used segment — handles never cross,
+   * invert or zero out. Unknown cue/asset rejects with null (no mutation).
+   */
+  public resizeAudioCueTrim(
+    cueId: string,
+    trimStartSec: number,
+    trimEndSec: number
+  ): AudioCue | null {
+    const cue = this.getAudioCueById(cueId);
+    if (!cue) return null;
+    const asset = this.getAudioAssetById(cue.assetId);
+    if (!asset) return null;
+
+    const segment = clampTrimSegment(trimStartSec, trimEndSec, asset.durationSec);
+    if (
+      segment.trimStartSec === cue.trimStartSec &&
+      segment.trimEndSec === cue.trimEndSec
+    ) {
+      return cue;
+    }
+    cue.trimStartSec = segment.trimStartSec;
+    cue.trimEndSec = segment.trimEndSec;
+    this.touch();
+    this.emit();
+    return cue;
+  }
+
+  /**
+   * Pastes an `audio-cues` clipboard envelope into the ACTIVE layer (must be
+   * audio-kind — FR-012 cross-type rejection). FR-011: every entry needs its
+   * asset BY NAME in the destination stash; a missing song rejects the WHOLE
+   * payload atomically with a re-import instruction. Anchoring mirrors the
+   * fireworks `cues` paste: the smallest payload startTime is remapped onto
+   * `anchorSec` (default: playhead), preserving relative intervals. Trims are
+   * clamped to each asset's duration at paste time. One mutation session →
+   * one undo entry; rejections never mutate and never emit.
+   */
+  public pasteAudioCuesEnvelope(
+    envelope: ShowClipboardAudioCuesEnvelope | string,
+    anchorSec?: number
+  ): PasteAudioCuesResult {
+    const reject = (
+      reason: ClipboardRejectionReason,
+      message: string
+    ): PasteAudioCuesResult => ({
+      ok: false,
+      reason,
+      message,
+      pastedCount: 0,
+      trackCount: 0,
+      layerId: null,
+      cues: [],
+    });
+
+    let parsed: ShowClipboardAudioCuesEnvelope;
+    if (typeof envelope === 'string') {
+      const result = parseClipboardText(envelope);
+      if (!result.ok) return reject(result.reason, result.message);
+      if (result.envelope.format !== 'audio-cues') {
+        return reject(
+          'INVALID_ENVELOPE',
+          'o envelope não contém blocos de áudio para colar.'
+        );
+      }
+      parsed = result.envelope;
+    } else {
+      parsed = envelope;
+      if (parsed.format !== 'audio-cues') {
+        return reject(
+          'INVALID_ENVELOPE',
+          'o envelope não contém blocos de áudio para colar.'
+        );
+      }
+    }
+
+    if (!Array.isArray(parsed.cues) || parsed.cues.length === 0) {
+      return reject('INVALID_ENVELOPE', 'o envelope não contém blocos de áudio para colar.');
+    }
+
+    const activeLayerId = this.getActiveLayerId();
+    const activeLayer = activeLayerId ? this.getLayerById(activeLayerId) : null;
+    if (!activeLayer || activeLayer.kind !== 'audio') {
+      return reject(
+        'INVALID_ENVELOPE',
+        'blocos de áudio só podem ser colados em uma camada de áudio.'
+      );
+    }
+
+    // FR-011: resolve assets BY NAME before any mutation (atomic rejection).
+    const stashAssets = this.project.audioAssets ?? [];
+    const resolved: Array<{
+      entry: ShowClipboardAudioCuesEnvelope['cues'][number];
+      asset: AudioAsset;
+    }> = [];
+    for (const entry of parsed.cues) {
+      const asset = stashAssets.find((a) => a.name === entry.assetName);
+      if (!asset) {
+        return reject(
+          'INVALID_CUE',
+          `a música "${entry.assetName}" não está no stash — reimporte o arquivo para colar os blocos.`
+        );
+      }
+      resolved.push({ entry, asset });
+    }
+
+    const minStart = Math.min(...parsed.cues.map((c) => c.startTimeSec));
+    const anchor =
+      typeof anchorSec === 'number' && Number.isFinite(anchorSec)
+        ? anchorSec
+        : this.project.view.playheadSec;
+    const offset = anchor - minStart;
+    const ordered = [...resolved].sort(
+      (a, b) => a.entry.startTimeSec - b.entry.startTimeSec
+    );
+
+    const created: AudioCue[] = [];
+    const trackIds = new Set<string>();
+    this.ensureAudioArrays();
+
+    this.batchDepth += 1;
+    try {
+      for (const { entry, asset } of ordered) {
+        const startTime = roundTime(
+          clamp(entry.startTimeSec + offset, 0, SHOW_LIMITS.MAX_DURATION_SEC)
+        );
+        const segment = clampTrimSegment(
+          entry.trimStartSec,
+          entry.trimEndSec,
+          asset.durationSec
+        );
+        const dur = segment.trimEndSec - segment.trimStartSec;
+        const allocation = this.findAudioTrackForDrop(
+          activeLayer.id,
+          startTime,
+          dur
+        );
+        if (!allocation) continue; // Defensive: layer vanished mid-paste.
+        trackIds.add(allocation.trackId);
+        const cue: AudioCue = {
+          id: this.nextAudioCueId(),
+          trackId: allocation.trackId,
+          assetId: asset.id,
+          startTime,
+          trimStartSec: segment.trimStartSec,
+          trimEndSec: segment.trimEndSec,
+        };
+        this.project.audioCues!.push(cue);
+        created.push(cue);
+        this.ensureDurationFits(startTime, dur);
+      }
+    } finally {
+      this.batchDepth -= 1;
+    }
+
+    if (created.length === 0) {
+      return reject('INVALID_CUE', 'nenhum bloco de áudio pôde ser colado.');
+    }
+
+    this.touch();
+    this.emit();
+    return {
+      ok: true,
+      pastedCount: created.length,
+      trackCount: trackIds.size,
+      layerId: activeLayer.id,
+      cues: created,
+    };
+  }
+
+  // =========================================================================
   // Exclusive-Occupancy Drop Allocation & Non-Overlapping Move
   // =========================================================================
 
@@ -1585,6 +2044,9 @@ export class ShowStore {
     }
     const trackExists = this.project.tracks.some((t) => t.id === input.trackId);
     if (!trackExists) return null;
+    // FR-012: fireworks never land on audio-layer tracks (cross-type guard).
+    const targetLayer = this.getLayerForTrack(input.trackId);
+    if (targetLayer?.kind === 'audio') return null;
 
     const existingIds = new Set(this.project.cues.map((c) => c.id));
     const defaults = this.nextDefaultSkyPosition();
@@ -2217,6 +2679,14 @@ export class ShowStore {
     const activeLayerId = this.getActiveLayerId();
     if (!activeLayerId) {
       return reject('INVALID_ENVELOPE', 'o show não possui camadas para colar.');
+    }
+    // FR-012: fireworks cues never paste into an audio layer.
+    const targetLayer = this.getLayerById(activeLayerId);
+    if (targetLayer?.kind === 'audio') {
+      return reject(
+        'INVALID_ENVELOPE',
+        'fogos não podem ser colados em uma camada de áudio.'
+      );
     }
 
     // R6: remap the smallest payload startTime onto the anchor, preserving

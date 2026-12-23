@@ -2464,7 +2464,39 @@ window.addEventListener('keydown', (e) => {
             toast.showToast(parsed.message, 'warning');
             return;
           }
-          if (parsed.envelope.format !== 'cues') {
+          if (parsed.envelope.format === 'audio-cues') {
+            // Colagem de blocos de áudio (feature 014/T016): exige camada de
+            // áudio ativa e asset por nome no stash (FR-011/FR-012) — o store
+            // decide atomicamente; recusas viram toast discreto.
+            const pastedAudio = parsed.envelope.cues.length;
+            undoHistory.capture(
+              store.getProject(),
+              `colar ${pastedAudio} bloco${pastedAudio === 1 ? '' : 's'} de áudio`
+            );
+            const result = store.pasteAudioCuesEnvelope(parsed.envelope);
+            if (!result.ok) {
+              undoHistory.undo(); // Colagem atômica não mutou nada.
+              toast.showToast(
+                result.message ?? 'Não foi possível colar os blocos de áudio.',
+                'warning'
+              );
+              return;
+            }
+            toast.showToast(
+              `${result.pastedCount} bloco${
+                result.pastedCount === 1 ? '' : 's'
+              } de áudio colado${result.pastedCount === 1 ? '' : 's'}.`,
+              'success'
+            );
+            return;
+          }
+          if (parsed.envelope.format !== 'layer' && parsed.envelope.format !== 'cues') {
+            // Formatos desconhecidos não chegam aqui (parser recusa), mas o
+            // narrowing explícito mantém a union coberta.
+            toast.showToast('Formato de colagem não suportado.', 'warning');
+            return;
+          }
+          if (parsed.envelope.format === 'layer') {
             // Colagem de camada inteira (FR-019/T028): nova camada após a
             // ativa, ids regenerados, tempos ABSOLUTOS preservados (Q2 — o
             // playhead não desloca nada) e UMA entrada de undo. A cópia vira

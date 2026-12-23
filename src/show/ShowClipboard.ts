@@ -29,7 +29,10 @@ import { ColorPaletteId, FireworkTypeId } from '../types';
 import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
+  LayerKind,
   SHOW_LIMITS,
+  AudioAsset,
+  AudioCue,
   ShowCue,
   ShowLayer,
   ShowTrack,
@@ -81,17 +84,43 @@ export interface ShowClipboardLayerCuePayload extends ShowClipboardCuePayload {
   trackRef: string;
 }
 
+/** Audio block entry carried in the clipboard — metadata only, NEVER bytes (Q5). */
+export interface AudioCueClipboardEntry {
+  /** Original file name — stash identity for paste-time matching (Q9/FR-011). */
+  assetName: string;
+  startTimeSec: number;
+  trimStartSec: number;
+  trimEndSec: number;
+}
+
+export interface ShowClipboardAudioCuesEnvelope {
+  app: typeof CLIPBOARD_APP_ID;
+  format: 'audio-cues';
+  version: typeof CLIPBOARD_ENVELOPE_VERSION;
+  cues: AudioCueClipboardEntry[];
+}
+
+/** Audio block entry of the audio-layer "layer" payload — local track ref + metadata. */
+export interface ShowClipboardAudioLayerCuePayload extends AudioCueClipboardEntry {
+  trackRef: string;
+}
+
 /**
  * Full-layer payload (FR-019 / Q2): faithful clone of ABSOLUTE times — no
  * re-anchoring to the playhead. `collapsed` is intentionally NOT carried
  * (pure view state); `launchDepthCm` omitted = inherit from the project.
+ * Audio layers (feature 014) carry `kind: 'audio'` + `audioCues` and never
+ * fireworks cues, and vice-versa (FR-012 cross-type atomic rejection).
  */
 export interface ShowClipboardLayerPayload {
   name: string;
   visible: boolean;
+  /** Absent = 'fireworks' (legacy v1 payloads); 'audio' switches the cue table. */
+  kind?: LayerKind;
   launchDepthCm?: number;
   tracks: ShowClipboardLayerTrackPayload[];
   cues: ShowClipboardLayerCuePayload[];
+  audioCues?: ShowClipboardAudioLayerCuePayload[];
 }
 
 export interface ShowClipboardLayerEnvelope {
@@ -104,7 +133,8 @@ export interface ShowClipboardLayerEnvelope {
 /** Union of supported envelope formats. */
 export type ShowClipboardEnvelope =
   | ShowClipboardCuesEnvelope
-  | ShowClipboardLayerEnvelope;
+  | ShowClipboardLayerEnvelope
+  | ShowClipboardAudioCuesEnvelope;
 
 export type ClipboardRejectionReason =
   | 'INVALID_JSON'
@@ -208,6 +238,90 @@ export function serializeLayerToClipboard(
   return JSON.stringify(envelope);
 }
 
+/**
+ * Serialize an audio-block selection into the v1 `audio-cues` envelope
+ * (feature 014 / T016). Metadata ONLY — never bytes (Q5): blocks travel as
+ * original asset NAME + times/trims, and ids/trackIds are dropped so they can
+ * be regenerated at paste time. Cues whose assetId is missing from `assets`
+ * are skipped defensively (an orphan block cannot be expressed).
+ */
+export function serializeAudioCuesToClipboard(
+  cues: readonly AudioCue[],
+  assets: readonly AudioAsset[]
+): string {
+  const nameById = new Map(assets.map((a) => [a.id, a.name]));
+  const payload: AudioCueClipboardEntry[] = [];
+  for (const cue of cues) {
+    const assetName = nameById.get(cue.assetId);
+    if (assetName === undefined) continue;
+    payload.push({
+      assetName,
+      startTimeSec: cue.startTime,
+      trimStartSec: cue.trimStartSec,
+      trimEndSec: cue.trimEndSec,
+    });
+  }
+  const envelope: ShowClipboardAudioCuesEnvelope = {
+    app: CLIPBOARD_APP_ID,
+    format: 'audio-cues',
+    version: CLIPBOARD_ENVELOPE_VERSION,
+    cues: payload,
+  };
+  return JSON.stringify(envelope);
+}
+
+/**
+ * Serialize a full AUDIO layer into the v1 `layer` envelope (feature 014 /
+ * T016): `kind: 'audio'`, local track refs and audio blocks as metadata only
+ * (same principles as the fireworks layer payload — absolute times, no ids).
+ */
+export function serializeAudioLayerToClipboard(
+  layer: ShowLayer,
+  tracks: readonly ShowTrack[],
+  audioCues: readonly AudioCue[],
+  assets: readonly AudioAsset[]
+): string {
+  const trackRefById = new Map<string, string>();
+  const trackPayloads: ShowClipboardLayerTrackPayload[] = tracks.map((track, i) => {
+    const ref = `t${i}`;
+    trackRefById.set(track.id, ref);
+    return { ref, name: track.name };
+  });
+
+  const nameById = new Map(assets.map((a) => [a.id, a.name]));
+  const cuePayloads: ShowClipboardAudioLayerCuePayload[] = [];
+  for (const cue of audioCues) {
+    const trackRef = trackRefById.get(cue.trackId);
+    const assetName = nameById.get(cue.assetId);
+    // Defensive: skip blocks whose track or asset is not part of the layer.
+    if (trackRef === undefined || assetName === undefined) continue;
+    cuePayloads.push({
+      trackRef,
+      assetName,
+      startTimeSec: cue.startTime,
+      trimStartSec: cue.trimStartSec,
+      trimEndSec: cue.trimEndSec,
+    });
+  }
+
+  const payload: ShowClipboardLayerPayload = {
+    name: layer.name.slice(0, SHOW_LIMITS.MAX_LAYER_NAME_LEN),
+    visible: layer.visible,
+    kind: 'audio',
+    tracks: trackPayloads,
+    cues: [],
+    audioCues: cuePayloads,
+  };
+
+  const envelope: ShowClipboardLayerEnvelope = {
+    app: CLIPBOARD_APP_ID,
+    format: 'layer',
+    version: CLIPBOARD_ENVELOPE_VERSION,
+    layer: payload,
+  };
+  return JSON.stringify(envelope);
+}
+
 /** Shared cue-field extraction (id/trackId intentionally dropped). */
 function serializeCueFields(cue: ShowCue): ShowClipboardCuePayload {
   const item: ShowClipboardCuePayload = {
@@ -277,11 +391,80 @@ function cueFail(index: number, field: string, message: string): ClipboardParseF
   });
 }
 
+type AudioEntryParseOutcome =
+  | { ok: true; entry: AudioCueClipboardEntry }
+  | ClipboardParseFailure;
+
+function audioFail(index: number, field: string, message: string): ClipboardParseFailure {
+  return fail('INVALID_CUE', `bloco de áudio ${index + 1}: ${message}`, {
+    cueIndex: index,
+    field,
+  });
+}
+
+/**
+ * Validates ONE audio clipboard entry (shared by the `audio-cues` format and
+ * the audio-layer `audioCues` table). Metadata only (Q5): asset identity by
+ * original NAME, absolute start time and trim segment. Duration-aware clamping
+ * happens at paste time in the store (the parser never sees the asset).
+ */
+function parseAudioCueEntryPayload(raw: unknown, index: number): AudioEntryParseOutcome {
+  if (!isPlainObject(raw)) {
+    return audioFail(index, '', 'cada item de "cues" deve ser um objeto.');
+  }
+
+  const assetName = raw.assetName;
+  if (typeof assetName !== 'string' || assetName.trim() === '') {
+    return audioFail(index, 'assetName', 'campo "assetName" ausente ou vazio.');
+  }
+
+  const startTimeSec = raw.startTimeSec;
+  if (!isFiniteNumber(startTimeSec) || startTimeSec < 0) {
+    return audioFail(
+      index,
+      'startTimeSec',
+      'startTimeSec deve ser um número maior ou igual a 0.'
+    );
+  }
+
+  const trimStartSec = raw.trimStartSec;
+  if (!isFiniteNumber(trimStartSec) || trimStartSec < 0) {
+    return audioFail(
+      index,
+      'trimStartSec',
+      'trimStartSec deve ser um número maior ou igual a 0.'
+    );
+  }
+
+  const trimEndSec = raw.trimEndSec;
+  if (!isFiniteNumber(trimEndSec) || trimEndSec <= trimStartSec) {
+    return audioFail(
+      index,
+      'trimEndSec',
+      'trimEndSec deve ser um número maior que trimStartSec (trecho não pode ser nulo nem invertido).'
+    );
+  }
+
+  // Unknown extra fields are intentionally ignored (evolution tolerance).
+  return {
+    ok: true,
+    entry: {
+      assetName: assetName.trim(),
+      startTimeSec,
+      trimStartSec,
+      trimEndSec,
+    },
+  };
+}
+
 /**
  * Parse the `layer` payload (FR-019 / T024) atomically. Structural problems
  * reject with INVALID_ENVELOPE; a cue whose `trackRef` does not point to a
  * declared track rejects as INVALID_CUE (field "trackRef"); every other cue
  * field goes through the SAME validation as the "cues" format.
+ * Audio layers (feature 014) carry `kind: 'audio'` and an `audioCues` table;
+ * cross-type payloads (fireworks cues on an audio layer or vice-versa) are
+ * rejected atomically (FR-012).
  */
 function parseLayerPayload(raw: unknown):
   | { ok: true; layer: ShowClipboardLayerPayload }
@@ -302,9 +485,27 @@ function parseLayerPayload(raw: unknown):
     return fail('INVALID_ENVELOPE', 'camada colada sem "visible" booleano.');
   }
 
+  // Layer kind (feature 014): absent = 'fireworks' (legacy v1 payload).
+  const kindRaw = raw.kind;
+  let kind: LayerKind | undefined;
+  if (kindRaw !== undefined) {
+    if (kindRaw !== 'fireworks' && kindRaw !== 'audio') {
+      return fail('INVALID_ENVELOPE', 'camada colada com "kind" inválido.');
+    }
+    kind = kindRaw;
+  }
+  const isAudioLayer = kind === 'audio';
+
   // Own launch depth: optional; when present must be a valid cm value.
+  // Fireworks-only authorial state — never carried on audio layers (FR-013).
   let launchDepthCm: number | undefined;
   if (raw.launchDepthCm !== undefined) {
+    if (isAudioLayer) {
+      return fail(
+        'INVALID_ENVELOPE',
+        'camada de áudio não possui profundidade de disparo.'
+      );
+    }
     if (!isValidLaunchDepthCm(raw.launchDepthCm)) {
       return fail(
         'INVALID_ENVELOPE',
@@ -342,6 +543,66 @@ function parseLayerPayload(raw: unknown):
     }
     trackRefs.add(t.ref);
     tracks.push({ ref: t.ref, name: t.name.slice(0, SHOW_LIMITS.MAX_TRACK_NAME_LEN) });
+  }
+
+  // Cross-type guard (FR-012): a fireworks layer never carries audio blocks
+  // and an audio layer never carries fireworks cues — atomic rejection.
+  const hasFireworkCues = Array.isArray(raw.cues) && raw.cues.length > 0;
+  const hasAudioEntries =
+    Array.isArray(raw.audioCues) && (raw.audioCues as unknown[]).length > 0;
+  if (isAudioLayer && hasFireworkCues) {
+    return fail(
+      'INVALID_ENVELOPE',
+      'camada de áudio não pode conter fogos — payload cross-type recusado.'
+    );
+  }
+  if (!isAudioLayer && hasAudioEntries) {
+    return fail(
+      'INVALID_ENVELOPE',
+      'camada de fogos não pode conter blocos de áudio — payload cross-type recusado.'
+    );
+  }
+
+  if (isAudioLayer) {
+    // Audio layer: `audioCues` is the block table (empty/absent = empty layer,
+    // which stays pasteable). Each entry carries metadata + a local trackRef.
+    const audioCuesRaw = raw.audioCues;
+    const audioCues: ShowClipboardAudioLayerCuePayload[] = [];
+    if (audioCuesRaw !== undefined) {
+      if (!Array.isArray(audioCuesRaw)) {
+        return fail(
+          'INVALID_ENVELOPE',
+          'a camada de áudio colada não contém a lista "audioCues".'
+        );
+      }
+      for (let i = 0; i < audioCuesRaw.length; i += 1) {
+        const entryRaw = audioCuesRaw[i];
+        if (!isPlainObject(entryRaw)) {
+          return audioFail(i, '', 'cada item de "audioCues" deve ser um objeto.');
+        }
+        const trackRef = entryRaw.trackRef;
+        if (typeof trackRef !== 'string' || !trackRefs.has(trackRef)) {
+          return fail(
+            'INVALID_CUE',
+            `bloco de áudio ${i + 1}: "trackRef" aponta para uma faixa inexistente da camada.`,
+            { cueIndex: i, field: 'trackRef' }
+          );
+        }
+        const parsed = parseAudioCueEntryPayload(entryRaw, i);
+        if (!parsed.ok) return parsed; // Atomic: first violation rejects everything.
+        audioCues.push({ ...parsed.entry, trackRef });
+      }
+    }
+
+    const layer: ShowClipboardLayerPayload = {
+      name,
+      visible: raw.visible,
+      kind: 'audio',
+      tracks,
+      cues: [],
+      audioCues,
+    };
+    return { ok: true, layer };
   }
 
   // Cues: array (possibly empty — an empty layer is pasteable); every cue
@@ -619,8 +880,38 @@ export function parseClipboardText(text: string): ClipboardParseResult {
       },
     };
   }
+  if (format === 'audio-cues') {
+    // Audio-block selection paste (feature 014 / T016): metadata only (Q5).
+    // Same atomic rules as "cues" — first invalid entry rejects everything.
+    const cues = raw.cues;
+    if (!Array.isArray(cues) || cues.length === 0) {
+      return fail('INVALID_ENVELOPE', 'o envelope não contém blocos de áudio para colar.');
+    }
+
+    const parsedCues: AudioCueClipboardEntry[] = [];
+    for (let i = 0; i < cues.length; i += 1) {
+      const result = parseAudioCueEntryPayload(cues[i], i);
+      if (!result.ok) {
+        return result; // Atomic: first violation rejects the entire envelope.
+      }
+      parsedCues.push(result.entry);
+    }
+
+    return {
+      ok: true,
+      envelope: {
+        app: CLIPBOARD_APP_ID,
+        format: 'audio-cues',
+        version: CLIPBOARD_ENVELOPE_VERSION,
+        cues: parsedCues,
+      },
+    };
+  }
   if (format !== 'cues') {
-    return fail('INVALID_ENVELOPE', 'envelope sem "format" válido (use "cues").');
+    return fail(
+      'INVALID_ENVELOPE',
+      'envelope sem "format" válido (use "cues", "audio-cues" ou "layer").'
+    );
   }
 
   const cues = raw.cues;
