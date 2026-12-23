@@ -53,7 +53,7 @@ UI-local (main.ts, fora do undo, fora do .fw, fora do MCP)
 
 | Campo | Tipo | Origem | Regra |
 |---|---|---|---|
-| `startSec` | `number` | `cue.startTime` | clamp `[0, project.settings.durationSec]` |
+| `startSec` | `number` | `cue.startTime` | clamp `[0, project.durationSec]` |
 | `durationSec` | `number` | `resolveCueTiming(cue).totalDurationSec` | > 0 por contrato do timing; clamp de borda no fim do show |
 | `colorHex` | `string` | `resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex)` | hex sólido efetivo; `random` → `#ffffff` (quirk documentado) |
 
@@ -69,7 +69,7 @@ UI-local (main.ts, fora do undo, fora do .fw, fora do MCP)
 |---|---|
 | Determinismo | mesma lista de marks ⇒ mesma string; ordem dos marks importa (já ordenada por startSec) |
 | Sensibilidade | muda se qualquer `startSec`, `durationSec` ou `colorHex` muda (quantização ≥ 2 casas decimais para custo baixo) |
-| Eixo global | a chave de diff por camada é `project.settings.durationSec + fingerprint(marks)`: mudar a duração total do show reescala todas as miniaturas mesmo sem alteração de conteúdo (clarify Q2, FR-002) |
+| Eixo global | a chave de diff por camada é `project.durationSec + fingerprint(marks)`: mudar a duração total do show reescala todas as miniaturas mesmo sem alteração de conteúdo (clarify Q2, FR-002) |
 | Uso | `LayerTabsBar` guarda a chave por camada; reescreve o DOM da miniatura apenas quando mudou (ou quando o tab foi recém-reconstruído) |
 
 **Contrato de atualização (FR-003)**: todo `store.emit()` (edição local, drag, coreografia, colagem, ponte MCP/bridge, abrir `.fw`, undo/redo) dispara `layerTabs.render(project)`; o passe de miniaturas roda **antes/independentemente** do early-return da assinatura estrutural de tabs, com diff por fingerprint garantindo que emits só de playhead custem aritmética pura + no-op de DOM.

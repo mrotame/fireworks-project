@@ -23,8 +23,8 @@ export function layerThumbFingerprint(marks: LayerThumbMark[]): string;
 ```
 
 **Regras normativas**:
-- **Eixo global**: a posição horizontal de um mark é `startSec / project.settings.durationSec` (fração do tempo total do show, ∈ [5, 3600]s via `SHOW_LIMITS`) — mesma correspondência horizontal da timeline (FR-002). A barra **não** usa `view.zoomPxPerSec`.
-- **Largura**: proporcional a `durationSec / project.settings.durationSec`, com piso de visibilidade no DOM (`max(<piso>%, 2px)` — valor fino é ajuste visual).
+- **Eixo global**: a posição horizontal de um mark é `startSec / project.durationSec` (fração do tempo total do show, ∈ [5, 3600]s via `SHOW_LIMITS`) — mesma correspondência horizontal da timeline (FR-002). A barra **não** usa `view.zoomPxPerSec`.
+- **Largura**: proporcional a `durationSec / project.durationSec`, com piso de visibilidade no DOM (`max(<piso>%, 2px)` — valor fino é ajuste visual).
 - **Cor**: cor efetiva do elemento via `resolveCueColorHex`; quirk documentado: paleta `random` resolve para `#ffffff`. Proibido usar `resolveCueSwatchCss` (pode ser gradiente/cônico — impróprio para marks e para diff).
 - **Agrupamento**: cues da camada via mapa `trackId → layerId` construído uma vez por chamada; saída ordenada por `startSec` ascendente.
 - **Determinismo**: mesma entrada ⇒ mesmas marks e mesmo fingerprint (quantização ≥ 2 casas decimais no fingerprint).
@@ -41,7 +41,7 @@ export function layerThumbFingerprint(marks: LayerThumbMark[]): string;
 
 1. `store.emit()` → `subscribe` no `main.ts` → `layerTabs.render(project)` (todos os meios convergem aqui: edição local, drag, coreografia, colagem, ponte MCP/bridge, abrir `.fw`, undo/redo).
 2. Dentro de `render()`: o passe de miniaturas roda **independentemente** do early-return da assinatura estrutural de tabs.
-3. Diff por fingerprint: reescrever o DOM de `.ltb-thumb` apenas quando a chave da camada (`project.settings.durationSec` + fingerprint dos marks) mudou ou o tab foi recém-reconstruído — mudança da duração total do show reescala todas as miniaturas (clarify Q2, FR-002). Emits só de playhead ⇒ aritmética pura + no-op de DOM.
+3. Diff por fingerprint: reescrever o DOM de `.ltb-thumb` apenas quando a chave da camada (`project.durationSec` + fingerprint dos marks) mudou ou o tab foi recém-reconstruído — mudança da duração total do show reescala todas as miniaturas (clarify Q2, FR-002). Emits só de playhead ⇒ aritmética pura + no-op de DOM.
 4. Rename em andamento nunca é clobberado pelo passe de miniaturas (preserva a guarda `renamingLayerId` da 012 para rebuild estrutural).
 
 ## 4. Fronteiras

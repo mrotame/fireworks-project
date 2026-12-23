@@ -52,7 +52,7 @@ Camada extra de robustez — **validação por invariante a cada emit do store**
 
 **Decision**: novo módulo puro `src/show/LayerThumbnails.ts` (testável em Vitest, convenção do repo: lógica testável em `src/show/`):
 - `buildLayerThumbMarks(project, layerId): LayerThumbMark[]` com `LayerThumbMark = { startSec, durationSec, colorHex }`, ordenado por `startSec`.
-- **Eixo de tempo global**: fração = `seg / project.settings.durationSec` (FR-002: mesma correspondência horizontal da timeline; duração do show ∈ [5, 3600]s via `SHOW_LIMITS`). Clamps em [0, durationSec].
+- **Eixo de tempo global**: fração = `seg / project.durationSec` (FR-002: mesma correspondência horizontal da timeline; duração do show ∈ [5, 3600]s via `SHOW_LIMITS`). Clamps em [0, durationSec].
 - **Duração do mark**: `resolveCueTiming(cue).totalDurationSec` (`FireworkTiming.ts:79-123`) — aritmética pura (subida + afterglow, com custom clamped), **sem** gerar waveform.
 - **Cor**: `resolveCueColorHex(type, colorPalette, customColorHex)` (`FireworkTiming.ts:249-278`) — hex sólido efetivo. Quirk documentado: paleta `random` resolve para `#ffffff`.
 - Agrupamento cue→camada via mapa `trackId → layerId` construído uma vez por chamada (mesmaJoin dos clips da timeline).
@@ -64,7 +64,7 @@ Camada extra de robustez — **validação por invariante a cada emit do store**
 
 ## R6 — Pipeline de atualização: diff por fingerprint dentro do `render()` da barra
 
-**Decision**: reestruturar `LayerTabsBar.render(project)` (`LayerTabsBar.ts:223-235`): o early-return da assinatura estrutural (tabs id/name/visible + ativa) **não pode** pular o passe de miniaturas. Novo fluxo: (1) passe único O(cues) agrupa cues por camada e computa marks + fingerprint por camada; (2) só reescreve o contêiner `.ltb-thumb` de camadas cuja chave mudou — `project.settings.durationSec` + fingerprint (**clarify Q2, 2026-12-23**: mudar a duração total do show reescala todas as miniaturas mesmo sem alteração de conteúdo) — ou que acabaram de ser reconstruídas; (3) early-return estrutural permanece apenas para o rebuild dos tabs em si.
+**Decision**: reestruturar `LayerTabsBar.render(project)` (`LayerTabsBar.ts:223-235`): o early-return da assinatura estrutural (tabs id/name/visible + ativa) **não pode** pular o passe de miniaturas. Novo fluxo: (1) passe único O(cues) agrupa cues por camada e computa marks + fingerprint por camada; (2) só reescreve o contêiner `.ltb-thumb` de camadas cuja chave mudou — `project.durationSec` + fingerprint (**clarify Q2, 2026-12-23**: mudar a duração total do show reescala todas as miniaturas mesmo sem alteração de conteúdo) — ou que acabaram de ser reconstruídas; (3) early-return estrutural permanece apenas para o rebuild dos tabs em si.
 
 **Rationale**: FR-003 exige refleto imediato de **qualquer** edição por **qualquer** meio (drag, coreografia, ponte MCP/bridge, abrir `.fw`, undo) — todos convergem em `store.emit()` → `subscribe` → `layerTabs.render`. Ao mesmo tempo, emits só de playhead (60fps durante scrub) não podem pagar rebuild DOM: o diff por fingerprint faz o passe custar aritmética pura + no-op DOM quando nada mudou.
 
