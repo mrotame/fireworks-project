@@ -1,4 +1,11 @@
-import { ShowLayer, ShowProject, ShowSettings, ShowTrack } from './ShowTypes';
+import {
+  AudioAsset,
+  AudioCue,
+  ShowLayer,
+  ShowProject,
+  ShowSettings,
+  ShowTrack,
+} from './ShowTypes';
 
 /**
  * Structural snapshot of a show captured BEFORE a user mutation (R1/R2).
@@ -7,6 +14,11 @@ import { ShowLayer, ShowProject, ShowSettings, ShowTrack } from './ShowTypes';
  * deliberately EXCLUDED — undo never rewinds the view (FR-009). Only the
  * structural fields below are cloned with `structuredClone`, so restoring a
  * snapshot can never alias live store arrays/objects.
+ *
+ * Audio: asset METADATA only (including `blobId`) plus audio cues are
+ * captured; the parallel `blobId -> Uint8Array` byte registry lives outside
+ * the project and is excluded by construction (R2), keeping snapshots cheap
+ * for multi-MB music files.
  */
 export interface UndoSnapshot {
   title: string;
@@ -15,6 +27,8 @@ export interface UndoSnapshot {
   layers: ShowLayer[];
   tracks: ShowTrack[];
   cues: ShowProject['cues'];
+  audioAssets: AudioAsset[];
+  audioCues: AudioCue[];
 }
 
 export interface UndoHistoryEntry {
@@ -65,6 +79,9 @@ export class UndoHistory {
       layers: structuredClone(project.layers),
       tracks: structuredClone(project.tracks),
       cues: structuredClone(project.cues),
+      // Metadata only — the blob byte registry is excluded by construction (R2).
+      audioAssets: structuredClone(project.audioAssets ?? []),
+      audioCues: structuredClone(project.audioCues ?? []),
     };
     const bytes = JSON.stringify(snapshot).length * 2;
     this.entries.push({ label, bytes, snapshot });
@@ -133,7 +150,17 @@ export class UndoHistory {
  */
 export function buildUndoRestorePatch(
   entry: UndoHistoryEntry
-): Pick<ShowProject, 'title' | 'durationSec' | 'settings' | 'layers' | 'tracks' | 'cues'> {
+): Pick<
+  ShowProject,
+  | 'title'
+  | 'durationSec'
+  | 'settings'
+  | 'layers'
+  | 'tracks'
+  | 'cues'
+  | 'audioAssets'
+  | 'audioCues'
+> {
   return {
     title: entry.snapshot.title,
     durationSec: entry.snapshot.durationSec,
@@ -141,6 +168,8 @@ export function buildUndoRestorePatch(
     layers: entry.snapshot.layers,
     tracks: entry.snapshot.tracks,
     cues: entry.snapshot.cues,
+    audioAssets: entry.snapshot.audioAssets,
+    audioCues: entry.snapshot.audioCues,
   };
 }
 

@@ -16,6 +16,24 @@ export type { ScenarioDefinition, ScenarioId } from './ScenarioCatalog';
 
 export type AppMode = 'builder' | 'sandbox' | 'play-show';
 
+/** Layer category: fireworks (default) or music/audio track layers. Immutable after creation (FR-002). */
+export type LayerKind = 'fireworks' | 'audio';
+
+/** Allowed audio import formats (v1 allowlist — clarify Q10). */
+export type AudioFormatId = 'mp3' | 'wav' | 'ogg' | 'm4a' | 'flac';
+
+/** Stable enum order for binary .fw v8 encoding/decoding (0=mp3..4=flac) */
+export const AUDIO_FORMAT_ORDER: readonly AudioFormatId[] = [
+  'mp3',
+  'wav',
+  'ogg',
+  'm4a',
+  'flac',
+];
+
+/** Default effective layer kind when `ShowLayer.kind` is absent (legacy .fw v1–v7). */
+export const DEFAULT_LAYER_KIND: LayerKind = 'fireworks';
+
 export type PlaybackState =
   | 'stopped'
   | 'playing'
@@ -38,12 +56,44 @@ export interface ShowSettings {
 export interface ShowLayer {
   id: string;
   name: string;
+  /** Layer category; absent = 'fireworks' (legacy projects). Immutable after creation (FR-002). */
+  kind?: LayerKind;
   /** Visual collapse state in timeline UI (does NOT affect playback) */
   collapsed: boolean;
   /** Visibility/active toggle (when false, cues do not fire and sky markers stay hidden) */
   visible: boolean;
-  /** Optional per-layer launch depth override in cm (1:10 scale, 250..100000); undefined = inherit from project */
+  /** Optional per-layer launch depth override in cm (1:10 scale, 250..100000); undefined = inherit from project. Ignored for audio layers (FR-013). */
   launchDepthCm?: number;
+}
+
+/** Audio stash item metadata; binary content lives OUTSIDE the project in a parallel non-undo registry keyed by `blobId` (R2). */
+export interface AudioAsset {
+  /** Unique project-wide id, format `audio-N` */
+  id: string;
+  /** Original file name — import identity (Q9); <= SHOW_LIMITS.MAX_AUDIO_NAME_LEN */
+  name: string;
+  /** Format code within the v1 allowlist */
+  format: AudioFormatId;
+  /** Decoded duration in seconds (> 0, finite; never estimated) */
+  durationSec: number;
+  /** Immutable key in the parallel `Map<blobId, Uint8Array>` registry */
+  blobId: string;
+}
+
+/** Audio timeline block; parallels ShowCue but carries NO fireworks-only fields. */
+export interface AudioCue {
+  /** Unique project-wide id, format `acue-N` */
+  id: string;
+  /** Must reference a track of an audio-kind layer (FR-012) */
+  trackId: string;
+  /** Must reference an existing asset in the stash */
+  assetId: string;
+  /** Block start on the global timeline axis in seconds (>= 0) */
+  startTime: number;
+  /** Trimmed segment start in asset-local seconds, in [0, durationSec] */
+  trimStartSec: number;
+  /** Trimmed segment end in asset-local seconds, in [trimStartSec + MIN_AUDIO_BLOCK_SEC, durationSec] (FR-009) */
+  trimEndSec: number;
 }
 
 export interface ShowTrack {
@@ -98,6 +148,10 @@ export interface ShowProject {
   layers: ShowLayer[];
   tracks: ShowTrack[];
   cues: ShowCue[];
+  /** Shared audio stash metadata (single project-wide stash — FR-008); empty/absent = no audio */
+  audioAssets?: AudioAsset[];
+  /** Audio timeline blocks, parallel to `cues`; stable canonical order for serialize/undo */
+  audioCues?: AudioCue[];
   view: TimelineViewState;
 }
 
@@ -173,6 +227,8 @@ export const SHOW_LIMITS = {
   MAX_TITLE_LEN: 120,
   MAX_LAYER_NAME_LEN: 40,
   MAX_TRACK_NAME_LEN: 40,
+  MAX_AUDIO_NAME_LEN: 120,
+  MIN_AUDIO_BLOCK_SEC: 0.1,
   MIN_ZOOM_PX_PER_SEC: 16,
   MAX_ZOOM_PX_PER_SEC: 240,
   DEFAULT_ZOOM_PX_PER_SEC: 64,

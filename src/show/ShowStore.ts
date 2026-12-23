@@ -42,6 +42,7 @@ import {
 import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
+  LayerKind,
   SHOW_LIMITS,
   ShowCue,
   ShowLayer,
@@ -209,6 +210,10 @@ export function isValidColorPalette(v: string): v is ColorPaletteId {
   return (COLOR_PALETTE_ORDER as readonly string[]).includes(v);
 }
 
+export function isValidLayerKind(v: unknown): v is LayerKind {
+  return v === 'fireworks' || v === 'audio';
+}
+
 export function getCueInterval(cue: ShowCue): CueInterval {
   const durationSec = resolveCueTiming(cue).totalDurationSec;
   return {
@@ -276,6 +281,8 @@ export function cloneShowProject(project: ShowProject): ShowProject {
     layers: project.layers.map((l) => ({
       id: l.id,
       name: l.name,
+      // Layer kind is immutable authorial state (FR-002); absent stays absent.
+      ...(isValidLayerKind(l.kind) ? { kind: l.kind } : {}),
       collapsed: l.collapsed,
       visible: l.visible,
       ...(l.launchDepthCm !== undefined && Number.isFinite(l.launchDepthCm)
@@ -284,6 +291,12 @@ export function cloneShowProject(project: ShowProject): ShowProject {
     })),
     tracks: project.tracks.map((t) => ({ ...t })),
     cues: project.cues.map((c) => ({ ...c })),
+    ...(Array.isArray(project.audioAssets)
+      ? { audioAssets: project.audioAssets.map((a) => ({ ...a })) }
+      : {}),
+    ...(Array.isArray(project.audioCues)
+      ? { audioCues: project.audioCues.map((c) => ({ ...c })) }
+      : {}),
     view: {
       ...project.view,
       // Defensive normalization: legacy/remote projects may lack the array (T003 migration).
@@ -548,7 +561,14 @@ export class ShowStore {
   public applyStructuralPatch(
     patch: Pick<
       ShowProject,
-      'title' | 'durationSec' | 'settings' | 'layers' | 'tracks' | 'cues'
+      | 'title'
+      | 'durationSec'
+      | 'settings'
+      | 'layers'
+      | 'tracks'
+      | 'cues'
+      | 'audioAssets'
+      | 'audioCues'
     >
   ): void {
     const p = this.project;
@@ -558,6 +578,10 @@ export class ShowStore {
     p.layers = patch.layers;
     p.tracks = patch.tracks;
     p.cues = patch.cues;
+    // Audio metadata/cues are part of the structural snapshot (R2); the blob
+    // byte registry stays outside and is unaffected by undo.
+    p.audioAssets = patch.audioAssets;
+    p.audioCues = patch.audioCues;
     if (p.view.playheadSec > p.durationSec) {
       p.view.playheadSec = roundTime(p.durationSec);
     }

@@ -67,6 +67,8 @@ describe('UndoHistory (feature 012 — T002)', () => {
     expect(entry).not.toBeNull();
     const snapshotKeys = Object.keys(entry!.snapshot).sort();
     expect(snapshotKeys).toEqual([
+      'audioAssets',
+      'audioCues',
       'cues',
       'durationSec',
       'layers',
@@ -168,6 +170,8 @@ describe('UndoHistory (feature 012 — T002)', () => {
 
     const patch = buildUndoRestorePatch(entry!);
     expect(Object.keys(patch).sort()).toEqual([
+      'audioAssets',
+      'audioCues',
       'cues',
       'durationSec',
       'layers',
