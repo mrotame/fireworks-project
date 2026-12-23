@@ -4416,3 +4416,233 @@ select:focus-visible,
     display: none;
   }
 }
+
+/* ==========================================================================
+   Feature 012 — Layer Tabs Bar (T018, FR-012/FR-013/FR-024/FR-026, R7)
+   Standalone horizontal bar in the bottom-right corner of the Planner area.
+   Dark glass language; ‹ › and + never shrink (flex-shrink: 0).
+   ========================================================================== */
+
+#layer-tabs-bar {
+  position: fixed;
+  right: 12px;
+  bottom: calc(var(--timeline-height) + 18px);
+  z-index: 23;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* Nunca cobre a sidebar expandida (276px + margens): em telas estreitas a
+   * barra encolhe e os rótulos completos vivem no scroll horizontal. */
+  max-width: clamp(240px, calc(100vw - 312px), 720px);
+  padding: 4px 6px;
+  background: var(--surface-glass);
+  border: 1px solid var(--border-subtle);
+  border-top-color: var(--border-top-rim);
+  border-radius: 999px;
+  box-shadow: var(--shadow-panel);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+}
+
+/* Hidden outside the Planner (sandbox / play-show / camera / depth modes). */
+#app.mode-sandbox #layer-tabs-bar,
+#app.mode-play-show #layer-tabs-bar,
+#app.camera-mode-active #layer-tabs-bar,
+#app.depth-drag-active #layer-tabs-bar {
+  display: none !important;
+}
+
+.ltb-scroll {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  /* Sem scroll-behavior smooth no contêiner: a atribuição direta de
+   * scrollLeft (roda do mouse e arraste) precisa ser imediata. O suavizado
+   * fica só no scrollIntoView da aba ativa (opção por chamada). */
+  position: relative;
+  min-width: 0;
+}
+
+.ltb-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.ltb-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.ltb-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto; /* FULL labels — never shrink, wrap or ellipsis (FR-024) */
+  white-space: nowrap;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease,
+    border-color 0.14s ease,
+    opacity 0.14s ease;
+}
+
+.ltb-tab:hover {
+  background: var(--surface-control-hover);
+  color: var(--text-primary);
+}
+
+.ltb-tab.active {
+  background: var(--accent-amber-soft);
+  border-color: var(--accent-amber-border);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Hidden layer: dimmed tab + eye-off badge (FR-013) — still accessible. */
+.ltb-tab.layer-hidden-tab {
+  opacity: 0.45;
+}
+
+.ltb-tab.layer-hidden-tab:hover,
+.ltb-tab.layer-hidden-tab.active {
+  opacity: 0.72;
+}
+
+.ltb-eye-off {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.ltb-tab.dragging {
+  opacity: 0.35;
+}
+
+/* Fixed nav buttons — never shrink on narrow screens (FR-012). */
+.ltb-nav,
+.ltb-add {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-input);
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.ltb-nav:hover:not(:disabled),
+.ltb-add:hover {
+  background: var(--surface-control-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.ltb-add {
+  border-color: var(--accent-amber-border);
+  color: var(--accent-amber);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ltb-nav:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* 2px vertical insertion indicator during tab drag (FR-026 / R7). */
+.ltb-drop-indicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent-amber);
+  box-shadow: 0 0 6px rgba(240, 164, 41, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s ease;
+}
+
+.ltb-drop-indicator.visible {
+  opacity: 1;
+}
+
+/* Inline rename input inside a tab (double click). */
+.ltb-rename-input {
+  width: 130px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-amber-border);
+  background: var(--surface-input);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+
+/* Right-click menu on tabs (FR-013). */
+.ltb-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 168px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: var(--radius-control);
+  background: var(--surface-glass-heavy);
+  border: 1px solid var(--border-strong);
+  border-top-color: var(--border-top-rim);
+  box-shadow: var(--shadow-popover);
+  backdrop-filter: var(--glass-blur-heavy);
+  -webkit-backdrop-filter: var(--glass-blur-heavy);
+}
+
+.ltb-menu button {
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.ltb-menu button:hover:not(:disabled) {
+  background: var(--surface-control-hover);
+}
+
+.ltb-menu button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ltb-menu .ltb-danger {
+  color: #ff8f8f;
+}

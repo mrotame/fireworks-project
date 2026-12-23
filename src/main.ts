@@ -33,6 +33,7 @@ import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
 import { CameraController3D } from './ui/CameraController3D';
 import { FileDropOverlay } from './ui/FileDropOverlay';
 import { CueContextMenu } from './ui/CueContextMenu';
+import { LayerTabsBar } from './ui/LayerTabsBar';
 import { DepthDragTarget, LaunchDepthOverlay } from './ui/LaunchDepthOverlay';
 import {
   McpBridgeClient,
@@ -120,6 +121,31 @@ function discardGestureCapture(captured: boolean): void {
   if (!captured) return;
   undoHistory.undo();
   gestureCaptureDone = false;
+}
+
+/** Shared layer-deletion flow (timeline header + tabs bar context menu). */
+function requestRemoveLayer(layerId: string): void {
+  const layer = store.getLayerById(layerId);
+  if (!layer) return;
+  const cueCount = store.getLayerCueCount(layerId);
+  if (cueCount === 0) {
+    const captured = captureGestureEdit('excluir camada');
+    if (!store.removeLayer(layerId, false)) discardGestureCapture(captured);
+    return;
+  }
+  const trackCount = store.getTracksInLayer(layerId).length;
+  void toast
+    .confirmAction(
+      `Excluir camada "${layer.name}"?`,
+      `Esta camada possui ${trackCount} faixa${trackCount === 1 ? '' : 's'} e ${cueCount} fogo${cueCount === 1 ? '' : 's'} posicionado${cueCount === 1 ? '' : 's'}. Deseja excluir a camada e todos os seus elementos?`,
+      'Excluir camada',
+      'Cancelar'
+    )
+    .then((ok) => {
+      if (!ok) return;
+      const captured = captureGestureEdit('excluir camada');
+      if (!store.removeLayer(layerId, true)) discardGestureCapture(captured);
+    });
 }
 
 function findCueById(cueId: string): ShowCue | null {
@@ -538,27 +564,7 @@ const timeline = new TimelineView({
     });
   },
   onRemoveLayer: (layerId) => {
-    const layer = store.getLayerById(layerId);
-    if (!layer) return;
-    const cueCount = store.getLayerCueCount(layerId);
-    if (cueCount === 0) {
-      const captured = captureGestureEdit('excluir camada');
-      if (!store.removeLayer(layerId, false)) discardGestureCapture(captured);
-      return;
-    }
-    const trackCount = store.getTracksInLayer(layerId).length;
-    void toast
-      .confirmAction(
-        `Excluir camada "${layer.name}"?`,
-        `Esta camada possui ${trackCount} faixa${trackCount === 1 ? '' : 's'} e ${cueCount} fogo${cueCount === 1 ? '' : 's'} posicionado${cueCount === 1 ? '' : 's'}. Deseja excluir a camada e todos os seus elementos?`,
-        'Excluir camada',
-        'Cancelar'
-      )
-      .then((ok) => {
-        if (!ok) return;
-        const captured = captureGestureEdit('excluir camada');
-        if (!store.removeLayer(layerId, true)) discardGestureCapture(captured);
-      });
+    requestRemoveLayer(layerId);
   },
   onAddTrack: (layerId) => {
     const captured = captureGestureEdit('adicionar faixa');
@@ -658,6 +664,57 @@ const cueContextMenu = new CueContextMenu({
   onClose: () => {
     previewOverrideCueId = null;
     syncBuilderSkyToPlayhead(true);
+  },
+});
+
+// Feature 012 / T018 — Layer tabs bar (FR-012/FR-013/FR-024/FR-026, R7).
+// Pure DOM module; every mutation converges on the store mutators wired here
+// with the shared undo-capture helpers (FR-008/R2). Tab activation is pure
+// view state — never captured in the undo history (FR-009).
+const layerTabs = new LayerTabsBar(appEl, {
+  onSelectLayer: (layerId) => {
+    store.updateView({ activeLayerId: layerId });
+  },
+  onAddLayer: () => {
+    // "+" button: creates a new layer AND makes it active (R7).
+    const captured = captureGestureEdit('adicionar camada');
+    const created = store.addLayer();
+    if (!created) {
+      discardGestureCapture(captured);
+      return;
+    }
+    store.updateView({ activeLayerId: created.layer.id });
+  },
+  onRenameLayer: (layerId, name) => {
+    const captured = captureGestureEdit('renomear camada');
+    if (!store.renameLayer(layerId, name)) discardGestureCapture(captured);
+  },
+  onToggleLayerVisible: (layerId) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer) return;
+    captureGestureEdit(layer.visible ? 'ocultar camada' : 'mostrar camada');
+    store.toggleLayerVisible(layerId);
+  },
+  onDuplicateLayer: (layerId) => {
+    // Full layer clone (R11/T027 store op). The copy becomes the active tab
+    // so its blocks are immediately visible (view state — no undo capture).
+    const captured = captureGestureEdit('duplicar camada');
+    const created = store.duplicateLayer(layerId);
+    if (!created) {
+      discardGestureCapture(captured);
+      return;
+    }
+    store.updateView({ activeLayerId: created.id });
+  },
+  onRemoveLayer: (layerId) => {
+    requestRemoveLayer(layerId);
+  },
+  onReorderLayer: (layerId, toIndex) => {
+    // Drag-and-drop reorder = ONE undo entry per drop (FR-026/R8). A drop at
+    // the same position is already skipped by the bar; moveLayer also rejects
+    // no-ops, in which case the orphaned capture is discarded.
+    const captured = captureGestureEdit('reordenar camada');
+    if (!store.moveLayer(layerId, toIndex)) discardGestureCapture(captured);
   },
 });
 
@@ -1736,6 +1793,7 @@ store.subscribe((project, isDirty) => {
     cameraController.isCustomPose()
   );
   timeline.render(project);
+  layerTabs.render(project);
   skyOverlay.render(project);
   settingsModal.syncProject(project);
   if (launchDepthOverlay.isActive()) {
@@ -1767,6 +1825,7 @@ topBar.syncProject(store.getProject(), store.isDirty());
 topBar.syncMcpState(mcpBridge.getState());
 topBar.syncMcpUndoState(0, null);
 timeline.render(store.getProject());
+layerTabs.render(store.getProject());
 skyOverlay.render(store.getProject());
 syncEngineAndSidebarFromProject();
 setAppMode('builder');
