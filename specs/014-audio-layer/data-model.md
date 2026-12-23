@@ -39,8 +39,9 @@ Allowlist fixa da v1 (Q10). Extensões/MIMEs aceitos mapeiam para um destes cód
 | `name` | `string` | nome original do arquivo (identidade — Q9); ≤ `MAX_AUDIO_NAME_LEN` (novo limite em `SHOW_LIMITS`, sugestão 120); sufixo "cópia N" quando duplicado |
 | `format` | `AudioFormatId` | ∈ allowlist (Q10) |
 | `durationSec` | `number` | > 0 e finito; obtido do decode no browser (R3), nunca estimado |
+| `blobId` | `string` | chave imutável no registro paralelo `Map<blobId, Uint8Array>`; em **Substituir** (FR-017), gera-se novo `blobId` para manter Undo/Redo consistente sem copiar bytes no snapshot |
 
-**Conteúdo binário NÃO vive nesta entidade**: fica em registro paralelo não-undo `Map<audioAssetId, Uint8Array>` (R2). O asset é imutável por id exceto por substituição de conteúdo (copy-on-write do registro de bytes — FR-017 "Substituir").
+**Conteúdo binário NÃO vive nesta entidade**: fica em registro paralelo não-undo `Map<blobId, Uint8Array>` (R2). Bytes de um `blobId` são estritamente imutáveis após inserção; `UndoSnapshot` armazena apenas `blobId` + `durationSec`.
 
 ### 1.5 `AudioCue` (novo — bloco na timeline)
 
@@ -81,7 +82,7 @@ Ausência/vazio ⇒ projeto sem áudio ⇒ comportamento idêntico ao atual em t
 
 ## 3. `UndoSnapshot` (estendido — R2)
 
-Campos novos capturados pelo `structuredClone` estrutural atual: `layers` (já inclui `kind`), `audioAssets` (metadata apenas), `audioCues`. **Excluído por construção**: registro id→bytes (não referenciado pelo snapshot). Rótulos de ação em pt-BR no padrão existente ("adicionar camada de áudio", "importar música", "remover música", etc.). Deleção de item em uso (FR-014) = UMA entrada de undo removendo asset + todos os `audioCues` referenciantes.
+Campos novos capturados pelo `structuredClone` estrutural atual: `layers` (já inclui `kind`), `audioAssets` (metadata apenas, incluindo `blobId`), `audioCues`. **Excluído por construção**: registro `blobId → Uint8Array` (não referenciado pelo snapshot; entradas só são descartadas quando não há referência no projeto atual nem em snapshots da pilha). Rótulos de ação em pt-BR no padrão existente ("adicionar camada de áudio", "importar música", "remover música", etc.). Deleção de item em uso (FR-014) = UMA entrada de undo removendo asset + todos os `audioCues` referenciantes.
 
 ## 4. Envelope de clipboard (estendido — R11/Q5)
 
@@ -115,7 +116,7 @@ interface AudioCueClipboardEntry {
 
 - `getVisibleAudioCues(project)`: espelho de `getVisibleShowCues` filtrando faixas de camadas visíveis **e** `kind === 'audio'` (camada oculta suprime reprodução — FR-015/edge case).
 - `activeAudioPlanAt(timeSec)`: blocos ativos + offset de trim de cada um em `t`.
-- `effectiveEndSec = max(durationSec, max(trimEnd de blocos visíveis))`; gate de loop: engine idle **e** plano vazio antes do delay de 3 s (Q4).
+- `effectiveEndSec = max(durationSec, max(startTime + (trimEndSec - trimStartSec) de blocos visíveis))`; gate de loop: engine idle **e** plano vazio antes do delay de 3 s (Q4).
 
 ## 7. Máquinas de estado relevantes
 

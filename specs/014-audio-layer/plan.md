@@ -53,7 +53,7 @@ Abordagem técnica: modelo de domínio puro estendido em `src/show/` (`ShowLayer
 specs/014-audio-layer/
 ├── plan.md              # Este arquivo
 ├── spec.md              # Especificação (clarifications Q1–Q11 integradas)
-├── research.md          # Phase 0 — decisões R1–R10
+├── research.md          # Phase 0 — decisões R1–R12
 ├── data-model.md        # Phase 1 — entidades, validações, transições
 ├── quickstart.md        # Phase 1 — cenários de validação ponta a ponta
 ├── contracts/           # Phase 1 — contratos normativos

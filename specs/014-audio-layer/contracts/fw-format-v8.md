@@ -6,7 +6,7 @@ Normativo para `src/show/FwFormat.ts`. Complementa o contrato v7 (`specs/012-cli
 
 - Nova constante `FORMAT_VERSION_V8 = 8`; writer grava 8; reader aceita `{1..8}` (gate existente em `FwFormat.ts` ~L1012 ganha `FORMAT_VERSION_V8`).
 - Gate de campos: `hasV8Fields = version >= FORMAT_VERSION_V8`.
-- **Escrita**: projetos sem áudio podem ser gravados como v8 com tabelas de count 0 — a invariante normativa é do lado LEITOR (v1–v7 leem tudo; v8 lê v8). Shows legados nunca são regravados silenciosamente em outro formato pelo decoder.
+- **Escrita**: o writer sempre grava v8 (projetos sem áudio gravam `assetCount = 0` e `audioCueCount = 0`). Shows legados nunca são regravados silenciosamente em outro formato pelo decoder.
 - **Leitura**: um arquivo v1–v7 decodificado NUNCA acessa as seções de áudio; `audioAssets`/`audioCues` resultam vazios/ausentes e `ShowLayer.kind` fica `undefined` (efetivamente `'fireworks'`). Comportamento idêntico ao atual (SC-003).
 
 ## 2. Layer flags (extensão)
@@ -44,7 +44,7 @@ repeat audioCueCount:
   string    assetId        (deve referenciar asset da tabela 3.1)
   float64   startTime      (>= 0)
   float64   trimStartSec   (>= 0)
-  float64   trimEndSec     (> trimStartSec; <= durationSec do asset)
+  float64   trimEndSec     (>= trimStartSec + MIN_AUDIO_BLOCK_SEC; <= durationSec do asset)
 ```
 
 ## 4. Validações de decode (v8)
@@ -53,7 +53,7 @@ Regras atômicas no padrão existente (violação ⇒ erro estruturado, arquivo 
 
 1. `assetId` de todo `audioCue` deve existir na tabela de assets; caso contrário o decode falha com mensagem acionável em pt-BR.
 2. `trackId` de todo `audioCue` deve referenciar faixa cuja camada tem `kind === 'audio'`.
-3. `trimEndSec <= durationSec` e `trimStartSec >= 0`; fora disso ⇒ clamp defensivo ou recusa (decisão de implementação: recusar por consistência com a validação atômica do formato).
+3. `trimStartSec >= 0`, `trimEndSec <= durationSec` e `trimEndSec - trimStartSec >= MIN_AUDIO_BLOCK_SEC`; fora disso ⇒ recusa atômica com mensagem acionável em pt-BR.
 4. `formatCode` ∉ {0..4} ⇒ arquivo recusado.
 5. Capacidade do `BinaryWriter` somada com `assetCount` + somas de `byteLength` (evitar subalocação — o estimador atual em ~L365/L455 é expandido).
 

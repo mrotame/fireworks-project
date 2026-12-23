@@ -19,7 +19,7 @@ Normativo para `src/mcp/createMcpServer.ts`, `src/mcp/ShowSession.ts` e o bundle
 
 ## 4. Ciclo de vida `.fw` (`open_fw_show`, `save_fw_show`, guard `FwFileAccess`)
 
-- `save_fw_show` grava v8 quando o show possui camadas/blocos/Assets de áudio (ou sempre v8 — decisão de implementação consistente com `contracts/fw-format-v8.md` §1); `open_fw_show` lê v1–v8.
+- `save_fw_show` sempre grava v8 (tabelas de áudio vazias quando não há áudio), conforme `contracts/fw-format-v8.md` §1; `open_fw_show` lê v1–v8.
 - Guard estrito `.fw`, destino obrigatório e `overwrite=false` padrão: inalterados.
 
 ## 5. `inspect_show` / `get_pyrolab_catalog`
