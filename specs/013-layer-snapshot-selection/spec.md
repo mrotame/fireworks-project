@@ -10,6 +10,13 @@
 
 **Input**: User description: "Temos uma mudança a fazer. 1 - O modo de cabadas está funcionando como abas. Mas não era no sentido literal. Eu queria que as camadas fossem visualmente igual as faixas. Com um quadradinho que serve como um snapshot visual da timeline para identificação rapida entre as camadas. Com isso, o ctrl+c da camada toda não serviria quando nenhum elemento estivesse selecionado, mas sim quando a camada estivesse selecioanda (ultimo click tivesse sido na camada, ela fica destacada. Clicou em outro lugar ou selecionou outro elemento, a camada desseleciona, a borda dela fica mais opaca e o ctrl+c não copia mais a camada. Seria como se clicar na camada fosse igual a clicar em uma pasta no windows. Se eu clico em outro arquivo ou em uma parte vazia da tela, a pasta não está mais selecionada pelo windows e o ctrl+c não afeta mais ela)"
 
+## Clarifications
+
+### Session 2026-12-23
+
+- Q1 (FR-006, FR-009): Quando o usuário clica no tab de uma camada tendo elementos já selecionados na timeline, a seleção de elementos deve ser limpa para que o Ctrl+C seguinte copie a camada (analogia pasta do Windows)? → A: Sim — clicar na camada é exclusivo: limpa a seleção de elementos, destaca a camada e o Ctrl+C seguinte copia a camada inteira.
+- Q2 (FR-002): Ao mudar a duração total do show (configurações do projeto), as miniaturas das camadas devem reescalar imediatamente para o novo eixo de tempo global? → A: Sim — a miniatura reflete sempre o eixo global vigente e reescala quando a duração do show muda.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Identificação rápida de camadas por miniatura visual (Priority: P1)
@@ -28,6 +35,7 @@ O usuário trabalha em um show com várias camadas na barra do Planejador (const
 4. **Given** uma camada sem elementos, **When** renderizada na barra, **Then** sua miniatura exibe um estado vazio discreto (sem marcas), distinguível de uma camada com conteúdo.
 5. **Given** uma camada oculta (olhinho desligado), **When** renderizada na barra, **Then** a miniatura segue o esmaecimento e o badge já existentes para camadas ocultas (convenção da 012 preservada).
 6. **Given** edições vindas de outro meio (colagem em lote, coreografia, ponte MCP/bridge, abertura de `.fw`), **When** concluídas, **Then** as miniaturas das camadas afetadas também refletem o estado novo.
+7. **Given** um show com duração total de 60s e camadas com miniaturas renderizadas, **When** o usuário altera a duração total do show nas configurações do projeto (ex.: para 120s), **Then** as miniaturas de todas as camadas reescalam imediatamente para o novo eixo global (as marcas mantêm a posição temporal real dos elementos).
 
 ---
 
@@ -48,6 +56,7 @@ Hoje (012), com nenhum elemento selecionado, o `Ctrl+C` copia a camada ativa int
 5. **Given** a camada "Abertura" ativa e selecionada, **When** o usuário pressiona `Ctrl+PageDown` (ou clica em `›`), **Then** a próxima camada torna-se ativa E selecionada (o destaque acompanha a navegação).
 6. **Given** uma camada selecionada, **When** o usuário pressiona `Esc`, **Then** a seleção de camada é limpa (juntamente com qualquer seleção de elementos, conforme 012), e o `Ctrl+C` volta ao caso "nada selecionado".
 7. **Given** uma camada foi copiada (cenário 1), **When** o usuário cola com `Ctrl+V`, **Then** o resultado é o mesmo da 012: nova camada independente criada após a camada ativa, com todas as faixas, elementos e configurações (nome, visibilidade, profundidade própria) e identificadores regenerados; a camada de origem permanece intacta.
+8. **Given** elementos selecionados na timeline de uma camada, **When** o usuário clica no tab de uma camada (a ativa ou outra), **Then** a seleção de elementos é limpa, a camada clicada torna-se ativa E destacada (selecionada), e um `Ctrl+C` em seguida copia a camada inteira — não os elementos antes selecionados.
 
 ---
 
@@ -71,14 +80,14 @@ Hoje (012), com nenhum elemento selecionado, o `Ctrl+C` copia a camada ativa int
 ### Functional Requirements
 
 - **FR-001**: A barra de camadas do Planejador (012) MUST representar cada camada visualmente como uma faixa: um item compacto contendo o nome da camada e uma miniatura ("quadradinho") com o snapshot do conteúdo temporal dessa camada.
-- **FR-002**: A miniatura MUST retratar os elementos da camada como marcas posicionadas proporcionalmente no eixo de tempo global do show (mesma correspondência horizontal da timeline), com largura proporcional à duração de cada elemento e cor representativa da cor efetiva do elemento (paleta escolhida/cor customizada).
+- **FR-002**: A miniatura MUST retratar os elementos da camada como marcas posicionadas proporcionalmente no eixo de tempo global do show (mesma correspondência horizontal da timeline), com largura proporcional à duração de cada elemento e cor representativa da cor efetiva do elemento (paleta escolhida/cor customizada). A miniatura MUST refletir sempre o eixo global vigente: ao mudar a duração total do show, as miniaturas de todas as camadas MUST reescalar imediatamente.
 - **FR-003**: A miniatura de uma camada MUST ser recalculada e exibida imediatamente após qualquer alteração do conteúdo dessa camada por qualquer meio: criação, movimentação, redimensionamento, exclusão, cópia/colagem, duplicação, coreografias, edições via ponte MCP/bridge, desfazer/refazer e abertura de show (`.fw`).
 - **FR-004**: Camada sem elementos MUST exibir miniatura em estado vazio discreto (sem marcas); camada oculta (olhinho desligado) MUST manter o esmaecimento e o badge já existentes na barra, aplicados também à miniatura (convenção 012).
 - **FR-005**: A barra MUST preservar integralmente as funcionalidades da 012: navegação `‹` `›` e atalhos (`Ctrl+PageUp/PageDown`, `Alt+1..9`), botão "+", scroll horizontal com rótulos completos e auto-scroll até a camada ativa (FR-024 da 012), reordenação por arrasto com indicador de inserção (FR-026), renomear com duplo clique e menu contextual (renomear/mostrar-ocultar/duplicar/excluir). As convenções de acessibilidade e foco de teclado já existentes na barra são preservadas.
-- **FR-006**: Clicar em um item de camada MUST ativá-la E selecioná-la, exibindo um destaque visual persistente enquanto selecionada, claramente distinguível do estado não selecionado (borda/aspecto discreto).
+- **FR-006**: Clicar em um item de camada MUST ativá-la E selecioná-la, exibindo um destaque visual persistente enquanto selecionada, claramente distinguível do estado não selecionado (borda/aspecto discreto). A seleção de camada é exclusiva: clicar em um item de camada MUST também limpar qualquer seleção de elementos pré-existente (analogia Windows — pasta e arquivo não permanecem selecionados simultaneamente).
 - **FR-007**: A seleção de camada MUST ser limpa (o item perde o destaque e volta ao aspecto discreto) quando o usuário: (a) clicar fora da barra de camadas — área vazia da timeline, céu/palco ou qualquer outro ponto da interface; (b) selecionar um elemento (bloco) na timeline; ou (c) pressionar `Esc`. A camada desselecionada MUST permanecer ativa (continua sendo a exibida na timeline), salvo se outra camada foi ativada no mesmo gesto.
 - **FR-008**: Sem seleção de elementos, o `Ctrl+C` MUST copiar a camada inteira SOMENTE quando houver camada selecionada; caso contrário MUST NOT copiar nada e MUST exibir feedback discreto não bloqueante informando que não há conteúdo selecionado para copiar. Esta regra refina o gatilho da 012 FR-018: de "sem seleção de elementos" para "camada selecionada".
-- **FR-009**: Com seleção de elementos, o `Ctrl+C` MUST manter o comportamento da 012 (copiar os elementos selecionados); a seleção de elementos tem precedência sobre a seleção de camada, e selecionar um elemento desseleciona a camada (FR-007).
+- **FR-009**: Com seleção de elementos, o `Ctrl+C` MUST manter o comportamento da 012 (copiar os elementos selecionados); a seleção de elementos tem precedência sobre a seleção de camada, e selecionar um elemento desseleciona a camada (FR-007). As duas seleções são mutuamente exclusivas nos dois sentidos: clicar em camada limpa a seleção de elementos (FR-006) e selecionar elemento limpa a seleção de camada.
 - **FR-010**: O conteúdo da cópia de camada inteira (nome, visibilidade, profundidade própria, faixas, estrutura elemento→faixa) e o comportamento do `Ctrl+V` (nova camada independente criada após a camada ativa, identificadores regenerados, tempos absolutos preservados) MUST permanecem exatamente como definidos na 012 (FR-018/FR-019) — esta feature altera apenas o gatilho de cópia.
 - **FR-011**: Gestos que ativam uma camada por intenção direta do usuário MUST também selecioná-la: navegação `‹` `›`, `Ctrl+PageUp/PageDown`, `Alt+1..9`; botão "+" (nova camada); colagem de cópia de camada inteira quando resultar em camada ativa; e clique direito em um item de camada (além de abrir o menu contextual da 012).
 - **FR-012**: A seleção de camada é um estado de visão transitório: no máximo uma camada selecionada por vez, sempre a camada ativa (invariante "selecionada ⇒ ativa"). Ela não é persistida em `.fw` (o formato permanece v7, sem campos novos) nem integra o histórico de undo (estado de visão fora do histórico, convenção 012). Ao abrir ou criar um show, nenhuma camada vem selecionada.
@@ -87,9 +96,9 @@ Hoje (012), com nenhum elemento selecionado, o `Ctrl+C` copia a camada ativa int
 ### Key Entities *(include if feature involves data)*
 
 - **Camada (layer)**: entidade existente da 012; passa a ter dois estados visuais ortogonais — *ativa* (a que exibe faixas na timeline) e *selecionada* (destacada, alvo do `Ctrl+C` de camada inteira). Toda camada selecionada é ativa; nem toda camada ativa está selecionada.
-- **Miniatura (snapshot) da camada**: representação visual derivada do conteúdo temporal da camada — marcas posicionadas no eixo de tempo global, largura proporcional à duração e cor efetiva de cada elemento. Recalculada a cada alteração de conteúdo; não é persistida.
+- **Miniatura (snapshot) da camada**: representação visual derivada do conteúdo temporal da camada — marcas posicionadas no eixo de tempo global, largura proporcional à duração e cor efetiva de cada elemento. Recalculada a cada alteração de conteúdo ou da duração total do show; não é persistida.
 - **Seleção de camada**: estado de visão transitório (0 ou 1 camada; implica ativa); limpa por clique fora, seleção de elemento, `Esc` ou exclusão da camada; fora do histórico de undo e fora do `.fw`.
-- **Seleção de elementos (012)**: seleção de blocos na timeline; tem precedência sobre a seleção de camada para o `Ctrl+C`; selecionar um elemento desseleciona a camada.
+- **Seleção de elementos (012)**: seleção de blocos na timeline; tem precedência sobre a seleção de camada para o `Ctrl+C`; as duas seleções são mutuamente exclusivas — selecionar um elemento desseleciona a camada e clicar em um item de camada limpa a seleção de elementos.
 
 ## Success Criteria *(mandatory)*
 

@@ -41,7 +41,7 @@ export function layerThumbFingerprint(marks: LayerThumbMark[]): string;
 
 1. `store.emit()` → `subscribe` no `main.ts` → `layerTabs.render(project)` (todos os meios convergem aqui: edição local, drag, coreografia, colagem, ponte MCP/bridge, abrir `.fw`, undo/redo).
 2. Dentro de `render()`: o passe de miniaturas roda **independentemente** do early-return da assinatura estrutural de tabs.
-3. Diff por fingerprint: reescrever o DOM de `.ltb-thumb` apenas quando o fingerprint da camada mudou ou o tab foi recém-reconstruído. Emits só de playhead ⇒ aritmética pura + no-op de DOM.
+3. Diff por fingerprint: reescrever o DOM de `.ltb-thumb` apenas quando a chave da camada (`project.settings.durationSec` + fingerprint dos marks) mudou ou o tab foi recém-reconstruído — mudança da duração total do show reescala todas as miniaturas (clarify Q2, FR-002). Emits só de playhead ⇒ aritmética pura + no-op de DOM.
 4. Rename em andamento nunca é clobberado pelo passe de miniaturas (preserva a guarda `renamingLayerId` da 012 para rebuild estrutural).
 
 ## 4. Fronteiras

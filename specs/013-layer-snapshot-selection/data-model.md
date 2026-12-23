@@ -42,7 +42,7 @@ UI-local (main.ts, fora do undo, fora do .fw, fora do MCP)
 ```
 
 **Regras de validação (das FRs)**:
-- Definir seleção apenas pelos gestos da FR-011 (clique no tab, `‹`/`›`, `Ctrl+PageUp/PageDown`, `Alt+1..9`, botão "+", colagem de camada bem-sucedida com `result.layerId`, clique direito no tab).
+- Definir seleção apenas pelos gestos da FR-011 (clique no tab, `‹`/`›`, `Ctrl+PageUp/PageDown`, `Alt+1..9`, botão "+", colagem de camada bem-sucedida com `result.layerId`, clique direito no tab); todo gesto selecionante também limpa `selectedCueIds` (exclusividade mútua — clarify Q1).
 - Limpar em: `Esc`; `onSelectCue`/`onSelectCues` com lista não vazia (timeline **e** sky overlay); pointerdown fora de `#layer-tabs-bar` e fora do menu contextual; exclusão da camada selecionada (via invariante no próximo emit).
 - Nunca capturar em undo (estado de visão fora do histórico — convenção 012 FR-009 estendida).
 - Nunca persistir em `.fw`; nunca expor via MCP/bridge (`inspect_show` não muda).
@@ -69,7 +69,8 @@ UI-local (main.ts, fora do undo, fora do .fw, fora do MCP)
 |---|---|
 | Determinismo | mesma lista de marks ⇒ mesma string; ordem dos marks importa (já ordenada por startSec) |
 | Sensibilidade | muda se qualquer `startSec`, `durationSec` ou `colorHex` muda (quantização ≥ 2 casas decimais para custo baixo) |
-| Uso | `LayerTabsBar` guarda fingerprint por camada; reescreve o DOM da miniatura apenas quando mudou (ou quando o tab foi recém-reconstruído) |
+| Eixo global | a chave de diff por camada é `project.settings.durationSec + fingerprint(marks)`: mudar a duração total do show reescala todas as miniaturas mesmo sem alteração de conteúdo (clarify Q2, FR-002) |
+| Uso | `LayerTabsBar` guarda a chave por camada; reescreve o DOM da miniatura apenas quando mudou (ou quando o tab foi recém-reconstruído) |
 
 **Contrato de atualização (FR-003)**: todo `store.emit()` (edição local, drag, coreografia, colagem, ponte MCP/bridge, abrir `.fw`, undo/redo) dispara `layerTabs.render(project)`; o passe de miniaturas roda **antes/independentemente** do early-return da assinatura estrutural de tabs, com diff por fingerprint garantindo que emits só de playhead custem aritmética pura + no-op de DOM.
 

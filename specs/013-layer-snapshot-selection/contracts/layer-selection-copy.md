@@ -8,6 +8,7 @@
 ## 1. Modelo de seleção (normativo)
 
 - **Máximo uma camada selecionada** por vez; `null` quando nenhuma.
+- **Exclusividade mútua com a seleção de elementos** (clarify Q1): clicar em um item de camada limpa `selectedCueIds`; selecionar um elemento limpa `selectedLayerId`. As duas seleções nunca coexistem — o `Ctrl+C` nunca fica ambíguo.
 - **Invariante**: camada selecionada ⇒ é a camada ativa (`store.getActiveLayerId()`). Qualquer estado que viole o invariante é limpo silenciosamente no próximo emit do store (exclusão da camada, troca de ativa por caminho não-selecionante, undo).
 - A seleção é **estado de UI**: fora do histórico de undo, fora do `.fw` (v7 permanece), fora das superfícies MCP/bridge.
 
@@ -15,7 +16,7 @@
 
 | Gesto | Call-site existente | Observação |
 |---|---|---|
-| Clique no tab | `LayerTabsBar.ts:99-105` → `onSelectLayer` | já ativa; passa também a selecionar |
+| Clique no tab | `LayerTabsBar.ts:99-105` → `onSelectLayer` | já ativa; passa também a selecionar **e limpa a seleção de elementos** (exclusividade mútua — clarify Q1, FR-006) |
 | `‹` / `›` (nav) | `stepActive` → `onSelectLayer` (`LayerTabsBar.ts:302`) | mesmo callback do clique |
 | `Ctrl+PageUp` / `Ctrl+PageDown` | keydown global (`main.ts` ~2104-2127) | já navega; passa também a selecionar |
 | `Alt+1..9` | keydown global (`main.ts` ~2081-2098) | idem |
