@@ -2073,6 +2073,58 @@ window.addEventListener('keydown', (e) => {
       return;
     }
 
+    // Feature 012 / T022 — navegação de abas de camada (FR-014, R10).
+    // Alt+1..9 global (1-based sobre a ordem canônica vigente — após
+    // reordenar FR-026 os atalhos seguem a ordem visual automaticamente);
+    // além das camadas existentes é ignorado com feedback discreto.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
+      const project = store.getProject();
+      const index = Number(e.code.charAt(5)) - 1;
+      const layer = project.layers[index];
+      if (layer) {
+        e.preventDefault();
+        store.updateView({ activeLayerId: layer.id });
+      } else {
+        toast.showToast(
+          `Sem camada ${index + 1} — o show tem ${project.layers.length} camada${
+            project.layers.length === 1 ? '' : 's'
+          }.`,
+          'info',
+          2400
+        );
+      }
+      return;
+    }
+
+    // PageUp/PageDown com escopo de foco (barra de abas ou timeline) +
+    // listener OPORTUNISTA para Ctrl+PageUp/Down (Chrome nem faz dispatch,
+    // Firefox intercepta — nunca depender; R10). Com a câmera 3D ativa ela
+    // tem precedência exclusiva sobre estas teclas (CameraController3D).
+    const isPageKey = e.code === 'PageUp' || e.code === 'PageDown';
+    if (isPageKey && !cameraController.isActive()) {
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const inTabsBar = !!targetEl?.closest('#layer-tabs-bar');
+      const inTimeline = !!targetEl?.closest('#timeline-dock');
+      const opportunistic = e.ctrlKey || e.metaKey;
+      if (opportunistic || inTabsBar || inTimeline) {
+        e.preventDefault();
+        const delta = e.code === 'PageUp' ? -1 : 1;
+        const project = store.getProject();
+        const activeId = store.getActiveLayerId();
+        const idx = project.layers.findIndex((l) => l.id === activeId);
+        const next =
+          project.layers[
+            Math.min(Math.max(idx + delta, 0), project.layers.length - 1)
+          ];
+        if (next && next.id !== activeId) {
+          store.updateView({ activeLayerId: next.id });
+          // Mantém o escopo de foco vivo após o rebuild das abas.
+          if (inTabsBar) layerTabs.focusActiveTab();
+        }
+        return;
+      }
+    }
+
     // Clipboard + global undo (feature 012 / T011). Positioned AFTER the
     // isEditableFocused early-return so typing keeps native Ctrl+C/V/Z/D.
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {

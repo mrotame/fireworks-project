@@ -254,7 +254,10 @@ export class LayerTabsBar {
         ]
           .filter(Boolean)
           .join(' ');
-        return `<div class="${classes}" role="tab" draggable="true" data-layer-id="${escapeHtml(
+        // Roving tabindex (T022 / FR-014): only the active tab is a Tab stop,
+        // so PageUp/PageDown focus-scoped navigation has an anchor inside the
+        // bar without turning every layer into a keyboard trap.
+        return `<div class="${classes}" role="tab" draggable="true" tabindex="${isActive ? '0' : '-1'}" data-layer-id="${escapeHtml(
           layer.id
         )}" aria-selected="${isActive ? 'true' : 'false'}" title="${escapeHtml(
           layer.name
@@ -273,6 +276,17 @@ export class LayerTabsBar {
     if (activeTab) {
       activeTab.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     }
+  }
+
+  /**
+   * T022 / FR-014: keeps keyboard focus inside the bar after the tabs are
+   * rebuilt by a PageUp/PageDown navigation (the rebuilt node is detached,
+   * which would drop the focus scope and stop the next keypress from
+   * navigating again).
+   */
+  public focusActiveTab(): void {
+    const active = this.tabsEl.querySelector<HTMLElement>('.ltb-tab.active');
+    active?.focus({ preventScroll: true });
   }
 
   private stepActive(delta: number): void {
