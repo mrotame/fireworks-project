@@ -1,4 +1,5 @@
 import { FireworkAudio } from './audio/FireworkAudio';
+import { MusicPlayer } from './audio/MusicPlayer';
 import { FIXED_SIM_DT, FireworkEngine } from './engine/FireworkEngine';
 import { SceneRenderer } from './engine/SceneRenderer';
 import { FULL_SPECTRUM_COLORS } from './engine/presets';
@@ -29,8 +30,13 @@ import {
   serializeLayerToClipboard,
 } from './show/ShowClipboard';
 import { ShowStore, snapTime } from './show/ShowStore';
-import { SHOW_LIMITS, ShowCue, ShowProject } from './show/ShowTypes';
+import {
+  detectAudioFile,
+  generateCopyName,
+} from './show/AudioStash';
+import { SHOW_LIMITS, LayerKind, ShowCue, ShowProject } from './show/ShowTypes';
 import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
+import { AudioStashPanel } from './ui/AudioStashPanel';
 import { CameraController3D } from './ui/CameraController3D';
 import { FileDropOverlay } from './ui/FileDropOverlay';
 import { CueContextMenu } from './ui/CueContextMenu';
@@ -76,6 +82,9 @@ const sandboxCameraResetBtn = document.getElementById(
 ) as HTMLButtonElement | null;
 
 const audio = new FireworkAudio();
+// Feature 014 / T010 — music playback engine scaffold (decode-on-import,
+// mute mirroring, buffer cache). Playback scheduling arrives with US3.
+const musicPlayer = new MusicPlayer();
 const sceneRenderer = new SceneRenderer(canvas, { forceCpu });
 const engine = new FireworkEngine(sceneRenderer, audio, { forceCpu });
 const store = new ShowStore();
@@ -185,6 +194,131 @@ function requestRemoveLayer(layerId: string): void {
         discardGestureCapture(captured);
       }
     });
+}
+
+/** Shared layer-creation flow (FR-001/T009): BOTH "+" triggers converge here —
+ * creates the chosen kind, activates/selects it, one undo entry per creation. */
+function addLayerOfKind(kind: LayerKind): void {
+  const captured = captureGestureEdit(
+    kind === 'audio' ? 'adicionar camada de áudio' : 'adicionar camada'
+  );
+  const created = store.addLayer(undefined, kind === 'audio' ? { kind } : undefined);
+  if (!created) {
+    discardGestureCapture(captured);
+    return;
+  }
+  store.updateView({ activeLayerId: created.layer.id, selectedCueIds: [] });
+  setLayerSelection(created.layer.id);
+}
+
+// ---------------------------------------------------------------------------
+// Feature 014 / T012 — Audio stash import pipeline (US1). Drop/picked files
+// converge here: pure detection (AudioStash) → browser decode/integrity
+// (MusicPlayer) → name-conflict prompt (FR-017) → store mutator with ONE undo
+// entry each. Rejections show a discrete pt-BR toast explaining the reason
+// (FR-006). The stash is shared across audio layers (FR-008/SC-006).
+// ---------------------------------------------------------------------------
+
+async function handleImportAudioFiles(files: File[]): Promise<void> {
+  for (const file of files) {
+    const detection = detectAudioFile({
+      fileName: file.name,
+      mimeType: file.type,
+    });
+    if (!detection.ok) {
+      toast.showToast(`"${file.name}": ${detection.message}`, 'warning', 4600);
+      continue;
+    }
+
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      toast.showToast(`Não foi possível ler "${file.name}".`, 'error', 4200);
+      continue;
+    }
+
+    const decoded = await musicPlayer.decode(bytes);
+    if (!('buffer' in decoded)) {
+      toast.showToast(`"${detection.name}": ${decoded.message}`, 'error', 4600);
+      continue;
+    }
+
+    // Identity by original name (Q9): conflicts prompt Substituir/cópia.
+    let importName = detection.name;
+    const existingNames = new Set(
+      (store.getProject().audioAssets ?? []).map((a) => a.name)
+    );
+    if (existingNames.has(detection.name)) {
+      const choice = await toast.chooseAction(
+        `Importar "${detection.name}"?`,
+        'Já existe uma música com esse nome no stash. Substituir atualiza o conteúdo dos blocos existentes (trechos clampados à nova duração); Adicionar cópia cria um item independente.',
+        ['Substituir', 'Adicionar cópia']
+      );
+      if (choice === 'Substituir') {
+        const existing = (store.getProject().audioAssets ?? []).find(
+          (a) => a.name === detection.name
+        );
+        if (!existing) continue;
+        undoHistory.capture(store.getProject(), 'substituir música');
+        const result = store.replaceAudioAssetContent(
+          existing.id,
+          bytes,
+          decoded.durationSec
+        );
+        if (!result.ok) {
+          undoHistory.undo();
+          toast.showToast(result.message ?? 'Substituição recusada.', 'warning', 4200);
+          continue;
+        }
+        musicPlayer.dropCachedBuffer(existing.id);
+        musicPlayer.cacheBuffer(existing.id, decoded.buffer);
+        continue;
+      }
+      if (choice !== 'Adicionar cópia') continue; // Cancelar = no-op.
+      importName = generateCopyName(detection.name, existingNames);
+    }
+
+    undoHistory.capture(store.getProject(), 'importar música');
+    const result = store.importAudioAsset({
+      name: importName,
+      format: detection.format,
+      durationSec: decoded.durationSec,
+      bytes,
+    });
+    if (!result.ok || !result.asset) {
+      undoHistory.undo();
+      toast.showToast(
+        result.message ?? `Não foi possível importar "${importName}".`,
+        'warning',
+        4200
+      );
+      continue;
+    }
+    musicPlayer.cacheBuffer(result.asset.id, decoded.buffer);
+  }
+}
+
+/** FR-014: delete an asset + its blocks as ONE undo entry, with Desfazer toast. */
+function handleDeleteAudioAsset(assetId: string): void {
+  const asset = (store.getProject().audioAssets ?? []).find(
+    (a) => a.id === assetId
+  );
+  if (!asset) return;
+  undoHistory.capture(store.getProject(), 'remover música');
+  const captured = undoHistory.peek();
+  if (!store.deleteAudioAsset(assetId)) {
+    undoHistory.undo();
+    return;
+  }
+  toast.showToast(`"${asset.name}" removida do stash.`, 'info', 4600, {
+    label: 'Desfazer',
+    onClick: () => {
+      if (!captured || undoHistory.peek() !== captured) return;
+      undoHistory.undo();
+      store.applyStructuralPatch(buildUndoRestorePatch(captured));
+    },
+  });
 }
 
 function findCueById(cueId: string): ShowCue | null {
@@ -570,9 +704,8 @@ const timeline = new TimelineView({
   onToggleSnap: (snapEnabled) => {
     store.updateView({ snapEnabled });
   },
-  onAddLayer: () => {
-    const captured = captureGestureEdit('adicionar camada');
-    if (!store.addLayer()) discardGestureCapture(captured);
+  onAddLayer: (kind) => {
+    addLayerOfKind(kind);
   },
   onRenameLayer: (layerId, name) => {
     const captured = captureGestureEdit('renomear camada');
@@ -723,15 +856,8 @@ const layerTabs = new LayerTabsBar(timeline.getLayersPanelMount(), {
   onLayerSelectionDismiss: () => {
     if (selectedLayerId !== null) setLayerSelection(null);
   },
-  onAddLayer: () => {
-    const captured = captureGestureEdit('adicionar camada');
-    const created = store.addLayer();
-    if (!created) {
-      discardGestureCapture(captured);
-      return;
-    }
-    store.updateView({ activeLayerId: created.layer.id, selectedCueIds: [] });
-    setLayerSelection(created.layer.id);
+  onAddLayer: (kind) => {
+    addLayerOfKind(kind);
   },
   onRenameLayer: (layerId, name) => {
     const captured = captureGestureEdit('renomear camada');
@@ -1111,6 +1237,34 @@ const sidebar = new Sidebar({
   },
 });
 
+// ---------------------------------------------------------------------------
+// Feature 014 / T012 — Audio stash panel mounted in the SAME sidebar container
+// (contracts §2). While the active layer is `kind === 'audio'` the fireworks
+// library hides (CSS class) and the stash panel takes over; drops land ONLY on
+// the panel (FR-005). The kind derives from activeLayerId — no new state.
+// ---------------------------------------------------------------------------
+const audioStashPanel = new AudioStashPanel(
+  document.getElementById('sidebar')!,
+  {
+    onFilesPicked: (files) => {
+      void handleImportAudioFiles(files);
+    },
+    onDeleteAsset: (assetId) => {
+      handleDeleteAudioAsset(assetId);
+    },
+  }
+);
+
+function syncAudioStashMode(project: ShowProject): void {
+  const activeLayer = store.getLayerById(
+    store.getActiveLayerId() ?? project.layers[0]?.id ?? ''
+  );
+  const audioMode = appMode === 'builder' && activeLayer?.kind === 'audio';
+  document.getElementById('sidebar')!.classList.toggle('sidebar-audio-mode', audioMode);
+  audioStashPanel.setActive(audioMode);
+  if (audioMode) audioStashPanel.render(project);
+}
+
 function syncEngineAndSidebarFromProject(): void {
   const { settings, view } = store.getProject();
   sceneRenderer.setScenario(settings.scenario);
@@ -1173,6 +1327,7 @@ function setAppMode(next: AppMode): void {
   appEl.classList.remove('mode-builder', 'mode-sandbox', 'mode-play-show');
   appEl.classList.add(`mode-${next}`);
   sidebar.setMode(next);
+  syncAudioStashMode(store.getProject());
   stopHoldBarrage();
   if (next === 'builder') {
     requestAnimationFrame(() => {
@@ -1476,6 +1631,7 @@ async function handleOpenFile(file: File): Promise<void> {
     currentFileHandle = null;
     engine.reset();
     store.loadProject(loaded);
+    musicPlayer.dropCachedBuffer(); // Decoded buffers belong to the OLD project.
     clearTransientLayerUiStates();
     // T016 (FR-008): troca de show reinicia o histórico de undo. O mesmo
     // handler serve ao drag-and-drop de .fw (FileDropOverlay → handleOpenFile).
@@ -1511,6 +1667,7 @@ async function handleNewShow(): Promise<void> {
   engine.reset();
   const keptHeight = currentTimelineHeightPx;
   store.resetNew();
+  musicPlayer.dropCachedBuffer(); // Fresh project ⇒ empty decoded cache.
   // T016 (FR-008): novo show reinicia o histórico de undo.
   undoHistory.clear();
   store.updateView({ timelineHeightPx: keptHeight }, false);
@@ -1849,6 +2006,8 @@ store.subscribe((project, isDirty) => {
     getScenarioDefinition(project.settings.scenario).includesWaterSurface
   );
   topBar.syncProject(project, isDirty);
+  // Feature 014 — music mute mirrors the global setting (R5/FR-015).
+  musicPlayer.setMuted(project.settings.muted);
   topBar.syncCameraControls(
     cameraController.isActive(),
     cameraController.isCustomPose()
@@ -1875,6 +2034,7 @@ store.subscribe((project, isDirty) => {
   layerTabs.render(project);
   skyOverlay.render(project);
   settingsModal.syncProject(project);
+  syncAudioStashMode(project);
   if (launchDepthOverlay.isActive()) {
     launchDepthOverlay.refresh();
   }

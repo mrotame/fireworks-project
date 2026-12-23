@@ -7,7 +7,8 @@
 // right-click), explicit layer selection (Windows-folder Ctrl+C model), and
 // clean separation between Preview-hidden (eye icon, UI-local) and Disabled
 // (power icon, ShowLayer.visible persisted in .fw v7).
-import { SHOW_LIMITS, ShowProject } from '../show/ShowTypes';
+import { LayerKind, SHOW_LIMITS, ShowProject } from '../show/ShowTypes';
+import { openLayerKindMenu } from './LayerKindMenu';
 import {
   buildLayerThumbRows,
   layerThumbRowsFingerprint,
@@ -34,8 +35,8 @@ export interface LayerTabsBarCallbacks {
   onSelectLayer(layerId: string): void;
   /** Pointerdown outside the panel/menu/confirm dialog clears explicit selection. */
   onLayerSelectionDismiss(): void;
-  /** "+" button: creates a new layer AND activates/selects it. */
-  onAddLayer(): void;
+  /** "+" button: opens the layer-kind dropdown (FR-001); choice creates AND activates/selects. */
+  onAddLayer(kind: LayerKind): void;
   onRenameLayer(layerId: string, name: string): void;
   /** Eye icon: toggles preview-only visibility (play-show is unaffected). */
   onTogglePreviewHidden(layerId: string): void;
@@ -87,7 +88,7 @@ export class LayerTabsBar {
           <span>Camadas</span>
           <span class="ltb-count" id="ltb-count">0</span>
         </div>
-        <button class="ltb-add" type="button" title="Nova camada" aria-label="Adicionar camada">+</button>
+        <button class="ltb-add" type="button" title="Nova camada (fogos ou áudio)" aria-label="Adicionar camada">+</button>
       </div>
       <div class="ltb-scroll">
         <div class="ltb-tabs" role="tablist" aria-orientation="vertical" aria-label="Lista de camadas"></div>
@@ -112,7 +113,17 @@ export class LayerTabsBar {
       .querySelector<HTMLButtonElement>('.ltb-add')!
       .addEventListener('click', (e) => {
         e.stopPropagation();
-        this.callbacks.onAddLayer();
+        // FR-001: the "+" no longer creates directly — it opens the shared
+        // two-option dropdown; Esc/outside click close it without effect.
+        const rect = (
+          e.currentTarget as HTMLButtonElement
+        ).getBoundingClientRect();
+        openLayerKindMenu({
+          clientX: rect.right,
+          clientY: rect.bottom,
+          alignRight: true,
+          onChoose: (kind) => this.callbacks.onAddLayer(kind),
+        });
       });
 
     // Card interactions via delegation (cards rebuild when structural signature changes).

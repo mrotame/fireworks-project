@@ -18,6 +18,7 @@ import { resolveCueTrajectory } from '../show/RocketTrajectory';
 import { getSnapStepSec, snapTime } from '../show/ShowStore';
 import {
   CueTimingProfile,
+  LayerKind,
   SHOW_LIMITS,
   ShowCue,
   ShowLayer,
@@ -25,6 +26,7 @@ import {
   ShowTrack,
 } from '../show/ShowTypes';
 import { ColorPaletteId, FireworkTypeId } from '../types';
+import { openLayerKindMenu } from './LayerKindMenu';
 import { FIREWORK_ICONS } from './Sidebar';
 
 export interface TimelineDropTarget {
@@ -61,7 +63,8 @@ export interface TimelineViewCallbacks {
   onScrubPlayhead(timeSec: number): void;
   onChangeZoom(zoomPxPerSec: number): void;
   onToggleSnap(enabled: boolean): void;
-  onAddLayer(): void;
+  /** "+ Camada" opens the shared layer-kind dropdown (FR-001 / T009). */
+  onAddLayer(kind: LayerKind): void;
   onRenameLayer(layerId: string, name: string): void;
   // T019: onToggleLayerCollapsed was removed — per-layer collapse lost its
   // function with a single layer displayed at a time (FR-013 / spec
@@ -224,7 +227,7 @@ export class TimelineView {
       <div class="tl-toolbar" id="tl-toolbar">
         <div class="tl-tools-left">
           <span class="tl-section-tag">Inspetor</span>
-          <button id="tl-add-layer" class="tl-btn tl-btn-accent" type="button" title="Adicionar nova camada de fogos">+ Camada</button>
+          <button id="tl-add-layer" class="tl-btn tl-btn-accent" type="button" title="Adicionar nova camada">+ Camada</button>
 
           <label class="tl-field" title="Duração total da timeline em segundos">
             <span>Duração</span>
@@ -498,8 +501,14 @@ export class TimelineView {
   }
 
   private bindEvents(): void {
-    document.getElementById('tl-add-layer')!.addEventListener('click', () => {
-      this.callbacks.onAddLayer();
+    document.getElementById('tl-add-layer')!.addEventListener('click', (e) => {
+      // FR-001 / T009: same shared dropdown as the layers panel "+".
+      const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+      openLayerKindMenu({
+        clientX: rect.left,
+        clientY: rect.bottom,
+        onChoose: (kind) => this.callbacks.onAddLayer(kind),
+      });
     });
 
     this.durationInput.addEventListener('change', () => {
