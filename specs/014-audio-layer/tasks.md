@@ -26,7 +26,7 @@ description: "Task list for feature 014 — Camada de Áudio (Música no Show)"
 
 **Purpose**: Baseline verificado antes de qualquer mudança na branch `014-audio-layer`.
 
-- [ ] T001 Confirmar baseline verde em `014-audio-layer`: rodar `PATH="$HOME/.local/node/bin:$PATH" npm run build` e `npm test` (passos 1–2 de specs/014-audio-layer/quickstart.md) e registrar que estão verdes antes da primeira edição
+- [X] T001 Confirmar baseline verde em `014-audio-layer`: rodar `PATH="$HOME/.local/node/bin:$PATH" npm run build` e `npm test` (passos 1–2 de specs/014-audio-layer/quickstart.md) e registrar que estão verdes antes da primeira edição
 
 ---
 
