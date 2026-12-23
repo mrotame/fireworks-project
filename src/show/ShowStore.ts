@@ -49,6 +49,11 @@ import {
   ShowTrack,
   TimelineViewState,
 } from './ShowTypes';
+import {
+  ClipboardRejectionReason,
+  ShowClipboardCuesEnvelope,
+  parseClipboardText,
+} from './ShowClipboard';
 
 export interface UpdateSettingsPatch {
   waterEnabled?: boolean;
@@ -108,6 +113,22 @@ export interface SkyDropTrackAllocation {
   trackId: string;
   createdNewTrack: boolean;
   fellBackToHiddenLayer: boolean;
+}
+
+/** Result of `pasteCuesEnvelope` — counts feed the discrete toast (FR-006). */
+export interface PasteCuesResult {
+  ok: boolean;
+  /** pt-BR message ready for the toast when `ok` is false. */
+  message?: string;
+  reason?: ClipboardRejectionReason;
+  /** Cues actually pasted (0 on rejection). */
+  pastedCount: number;
+  /** Distinct tracks that received pasted cues ("em M faixas"). */
+  trackCount: number;
+  /** Target layer (active layer with fallback); null when the show has none. */
+  layerId: string | null;
+  /** Created cues in paste order (ascending original startTime). */
+  cues: ShowCue[];
 }
 
 const OVERLAP_EPS = 0.005;
@@ -1679,6 +1700,137 @@ export class ShowStore {
       this.emit();
     }
     return movedAny;
+  }
+
+  /**
+   * Pastes a clipboard envelope (`"cues"` format) into the ACTIVE layer
+   * (FR-004/FR-005, R6). Accepts either an already-parsed envelope or raw
+   * clipboard text (deserialized via `ShowClipboard` with atomic rejection).
+   *
+   * Anchoring: the payload's smallest `startTime` is remapped onto `anchorSec`
+   * (default: the current playhead), preserving the relative intervals between
+   * cues. Tracks are allocated via `findTrackForSkyDrop` with
+   * `preferredLayerId = active layer`: when nothing fits, a new track is
+   * created INSIDE that same layer — never jumping across layers. Duration
+   * auto-expansion is inherited from `addCue`/`ensureDurationFits`.
+   *
+   * The whole paste runs as one mutation session (single touch/emit → one undo
+   * entry, FR-006) and the pasted batch becomes the current selection. A
+   * rejection (invalid/future envelope, empty cues, no layer to paste into)
+   * is atomic: no mutation and no event fires.
+   */
+  public pasteCuesEnvelope(
+    envelope: ShowClipboardCuesEnvelope | string,
+    anchorSec?: number
+  ): PasteCuesResult {
+    const reject = (
+      reason: ClipboardRejectionReason,
+      message: string
+    ): PasteCuesResult => ({
+      ok: false,
+      reason,
+      message,
+      pastedCount: 0,
+      trackCount: 0,
+      layerId: null,
+      cues: [],
+    });
+
+    let parsed: ShowClipboardCuesEnvelope;
+    if (typeof envelope === 'string') {
+      const result = parseClipboardText(envelope);
+      if (!result.ok) return reject(result.reason, result.message);
+      parsed = result.envelope as ShowClipboardCuesEnvelope;
+    } else {
+      parsed = envelope;
+    }
+
+    if (
+      !parsed ||
+      parsed.format !== 'cues' ||
+      !Array.isArray(parsed.cues) ||
+      parsed.cues.length === 0
+    ) {
+      return reject('INVALID_ENVELOPE', 'o envelope não contém fogos para colar.');
+    }
+
+    const activeLayerId = this.getActiveLayerId();
+    if (!activeLayerId) {
+      return reject('INVALID_ENVELOPE', 'o show não possui camadas para colar.');
+    }
+
+    // R6: remap the smallest payload startTime onto the anchor, preserving
+    // relative intervals; process ascending so spacing stays rigid.
+    const minStart = Math.min(...parsed.cues.map((c) => c.startTime));
+    const anchor =
+      typeof anchorSec === 'number' && Number.isFinite(anchorSec)
+        ? anchorSec
+        : this.project.view.playheadSec;
+    const offset = anchor - minStart;
+    const ordered = [...parsed.cues].sort((a, b) => a.startTime - b.startTime);
+
+    const created: ShowCue[] = [];
+    const trackIds = new Set<string>();
+    let layerId: string | null = activeLayerId;
+
+    this.batchDepth += 1;
+    try {
+      for (const payload of ordered) {
+        const startTime = roundTime(
+          clamp(payload.startTime + offset, 0, SHOW_LIMITS.MAX_DURATION_SEC)
+        );
+        const dur = resolveCueTiming({
+          type: payload.type,
+          y: payload.y,
+          customAscentSec: payload.customAscentSec,
+          customAfterglowSec: payload.customAfterglowSec,
+        }).totalDurationSec;
+        // FR-005: first free track of the active layer; a new track is created
+        // inside it when needed — never across layers.
+        const allocation = this.findTrackForSkyDrop(
+          startTime,
+          dur,
+          activeLayerId
+        );
+        layerId = allocation.layerId;
+        trackIds.add(allocation.trackId);
+
+        const cue = this.addCue({
+          trackId: allocation.trackId,
+          type: payload.type,
+          colorPalette: payload.colorPalette,
+          customColorHex: payload.customColorHex,
+          seed: payload.seed,
+          startTime,
+          x: payload.x,
+          y: payload.y,
+          customAscentSec: payload.customAscentSec,
+          customAfterglowSec: payload.customAfterglowSec,
+          launchX: payload.launchX,
+          launchAngleDeg: payload.launchAngleDeg,
+          swayIntensity: payload.swayIntensity,
+        });
+        if (cue) created.push(cue);
+      }
+    } finally {
+      this.batchDepth -= 1;
+    }
+
+    if (created.length === 0) {
+      return reject('INVALID_CUE', 'nenhum elemento pôde ser colado.');
+    }
+
+    // The pasted batch becomes the current selection (stable order).
+    this.project.view.selectedCueIds = created.map((c) => c.id);
+    this.touch();
+    this.emit();
+    return {
+      ok: true,
+      pastedCount: created.length,
+      trackCount: trackIds.size,
+      layerId,
+      cues: created,
+    };
   }
 
   /** Primary selection = last existing selected id (stable order, FR-013). */

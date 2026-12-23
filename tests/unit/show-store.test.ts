@@ -648,3 +648,139 @@ describe('ShowStore batch selection operations (T006 / FR-023)', () => {
     expect(ev.get()).toBe(0);
   });
 });
+
+describe('ShowStore pasteCuesEnvelope (T007 / FR-004, FR-005, FR-006)', () => {
+  function countEvents(store: ShowStore): { get: () => number; reset: () => void } {
+    let n = 0;
+    store.subscribe(() => {
+      n += 1;
+    });
+    return { get: () => n, reset: () => (n = 0) };
+  }
+
+  function sampleEnvelope(): string {
+    // 3 cues at relative spacing 0 / 2 / 5 with distinct types & palettes.
+    return JSON.stringify({
+      app: 'pyrolab',
+      format: 'cues',
+      version: 1,
+      cues: [
+        { type: 'peony', colorPalette: 'gold', seed: 11, startTime: 4, x: 0.3, y: 0.4 },
+        { type: 'willow', colorPalette: 'silver', seed: 22, startTime: 6, x: 0.5, y: 0.5 },
+        { type: 'ring', colorPalette: 'custom', customColorHex: '#ff8800', seed: 33, startTime: 9, x: 0.7, y: 0.6 },
+      ],
+    });
+  }
+
+  it('anchors the smallest payload time onto the playhead preserving relative spacing', () => {
+    const store = new ShowStore();
+    store.updateView({ playheadSec: 12 });
+    const cuesBefore = store.getProject().cues.length;
+
+    const result = store.pasteCuesEnvelope(sampleEnvelope());
+    expect(result.ok).toBe(true);
+    expect(result.pastedCount).toBe(3);
+    expect(store.getProject().cues).toHaveLength(cuesBefore + 3);
+
+    // Anchor remap: min payload time 4 -> playhead 12; spacing 0/2/5 preserved.
+    const pasted = store.getProject().cues.slice(cuesBefore);
+    expect(pasted.map((c) => c.startTime)).toEqual([12, 14, 17]);
+    // Field fidelity: type/palette/seed/x/y survive the roundtrip.
+    expect(pasted[0].type).toBe('peony');
+    expect(pasted[1].type).toBe('willow');
+    expect(pasted[2].colorPalette).toBe('custom');
+    expect(pasted[2].customColorHex).toMatch(/^#[0-9a-f]{6}$/);
+    expect(pasted.map((c) => c.seed)).toEqual([11, 22, 33]);
+    // The pasted batch becomes the selection (single-undo granularity, FR-006).
+    expect(store.getProject().view.selectedCueIds).toEqual(pasted.map((c) => c.id));
+  });
+
+  it('explicit anchorSec overrides the playhead', () => {
+    const store = new ShowStore();
+    store.updateView({ playheadSec: 30 });
+    const result = store.pasteCuesEnvelope(sampleEnvelope(), 2.5);
+    expect(result.ok).toBe(true);
+    const pasted = store.getProject().cues;
+    expect(pasted.map((c) => c.startTime)).toEqual([2.5, 4.5, 7.5]);
+  });
+
+  it('allocates overlapping pasted cues into distinct tracks of the SAME layer (FR-005)', () => {
+    const store = new ShowStore();
+    // Second layer with its own track that would be a "shortcut" target.
+    const l2 = store.addLayer('Outra')!;
+    store.updateView({ activeLayerId: l2.layer.id });
+
+    // Envelope with 3 cues all at the same instant -> overlapping in time.
+    const sameTime = JSON.stringify({
+      app: 'pyrolab',
+      format: 'cues',
+      version: 1,
+      cues: [0, 1, 2].map((i) => ({
+        type: 'peony',
+        colorPalette: 'gold',
+        seed: 100 + i,
+        startTime: 5,
+        x: 0.4,
+        y: 0.4,
+      })),
+    });
+
+    const result = store.pasteCuesEnvelope(sameTime);
+    expect(result.ok).toBe(true);
+    expect(result.layerId).toBe(l2.layer.id);
+    // All three land inside the active layer, never crossing into layer-1.
+    const trackIds = new Set(store.getProject().cues.map((c) => c.trackId));
+    expect(trackIds.size).toBe(3);
+    for (const c of store.getProject().cues) {
+      expect(store.getTrackById(c.trackId)?.layerId).toBe(l2.layer.id);
+    }
+    // trackCount in the result feeds the "em M faixas" toast.
+    expect(result.trackCount).toBe(3);
+  });
+
+  it('is atomic on rejection: non-PyroLab text and future versions do not mutate nor emit', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 0 });
+    const ev = countEvents(store);
+    ev.reset();
+
+    const notPyrolab = store.pasteCuesEnvelope('{"app":"other","format":"cues","version":1,"cues":[]}');
+    expect(notPyrolab.ok).toBe(false);
+    expect(notPyrolab.reason).toBe('NOT_PYROLAB');
+
+    const future = store.pasteCuesEnvelope(
+      JSON.stringify({ app: 'pyrolab', format: 'cues', version: 2, cues: [] })
+    );
+    expect(future.ok).toBe(false);
+    expect(future.reason).toBe('FUTURE_VERSION');
+
+    const garbage = store.pasteCuesEnvelope('texto qualquer');
+    expect(garbage.ok).toBe(false);
+
+    // Zero mutations, zero events, show intact.
+    expect(store.getProject().cues).toHaveLength(1);
+    expect(ev.get()).toBe(0);
+  });
+
+  it('emits exactly once per paste (single undo entry) and extends the show duration when needed', () => {
+    const store = new ShowStore();
+    store.updateView({ playheadSec: 0 });
+    const ev = countEvents(store);
+
+    // Anchor at 38s keeps the payload near the end of the default 30s show ->
+    // ensureDurationFits auto-expansion must kick in.
+    const late = JSON.stringify({
+      app: 'pyrolab',
+      format: 'cues',
+      version: 1,
+      cues: [{ type: 'peony', colorPalette: 'gold', seed: 7, startTime: 40, x: 0.5, y: 0.5 }],
+    });
+    const durationBefore = store.getProject().durationSec;
+    const result = store.pasteCuesEnvelope(late, 38);
+    expect(result.ok).toBe(true);
+    expect(ev.get()).toBe(1);
+    expect(store.isDirty()).toBe(true);
+    expect(store.getProject().durationSec).toBeGreaterThan(durationBefore);
+  });
+});
