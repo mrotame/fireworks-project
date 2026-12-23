@@ -736,3 +736,305 @@ describe('ShowClipboard — hardening e matriz de falhas (T025/FR-011)', () => {
     expect(parseClipboardText(build(100_000.1)).ok).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// feature 014 — T014 (RED): envelope "audio-cues" + variante de camada áudio
+// ---------------------------------------------------------------------------
+
+import {
+  serializeAudioCuesToClipboard,
+  serializeAudioLayerToClipboard,
+} from '../../src/show/ShowClipboard';
+import { AudioAsset, AudioCue } from '../../src/show/ShowTypes';
+import { ShowStore } from '../../src/show/ShowStore';
+
+function makeAudioAsset(overrides: Partial<AudioAsset> = {}): AudioAsset {
+  return {
+    id: 'audio-1',
+    name: 'trilha.mp3',
+    format: 'mp3',
+    durationSec: 30,
+    blobId: 'blob-1',
+    ...overrides,
+  };
+}
+
+function makeAudioCue(overrides: Partial<AudioCue> = {}): AudioCue {
+  return {
+    id: 'acue-1',
+    trackId: 'track-2',
+    assetId: 'audio-1',
+    startTime: 4,
+    trimStartSec: 1.5,
+    trimEndSec: 12,
+    ...overrides,
+  };
+}
+
+function audioEnvelopeJson(cues: unknown[], extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    app: CLIPBOARD_APP_ID,
+    format: 'audio-cues',
+    version: CLIPBOARD_ENVELOPE_VERSION,
+    cues,
+    ...extra,
+  });
+}
+
+function validAudioEntryRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    assetName: 'trilha.mp3',
+    startTimeSec: 2.5,
+    trimStartSec: 0.5,
+    trimEndSec: 9,
+    ...overrides,
+  };
+}
+
+describe('ShowClipboard — formato "audio-cues" (feature 014 — T014/FR-011/Q5)', () => {
+  it('roundtrip: serializa seleção de áudio e reparseia com igualdade semântica (nunca bytes nem ids)', () => {
+    const assets = [makeAudioAsset()];
+    const selection = [
+      makeAudioCue({ id: 'acue-a', startTime: 4, trimStartSec: 1.5, trimEndSec: 12 }),
+      makeAudioCue({
+        id: 'acue-b',
+        trackId: 'track-3',
+        assetId: 'audio-1',
+        startTime: 9.25,
+        trimStartSec: 0,
+        trimEndSec: 30,
+      }),
+    ];
+
+    const text = serializeAudioCuesToClipboard(selection, assets);
+    // Q5: o payload NUNCA carrega conteúdo binário nem ids reais.
+    expect(text).not.toContain('acue-a');
+    expect(text).not.toContain('track-2');
+    expect(text).not.toContain('blob-1');
+
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.format).toBe('audio-cues');
+    expect(result.envelope.version).toBe(1);
+    expect(result.envelope.cues).toHaveLength(2);
+    expect(result.envelope.cues[0]).toEqual({
+      assetName: 'trilha.mp3',
+      startTimeSec: 4,
+      trimStartSec: 1.5,
+      trimEndSec: 12,
+    });
+    expect(result.envelope.cues[1]).toEqual({
+      assetName: 'trilha.mp3',
+      startTimeSec: 9.25,
+      trimStartSec: 0,
+      trimEndSec: 30,
+    });
+  });
+
+  it('skip defensivo: cue cujo assetId não existe no stash não vira entry órfã', () => {
+    const text = serializeAudioCuesToClipboard(
+      [makeAudioCue({ assetId: 'audio-999' }), makeAudioCue()],
+      [makeAudioAsset()]
+    );
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.cues).toHaveLength(1);
+  });
+
+  it('rejeições atômicas de envelope: lista vazia, JSON inválido e formato desconhecido', () => {
+    expect(parseClipboardText(audioEnvelopeJson([])).ok).toBe(false);
+    expect(parseClipboardText('{náo é json').ok).toBe(false);
+    const wrongFormat = JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'audio-things',
+      version: 1,
+      cues: [validAudioEntryRaw()],
+    });
+    const res = parseClipboardText(wrongFormat);
+    expect(res.ok).toBe(false);
+  });
+
+  it('validação entry-a-entry: assetName/tempos inválidos recusam o payload INTEIRO', () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ assetName: '' }, 'assetName'],
+      [{ assetName: 42 }, 'assetName'],
+      [{ startTimeSec: -1 }, 'startTimeSec'],
+      [{ startTimeSec: Number.NaN }, 'startTimeSec'],
+      [{ trimStartSec: -0.5 }, 'trimStartSec'],
+      [{ trimEndSec: 0.5, trimStartSec: 0.5 }, 'trimEndSec'], // trecho nulo/invertido
+      [{ trimEndSec: Number.POSITIVE_INFINITY }, 'trimEndSec'],
+    ];
+    for (const [overrides, field] of cases) {
+      const text = audioEnvelopeJson([validAudioEntryRaw(), validAudioEntryRaw(overrides)]);
+      const result = parseClipboardText(text);
+      expect(result.ok, `expected rejection for ${JSON.stringify(overrides)}`).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('INVALID_CUE');
+      expect(result.detail?.field).toBe(field);
+      expect(result.detail?.cueIndex).toBe(1); // atômico: índice do offender
+    }
+  });
+
+  it('campos extras desconhecidos são ignorados (tolerância de evolução)', () => {
+    const text = audioEnvelopeJson([
+      validAudioEntryRaw({ bytesBase64: 'AAA', id: 'acue-x' }),
+    ]);
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.cues[0]).toEqual({
+      assetName: 'trilha.mp3',
+      startTimeSec: 2.5,
+      trimStartSec: 0.5,
+      trimEndSec: 9,
+    });
+  });
+});
+
+describe('ShowClipboard — variante de camada de áudio no formato "layer" (T014)', () => {
+  function audioLayerJson(
+    layer: Record<string, unknown>,
+    extra: Record<string, unknown> = {}
+  ): string {
+    return JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+      layer,
+      ...extra,
+    });
+  }
+
+  const validAudioLayer = (): Record<string, unknown> => ({
+    name: 'Música',
+    visible: true,
+    kind: 'audio',
+    tracks: [{ ref: 't0', name: 'Faixa 1' }],
+    audioCues: [
+      {
+        trackRef: 't0',
+        assetName: 'trilha.mp3',
+        startTimeSec: 3,
+        trimStartSec: 0,
+        trimEndSec: 20,
+      },
+    ],
+  });
+
+  it('roundtrip de camada de áudio preserva kind, tracks e blocos com refs locais', () => {
+    const layer: ShowLayer = {
+      id: 'layer-2',
+      name: 'Música',
+      kind: 'audio',
+      collapsed: false,
+      visible: true,
+    };
+    const tracks: ShowTrack[] = [{ id: 'track-2', layerId: 'layer-2', name: 'Faixa 1' }];
+    const assets = [makeAudioAsset()];
+    const cues = [makeAudioCue()];
+
+    const text = serializeAudioLayerToClipboard(layer, tracks, cues, assets);
+    expect(text).not.toContain('layer-2');
+    expect(text).not.toContain('track-2');
+
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.format).toBe('layer');
+    if (result.envelope.format !== 'layer') return;
+    expect(result.envelope.layer.kind).toBe('audio');
+    expect(result.envelope.layer.audioCues).toHaveLength(1);
+    expect(result.envelope.layer.audioCues![0]).toEqual({
+      trackRef: 't0',
+      assetName: 'trilha.mp3',
+      startTimeSec: 4,
+      trimStartSec: 1.5,
+      trimEndSec: 12,
+    });
+  });
+
+  it('cross-type FR-012: camada de áudio com "cues" de fogos (ou vice-versa) é recusada', () => {
+    // Camada audio com cues de fogos ⇒ recusa.
+    const mixed = validAudioLayer();
+    mixed.cues = [validCueRaw()];
+    expect(parseClipboardText(audioLayerJson(mixed)).ok).toBe(false);
+
+    // Camada de fogos (sem kind) carregando audioCues ⇒ recusa.
+    const fwWithAudio = {
+      name: 'X',
+      visible: true,
+      tracks: [{ ref: 't0', name: 'A' }],
+      cues: [validCueRaw()],
+      audioCues: [
+        { trackRef: 't0', assetName: 'a.mp3', startTimeSec: 0, trimStartSec: 0, trimEndSec: 5 },
+      ],
+    };
+    expect(parseClipboardText(audioLayerJson(fwWithAudio)).ok).toBe(false);
+
+    // Camada de áudio sem audioCues/vazia é permitida (camada vazia é colável).
+    const empty = validAudioLayer();
+    delete empty.audioCues;
+    expect(parseClipboardText(audioLayerJson(empty)).ok).toBe(true);
+
+    // trackRef inexistente numa camada de áudio ⇒ INVALID_CUE.
+    const orphan = validAudioLayer();
+    (orphan.audioCues as Array<Record<string, unknown>>)[0].trackRef = 't9';
+    const res = parseClipboardText(audioLayerJson(orphan));
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.detail?.field).toBe('trackRef');
+  });
+});
+
+describe('ShowStore — colagem "audio-cues" exige asset por nome no stash (T014/FR-011)', () => {
+  function makeAudioPasteStore(): { store: ShowStore } {
+    const store = new ShowStore();
+    store.addLayer('Camada Áudio', { kind: 'audio' });
+    store.importAudioAsset({
+      name: 'trilha.wav',
+      format: 'wav',
+      durationSec: 10,
+      bytes: new Uint8Array([1, 2, 3]),
+    });
+    store.updateView({ activeLayerId: 'layer-2' });
+    return { store };
+  }
+
+  it('cola blocos quando o asset existe POR NOME no stash destino', () => {
+    const { store } = makeAudioPasteStore();
+    const text = audioEnvelopeJson([
+      validAudioEntryRaw({ assetName: 'trilha.wav', startTimeSec: 5, trimStartSec: 1, trimEndSec: 6 }),
+    ]);
+    const result = store.pasteAudioCuesEnvelope(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pastedCount).toBe(1);
+    const cues = store.getProject().audioCues ?? [];
+    expect(cues).toHaveLength(1);
+    expect(cues[0].assetId).toBe('audio-1');
+    expect(cues[0].trimStartSec).toBe(1);
+    expect(cues[0].trimEndSec).toBe(6);
+  });
+
+  it('recusa com instrução de reimportação quando o nome não existe no stash (FR-011)', () => {
+    const { store } = makeAudioPasteStore();
+    const text = audioEnvelopeJson([
+      validAudioEntryRaw({ assetName: 'ausente.mp3' }),
+    ]);
+    const result = store.pasteAudioCuesEnvelope(text);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.message).toMatch(/reimport/i);
+    expect(store.getProject().audioCues ?? []).toHaveLength(0); // atômico
+  });
+
+  it('cross-type FR-012: colar audio-cues com camada de fogos ativa é recusado', () => {
+    const { store } = makeAudioPasteStore();
+    store.updateView({ activeLayerId: 'layer-1' }); // camada de FOGOS
+    const text = audioEnvelopeJson([validAudioEntryRaw({ assetName: 'trilha.wav' })]);
+    const result = store.pasteAudioCuesEnvelope(text);
+    expect(result.ok).toBe(false);
+    expect(store.getProject().audioCues ?? []).toHaveLength(0);
+  });
+});

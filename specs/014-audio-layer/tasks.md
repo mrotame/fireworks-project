@@ -76,8 +76,8 @@ description: "Task list for feature 014 — Camada de Áudio (Música no Show)"
 
 ### Tests for User Story 2 (RED first) ⚠️
 
-- [ ] T013 [P] [US2] Estender `tests/unit/show-store.test.ts` (deve FALHAR antes de T014): mutators de `audioCues` — posicionamento com trecho padrão `[0, durationSec]`, ocupação exclusiva por faixa sem sobreposição, encaixe na primeira faixa livre + criação de faixa, mover/duplicar/excluir, recusa cross-type FR-012 (colar/drag de fogos em camada de áudio e vice-versa)
-- [ ] T014 [P] [US2] Estender `tests/unit/show-clipboard.test.ts` (deve FALHAR antes de T016): novo formato `'audio-cues'` carrega SOMENTE metadados (`assetName`, `startTimeSec`, `trimStartSec`, `trimEndSec`, `trackRef?`) nunca bytes (Q5); colagem exige asset correspondente POR NOME no stash destino, senão recusa com instrução de reimportar (FR-011); variante de envelope de camada para camada de áudio; validação atômica recusa cross-type (FR-012). Shape canônico: data-model.md §4 `AudioCueClipboardEntry`
+- [X] T013 [P] [US2] Estender `tests/unit/show-store.test.ts` (deve FALHAR antes de T014): mutators de `audioCues` — posicionamento com trecho padrão `[0, durationSec]`, ocupação exclusiva por faixa sem sobreposição, encaixe na primeira faixa livre + criação de faixa, mover/duplicar/excluir, recusa cross-type FR-012 (colar/drag de fogos em camada de áudio e vice-versa)
+- [X] T014 [P] [US2] Estender `tests/unit/show-clipboard.test.ts` (deve FALHAR antes de T016): novo formato `'audio-cues'` carrega SOMENTE metadados (`assetName`, `startTimeSec`, `trimStartSec`, `trimEndSec`, `trackRef?`) nunca bytes (Q5); colagem exige asset correspondente POR NOME no stash destino, senão recusa com instrução de reimportar (FR-011); variante de envelope de camada para camada de áudio; validação atômica recusa cross-type (FR-012). Shape canônico: data-model.md §4 `AudioCueClipboardEntry`
 
 ### Implementation for User Story 2
 
