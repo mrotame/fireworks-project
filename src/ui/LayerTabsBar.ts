@@ -1,18 +1,16 @@
-// Feature 012 / T018 — Layer tabs bar (FR-012, FR-013, FR-024, FR-026, R7).
-// Standalone horizontal bar in the bottom-right corner of the Planner area,
-// floating above the timeline dock: one tab per layer in canonical order
-// (ShowProject.layers is BOTH data and visual order — R8), fixed ‹ › and +
-// buttons (flex-shrink: 0), horizontal overflow scroll with FULL labels,
-// auto-scroll of the active tab, hidden-layer dimming + eye-off badge,
-// double-click inline rename, right-click menu (rename / show-hide /
-// duplicate / delete) and HTML5 drag-and-drop reordering with a 2px vertical
-// insertion indicator (Esc or drop outside the bar cancels). All mutations go
-// through callbacks wired in main.ts (undo capture lives there — FR-008/R2);
-// this module owns DOM only.
+// Feature 013 — Vertical Layers Panel docked on the right side of the timeline.
+// Replaces the horizontal tabs pill with a Photoshop/Illustrator-style vertical
+// panel: header ("Camadas" + count + "+"), vertically scrollable list of
+// compact 2-row cards (top: name + status badge + 4 quick-action icons; bottom:
+// wide dark groove thumbnail mirroring the global show axis), vertical
+// drag-and-drop reorder, inline double-click rename, context menu ("⋮" or
+// right-click), explicit layer selection (Windows-folder Ctrl+C model), and
+// clean separation between Preview-hidden (eye icon, UI-local) and Disabled
+// (power icon, ShowLayer.visible persisted in .fw v7).
 import { SHOW_LIMITS, ShowProject } from '../show/ShowTypes';
 import {
-  buildLayerThumbMarks,
-  layerThumbFingerprint,
+  buildLayerThumbRows,
+  layerThumbRowsFingerprint,
 } from '../show/LayerThumbnails';
 
 function escapeHtml(text: string): string {
@@ -24,18 +22,29 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-const EYE_OFF_BADGE_SVG = `<svg class="ltb-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+const EYE_OPEN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const EYE_OFF_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.8 21.8 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+const POWER_ON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>`;
+const POWER_OFF_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/><line x1="3" y1="3" x2="21" y2="21"/></svg>`;
+const TRASH_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
+const DOTS_SVG = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>`;
 
 export interface LayerTabsBarCallbacks {
-  /** Click on a tab (or ‹ ›) activates the layer — pure view state, no undo. */
+  /** Click/right-click on a layer card activates AND explicitly selects it. */
   onSelectLayer(layerId: string): void;
-  /** "+" button: creates a new layer AND makes it active (R7). */
+  /** Pointerdown outside the panel/menu/confirm dialog clears explicit selection. */
+  onLayerSelectionDismiss(): void;
+  /** "+" button: creates a new layer AND activates/selects it. */
   onAddLayer(): void;
   onRenameLayer(layerId: string, name: string): void;
+  /** Eye icon: toggles preview-only visibility (play-show is unaffected). */
+  onTogglePreviewHidden(layerId: string): void;
+  /** Power icon: toggles ShowLayer.visible (preview AND play-show, .fw v7). */
   onToggleLayerVisible(layerId: string): void;
   onDuplicateLayer(layerId: string): void;
+  /** Red trash icon / menu Delete: always routed through confirmation in main.ts. */
   onRemoveLayer(layerId: string): void;
-  /** Drop of a dragged tab: final-index semantics, same as store.moveLayer. */
+  /** Drop of a dragged card: final-index semantics, same as store.moveLayer. */
   onReorderLayer(layerId: string, toIndex: number): void;
 }
 
@@ -48,43 +57,47 @@ interface TabDragState {
 
 export class LayerTabsBar {
   private readonly callbacks: LayerTabsBarCallbacks;
-  private readonly barEl: HTMLDivElement;
+  private readonly barEl: HTMLElement;
+  private readonly countEl: HTMLSpanElement;
   private readonly scrollEl: HTMLDivElement;
   private readonly tabsEl: HTMLDivElement;
   private readonly indicatorEl: HTMLDivElement;
-  private readonly prevBtn: HTMLButtonElement;
-  private readonly nextBtn: HTMLButtonElement;
 
   private currentProject: ShowProject | null = null;
   private lastSignature = '';
   private renamingLayerId: string | null = null;
   private menuEl: HTMLDivElement | null = null;
   private drag: TabDragState | null = null;
-  /** Feature 013 / T004 — per-layer thumbnail diff key (data-model.md Entidade 3). */
+  /** Per-layer thumbnail diff key (`durationSec|fingerprint`). */
   private thumbKeys = new Map<string, string>();
+  /** Mirrored UI-only states owned by main.ts. */
+  private selectedLayerId: string | null = null;
+  private previewHiddenIds: ReadonlySet<string> = new Set();
 
   constructor(root: HTMLElement, callbacks: LayerTabsBarCallbacks) {
     this.callbacks = callbacks;
 
-    this.barEl = document.createElement('div');
+    this.barEl = document.createElement('aside');
     this.barEl.id = 'layer-tabs-bar';
-    this.barEl.className = 'ltb-bar';
-    this.barEl.setAttribute('role', 'tablist');
+    this.barEl.className = 'ltb-panel';
     this.barEl.setAttribute('aria-label', 'Camadas do show');
     this.barEl.innerHTML = `
-      <button class="ltb-nav" type="button" data-ltb-nav="prev" title="Camada anterior (PageUp)" aria-label="Camada anterior">‹</button>
+      <div class="ltb-header">
+        <div class="ltb-header-title">
+          <span>Camadas</span>
+          <span class="ltb-count" id="ltb-count">0</span>
+        </div>
+        <button class="ltb-add" type="button" title="Nova camada" aria-label="Adicionar camada">+</button>
+      </div>
       <div class="ltb-scroll">
-        <div class="ltb-tabs"></div>
+        <div class="ltb-tabs" role="tablist" aria-orientation="vertical" aria-label="Lista de camadas"></div>
         <div class="ltb-drop-indicator" aria-hidden="true"></div>
       </div>
-      <button class="ltb-nav" type="button" data-ltb-nav="next" title="Próxima camada (PageDown)" aria-label="Próxima camada">›</button>
-      <button class="ltb-add" type="button" title="Nova camada" aria-label="Adicionar camada">+</button>
     `;
+    this.countEl = this.barEl.querySelector<HTMLSpanElement>('#ltb-count')!;
     this.scrollEl = this.barEl.querySelector<HTMLDivElement>('.ltb-scroll')!;
     this.tabsEl = this.barEl.querySelector<HTMLDivElement>('.ltb-tabs')!;
     this.indicatorEl = this.barEl.querySelector<HTMLDivElement>('.ltb-drop-indicator')!;
-    this.prevBtn = this.barEl.querySelector<HTMLButtonElement>('[data-ltb-nav="prev"]')!;
-    this.nextBtn = this.barEl.querySelector<HTMLButtonElement>('[data-ltb-nav="next"]')!;
     root.appendChild(this.barEl);
 
     this.bindEvents();
@@ -95,39 +108,70 @@ export class LayerTabsBar {
   // =========================================================================
 
   private bindEvents(): void {
-    this.prevBtn.addEventListener('click', () => this.stepActive(-1));
-    this.nextBtn.addEventListener('click', () => this.stepActive(1));
     this.barEl
       .querySelector<HTMLButtonElement>('.ltb-add')!
-      .addEventListener('click', () => this.callbacks.onAddLayer());
+      .addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.callbacks.onAddLayer();
+      });
 
-    // Tab interactions via delegation (tabs are rebuilt on every render).
+    // Card interactions via delegation (cards rebuild when structural signature changes).
     this.tabsEl.addEventListener('click', (e) => {
       const target = e.target as HTMLElement;
-      if (target.closest('input')) return; // rename input clicks stay local
+      if (target.closest('input')) return;
+
+      const actionBtn = target.closest<HTMLButtonElement>('button[data-action]');
       const tab = target.closest<HTMLElement>('.ltb-tab');
       if (!tab) return;
-      this.callbacks.onSelectLayer(tab.dataset.layerId!);
+      const layerId = tab.dataset.layerId!;
+
+      if (actionBtn) {
+        e.stopPropagation();
+        const act = actionBtn.dataset.action;
+        if (act === 'toggle-preview-hidden') {
+          this.callbacks.onTogglePreviewHidden(layerId);
+        } else if (act === 'toggle-visible') {
+          this.callbacks.onToggleLayerVisible(layerId);
+        } else if (act === 'delete-layer') {
+          if (!actionBtn.disabled) this.callbacks.onRemoveLayer(layerId);
+        } else if (act === 'layer-menu') {
+          const rect = actionBtn.getBoundingClientRect();
+          this.openMenu(layerId, rect.right, rect.bottom + 4, true);
+        }
+        return;
+      }
+
+      this.callbacks.onSelectLayer(layerId);
     });
+
     this.tabsEl.addEventListener('dblclick', (e) => {
       const target = e.target as HTMLElement;
-      if (target.closest('input')) return;
+      if (target.closest('input') || target.closest('button[data-action]')) return;
       const tab = target.closest<HTMLElement>('.ltb-tab');
       if (!tab) return;
       e.preventDefault();
       this.startInlineRename(tab.dataset.layerId!);
     });
+
     this.tabsEl.addEventListener('contextmenu', (e) => {
       const tab = (e.target as HTMLElement).closest<HTMLElement>('.ltb-tab');
       if (!tab) return;
       e.preventDefault();
       e.stopPropagation();
-      this.openMenu(tab.dataset.layerId!, e.clientX, e.clientY);
+      const layerId = tab.dataset.layerId!;
+      // Windows-folder model: right-clicking selects the layer before opening menu.
+      this.callbacks.onSelectLayer(layerId);
+      this.openMenu(layerId, e.clientX, e.clientY, false);
     });
 
-    // HTML5 drag-and-drop reordering (FR-026 / R7).
+    // HTML5 vertical drag-and-drop reordering.
     this.tabsEl.addEventListener('dragstart', (e) => {
-      const tab = (e.target as HTMLElement).closest<HTMLElement>('.ltb-tab');
+      const target = e.target as HTMLElement;
+      if (target.closest('button[data-action]') || target.closest('input')) {
+        e.preventDefault();
+        return;
+      }
+      const tab = target.closest<HTMLElement>('.ltb-tab');
       if (!tab || !this.currentProject) return;
       const layerId = tab.dataset.layerId!;
       const fromIndex = this.currentProject.layers.findIndex((l) => l.id === layerId);
@@ -137,16 +181,15 @@ export class LayerTabsBar {
         e.dataTransfer.setData('text/plain', layerId);
         e.dataTransfer.effectAllowed = 'move';
       }
-      // Defer the class so the drag snapshot keeps the normal look.
       window.setTimeout(() => tab.classList.add('dragging'), 0);
     });
     this.tabsEl.addEventListener('dragend', () => this.endDrag());
 
     this.scrollEl.addEventListener('dragover', (e) => {
-      if (!this.drag) return; // only our own tabs
+      if (!this.drag) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-      this.drag.slot = this.computeSlot(e.clientX);
+      this.drag.slot = this.computeSlot(e.clientY);
       this.positionIndicator(this.drag.slot);
     });
     this.scrollEl.addEventListener('drop', (e) => {
@@ -156,9 +199,7 @@ export class LayerTabsBar {
       }
       e.preventDefault();
       e.stopPropagation();
-      const slot = this.computeSlot(e.clientX);
-      // Convert the "before tab N" slot into final-index semantics and skip
-      // same-position drops (the store would reject them anyway).
+      const slot = this.computeSlot(e.clientY);
       const from = this.drag.fromIndex;
       const to = slot > from ? slot - 1 : slot;
       const layerId = this.drag.layerId;
@@ -166,9 +207,6 @@ export class LayerTabsBar {
       if (to !== from) this.callbacks.onReorderLayer(layerId, to);
     });
 
-    // Esc cancels an in-flight reorder ("Esc cancela sem efeitos", R7). The
-    // native drag is also cancelled by the browser; the flag makes the drop a
-    // guaranteed no-op even if a browser still fires it.
     document.addEventListener('keydown', (e) => {
       if (this.menuEl) {
         if (e.key === 'Escape') {
@@ -183,77 +221,69 @@ export class LayerTabsBar {
       }
     });
 
-    // Wheel over the bar scrolls horizontally ( deltaY → scrollLeft ), keeping
-    // FULL labels visible instead of shrinking them (FR-024 / Q5).
-    this.scrollEl.addEventListener(
-      'wheel',
-      (e) => {
-        if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-        if (this.scrollEl.scrollWidth <= this.scrollEl.clientWidth + 1) return;
-        e.preventDefault();
-        this.scrollEl.scrollLeft += e.deltaY;
-      },
-      { passive: false }
-    );
-
-    // Pointer-drag scrolling on the bar background (between/around tabs).
-    let scrollDrag: { startX: number; startScroll: number } | null = null;
-    this.scrollEl.addEventListener('pointerdown', (e) => {
-      const target = e.target as HTMLElement;
-      if (target.closest('.ltb-tab') || target.tagName === 'INPUT') return;
-      scrollDrag = { startX: e.clientX, startScroll: this.scrollEl.scrollLeft };
-      this.scrollEl.setPointerCapture(e.pointerId);
-    });
-    this.scrollEl.addEventListener('pointermove', (e) => {
-      if (!scrollDrag) return;
-      this.scrollEl.scrollLeft = scrollDrag.startScroll - (e.clientX - scrollDrag.startX);
-    });
-    const endScrollDrag = (): void => {
-      scrollDrag = null;
-    };
-    this.scrollEl.addEventListener('pointerup', endScrollDrag);
-    this.scrollEl.addEventListener('pointercancel', endScrollDrag);
-
-    // Close the context menu on any outside pointerdown.
+    // Close context menu and dismiss explicit layer selection on outside pointerdown.
     document.addEventListener('pointerdown', (e) => {
-      if (this.menuEl && !this.menuEl.contains(e.target as Node)) {
+      const target = e.target as Node | null;
+      const inMenu = !!(this.menuEl && target && this.menuEl.contains(target));
+      if (this.menuEl && !inMenu) {
         this.closeMenu();
+      }
+      if (!target) return;
+      const el = target instanceof Element ? target : target.parentElement;
+      const inPanel = this.barEl.contains(target);
+      const inConfirm = !!el?.closest('.confirm-card, .confirm-backdrop');
+      if (!inPanel && !inMenu && !inConfirm) {
+        this.callbacks.onLayerSelectionDismiss();
       }
     });
   }
 
   // =========================================================================
-  // Rendering
+  // Rendering & external UI state
   // =========================================================================
+
+  public applySelection(selectedLayerId: string | null): void {
+    this.selectedLayerId = selectedLayerId;
+    const tabs = this.tabsEl.querySelectorAll<HTMLElement>('.ltb-tab');
+    for (const tab of tabs) {
+      const isSelected = tab.dataset.layerId === selectedLayerId;
+      tab.classList.toggle('selected', isSelected);
+      if (isSelected) {
+        tab.setAttribute('data-layer-selected', 'true');
+      } else {
+        tab.removeAttribute('data-layer-selected');
+      }
+    }
+  }
+
+  public setPreviewHiddenLayerIds(ids: ReadonlySet<string>): void {
+    this.previewHiddenIds = ids;
+  }
 
   public render(project: ShowProject): void {
     this.currentProject = project;
-    // Rebuild only when the structural signature changes; a render triggered
-    // while an inline rename is in flight must NOT clobber the input. The
-    // thumbnail pass (FR-003) runs INDEPENDENTLY of that early return: cue
-    // edits do not change the tab signature, so every store emit funnels here
-    // and the per-layer diff key keeps unchanged thumbnails a DOM no-op.
+    this.countEl.textContent = String(project.layers.length);
     const activeId = this.resolveActiveLayerId(project);
     const signature = JSON.stringify([
-      project.layers.map((l) => [l.id, l.name, l.visible ? 1 : 0]),
+      project.layers.map((l) => [
+        l.id,
+        l.name,
+        l.visible ? 1 : 0,
+        this.previewHiddenIds.has(l.id) ? 1 : 0,
+      ]),
       activeId ?? null,
     ]);
-    if (signature !== this.lastSignature || this.renamingLayerId !== null) {
+    if (signature !== this.lastSignature && this.renamingLayerId === null) {
       this.lastSignature = signature;
       this.buildTabs(project, activeId);
+      this.applySelection(this.selectedLayerId);
       this.updateThumbs(project, true);
       return;
     }
+    this.applySelection(this.selectedLayerId);
     this.updateThumbs(project, false);
   }
 
-  /**
-   * Feature 013 / T004 — thumbnail pass (contracts/layer-thumbnails.md §3).
-   * Rewrites `.ltb-thumb` only when the layer diff key changed (`project.
-   * durationSec` + fingerprint of the marks — clarify Q2: a global duration
-   * change re-scales every thumbnail) or when the tabs were just rebuilt.
-   * Playhead-only emits at 60fps cost pure arithmetic + a DOM no-op.
-   */
   private updateThumbs(project: ShowProject, forceAll: boolean): void {
     const axisDuration = Math.max(1e-6, project.durationSec);
     const axisKey = `${project.durationSec}|`;
@@ -265,21 +295,29 @@ export class LayerTabsBar {
       );
       const thumb = tab?.querySelector<HTMLElement>('.ltb-thumb');
       if (!thumb) continue;
-      const marks = buildLayerThumbMarks(project, layer.id);
-      const key = axisKey + layerThumbFingerprint(marks);
+      const rows = buildLayerThumbRows(project, layer.id);
+      const key = axisKey + layerThumbRowsFingerprint(rows);
       if (!forceAll && this.thumbKeys.get(layer.id) === key) continue;
       this.thumbKeys.set(layer.id, key);
+      const hasAnyMark = rows.some((r) => r.length > 0);
+      if (!hasAnyMark) {
+        thumb.innerHTML = '';
+        continue;
+      }
       let html = '';
-      for (const mark of marks) {
-        const left = (mark.startSec / axisDuration) * 100;
-        const width = (mark.durationSec / axisDuration) * 100;
-        html += `<i style="left:${left.toFixed(3)}%;width:${width.toFixed(
-          3
-        )}%;background:${mark.colorHex}"></i>`;
+      for (const row of rows) {
+        html += '<div class="ltb-thumb-row">';
+        for (const mark of row) {
+          const left = (mark.startSec / axisDuration) * 100;
+          const width = (mark.durationSec / axisDuration) * 100;
+          html += `<i style="left:${left.toFixed(3)}%;width:${width.toFixed(
+            3
+          )}%;background:${mark.colorHex}"></i>`;
+        }
+        html += '</div>';
       }
       thumb.innerHTML = html;
     }
-    // Prune diff keys of layers that no longer exist.
     for (const layerId of this.thumbKeys.keys()) {
       if (!seen.has(layerId)) this.thumbKeys.delete(layerId);
     }
@@ -294,74 +332,91 @@ export class LayerTabsBar {
   }
 
   private buildTabs(project: ShowProject, activeId: string | null): void {
+    const canDelete = project.layers.length > SHOW_LIMITS.MIN_LAYERS;
+
     this.tabsEl.innerHTML = project.layers
       .map((layer) => {
         const isActive = layer.id === activeId;
-        const hidden = !layer.visible;
+        const isSelected = layer.id === this.selectedLayerId;
+        const isDisabled = !layer.visible;
+        const isPreviewHidden = this.previewHiddenIds.has(layer.id);
         const classes = [
           'ltb-tab',
           isActive ? 'active' : '',
-          hidden ? 'layer-hidden-tab' : '',
+          isSelected ? 'selected' : '',
+          isDisabled ? 'layer-hidden-tab' : '',
+          !isDisabled && isPreviewHidden ? 'layer-preview-hidden' : '',
         ]
           .filter(Boolean)
           .join(' ');
-        // Roving tabindex (T022 / FR-014): only the active tab is a Tab stop,
-        // so PageUp/PageDown focus-scoped navigation has an anchor inside the
-        // bar without turning every layer into a keyboard trap.
-        // Feature 013 / T004: compact two-line card — head (name + eye-off
-        // badge) over the decorative thumbnail strip (.ltb-thumb, aria-hidden;
-        // marks are painted by updateThumbs). Tablist ARIA semantics still
-        // reflect the ACTIVE layer (FR-005); selection is a separate concern.
-        return `<div class="${classes}" role="tab" draggable="true" tabindex="${isActive ? '0' : '-1'}" data-layer-id="${escapeHtml(
-          layer.id
-        )}" aria-selected="${isActive ? 'true' : 'false'}" title="${escapeHtml(
+
+        const badge = isDisabled
+          ? '<span class="ltb-badge ltb-badge-disabled">desativada</span>'
+          : isPreviewHidden
+            ? '<span class="ltb-badge ltb-badge-hidden">oculta</span>'
+            : '';
+
+        return `<div class="${classes}" role="tab" draggable="true" tabindex="${
+          isActive ? '0' : '-1'
+        }" data-layer-id="${escapeHtml(layer.id)}" ${
+          isSelected ? 'data-layer-selected="true"' : ''
+        } aria-selected="${isActive ? 'true' : 'false'}" title="${escapeHtml(
           layer.name
         )} — duplo clique renomeia · botão direito abre o menu">
           <div class="ltb-tab-head">
-            <span class="ltb-tab-name">${escapeHtml(layer.name)}</span>
-            ${hidden ? EYE_OFF_BADGE_SVG : ''}
+            <div class="ltb-tab-title">
+              <span class="ltb-tab-name">${escapeHtml(layer.name)}</span>
+              ${badge}
+            </div>
+            <div class="ltb-actions">
+              <button type="button" class="ltb-ico-btn${
+                isPreviewHidden ? ' is-eye-off' : ''
+              }" data-action="toggle-preview-hidden" title="${
+          isPreviewHidden
+            ? 'Mostrar no preview (continua no show)'
+            : 'Ocultar apenas do preview (mantém no show)'
+        }" aria-label="${
+          isPreviewHidden ? 'Mostrar no preview' : 'Ocultar no preview'
+        }" aria-pressed="${isPreviewHidden ? 'true' : 'false'}">${
+          isPreviewHidden ? EYE_OFF_SVG : EYE_OPEN_SVG
+        }</button>
+              <button type="button" class="ltb-ico-btn${
+                isDisabled ? ' is-power-off' : ''
+              }" data-action="toggle-visible" title="${
+          isDisabled
+            ? 'Ativar camada no preview e no show'
+            : 'Desativar camada (remove do preview e do show)'
+        }" aria-label="${
+          isDisabled ? 'Ativar camada' : 'Desativar camada'
+        }" aria-pressed="${isDisabled ? 'true' : 'false'}">${
+          isDisabled ? POWER_OFF_SVG : POWER_ON_SVG
+        }</button>
+              <button type="button" class="ltb-ico-btn ltb-ico-danger" data-action="delete-layer" title="${
+          canDelete
+            ? 'Excluir camada (com confirmação)'
+            : 'O show precisa manter pelo menos 1 camada'
+        }" aria-label="Excluir camada" ${canDelete ? '' : 'disabled'}>${TRASH_SVG}</button>
+              <button type="button" class="ltb-ico-btn" data-action="layer-menu" title="Opções da camada" aria-label="Opções da camada">${DOTS_SVG}</button>
+            </div>
           </div>
           <div class="ltb-thumb" aria-hidden="true"></div>
         </div>`;
       })
       .join('');
 
-    // Auto-scroll the active tab into view whenever it changes by ANY means
-    // (click, shortcut, creation, paste — FR-024 / Q5). Exactly R7's call:
-    // instant `inline: 'nearest'` (smooth animations are unreliable right
-    // after the innerHTML rebuild and are not required by the contract).
     const activeTab = this.tabsEl.querySelector<HTMLElement>('.ltb-tab.active');
     if (activeTab) {
       activeTab.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     }
   }
 
-  /**
-   * T022 / FR-014: keeps keyboard focus inside the bar after the tabs are
-   * rebuilt by a PageUp/PageDown navigation (the rebuilt node is detached,
-   * which would drop the focus scope and stop the next keypress from
-   * navigating again).
-   */
   public focusActiveTab(): void {
     const active = this.tabsEl.querySelector<HTMLElement>('.ltb-tab.active');
     active?.focus({ preventScroll: true });
   }
 
-  private stepActive(delta: number): void {
-    const project = this.currentProject;
-    if (!project || project.layers.length === 0) return;
-    const activeId = this.resolveActiveLayerId(project);
-    const index = project.layers.findIndex((l) => l.id === activeId);
-    const nextIndex = Math.min(
-      Math.max(index + delta, 0),
-      project.layers.length - 1
-    );
-    const next = project.layers[nextIndex];
-    if (next && next.id !== activeId) this.callbacks.onSelectLayer(next.id);
-  }
-
   // =========================================================================
-  // Inline rename (double click)
+  // Inline rename (double click or menu)
   // =========================================================================
 
   private startInlineRename(layerId: string): void {
@@ -382,7 +437,7 @@ export class LayerTabsBar {
     input.value = layer.name;
     input.maxLength = SHOW_LIMITS.MAX_LAYER_NAME_LEN;
     input.setAttribute('aria-label', `Renomear camada ${layer.name}`);
-    tab.draggable = false; // no DnD while editing
+    tab.draggable = false;
     nameEl.replaceWith(input);
     this.renamingLayerId = layerId;
     input.focus();
@@ -394,15 +449,13 @@ export class LayerTabsBar {
       finished = true;
       const nextName = input.value;
       this.renamingLayerId = null;
-      // Force a rebuild so the input is replaced by the label even when the
-      // commit was a no-op (same name) and no store event fires.
       this.lastSignature = '';
       if (this.currentProject) this.render(this.currentProject);
       if (commit) this.callbacks.onRenameLayer(layerId, nextName);
     };
 
     input.addEventListener('keydown', (e) => {
-      e.stopPropagation(); // never leak Enter/Esc to global shortcuts
+      e.stopPropagation();
       if (e.key === 'Enter') {
         e.preventDefault();
         finish(true);
@@ -424,34 +477,43 @@ export class LayerTabsBar {
   }
 
   // =========================================================================
-  // Context menu (right click): rename / show-hide / duplicate / delete
+  // Context menu ("⋮" button or right-click)
   // =========================================================================
 
-  private openMenu(layerId: string, clientX: number, clientY: number): void {
+  private openMenu(
+    layerId: string,
+    clientX: number,
+    clientY: number,
+    alignRight: boolean
+  ): void {
     this.closeMenu();
     const project = this.currentProject;
     const layer = project?.layers.find((l) => l.id === layerId);
     if (!layer) return;
     const canDelete = project!.layers.length > SHOW_LIMITS.MIN_LAYERS;
+    const isPreviewHidden = this.previewHiddenIds.has(layer.id);
 
     const menu = document.createElement('div');
     menu.className = 'ltb-menu';
     menu.setAttribute('role', 'menu');
     menu.innerHTML = `
       <button type="button" role="menuitem" data-act="rename">Renomear…</button>
+      <button type="button" role="menuitem" data-act="preview-hide">${
+        isPreviewHidden ? 'Mostrar no preview' : 'Ocultar no preview'
+      }</button>
       <button type="button" role="menuitem" data-act="visibility">${
-        layer.visible ? 'Ocultar camada' : 'Mostrar camada'
+        layer.visible ? 'Desativar camada (preview + show)' : 'Ativar camada'
       }</button>
       <button type="button" role="menuitem" data-act="duplicate">Duplicar camada</button>
       <button type="button" role="menuitem" data-act="delete" class="ltb-danger" ${
         canDelete ? '' : 'disabled title="O show precisa manter pelo menos 1 camada"'
-      }>Excluir camada</button>
+      }>Excluir camada…</button>
     `;
-    // Measure before positioning so the menu stays inside the viewport.
     menu.style.visibility = 'hidden';
     document.body.appendChild(menu);
     const rect = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 8))}px`;
+    const desiredLeft = alignRight ? clientX - rect.width : clientX;
+    menu.style.left = `${Math.max(8, Math.min(desiredLeft, window.innerWidth - rect.width - 8))}px`;
     menu.style.top = `${Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 8))}px`;
     menu.style.visibility = '';
 
@@ -461,6 +523,7 @@ export class LayerTabsBar {
       const act = item.dataset.act!;
       this.closeMenu();
       if (act === 'rename') this.startInlineRename(layerId);
+      else if (act === 'preview-hide') this.callbacks.onTogglePreviewHidden(layerId);
       else if (act === 'visibility') this.callbacks.onToggleLayerVisible(layerId);
       else if (act === 'duplicate') this.callbacks.onDuplicateLayer(layerId);
       else if (act === 'delete') this.callbacks.onRemoveLayer(layerId);
@@ -477,34 +540,30 @@ export class LayerTabsBar {
   }
 
   // =========================================================================
-  // Drag reorder indicator (2px vertical line — FR-026 / R7)
+  // Vertical drag reorder indicator (2px horizontal line)
   // =========================================================================
 
-  private computeSlot(clientX: number): number {
-    const tabs = Array.from(
-      this.tabsEl.querySelectorAll<HTMLElement>('.ltb-tab')
-    );
+  private computeSlot(clientY: number): number {
+    const tabs = Array.from(this.tabsEl.querySelectorAll<HTMLElement>('.ltb-tab'));
     for (let i = 0; i < tabs.length; i += 1) {
       const rect = tabs[i].getBoundingClientRect();
-      if (clientX < rect.left + rect.width / 2) return i;
+      if (clientY < rect.top + rect.height / 2) return i;
     }
     return tabs.length;
   }
 
   private positionIndicator(slot: number): void {
-    const tabs = Array.from(
-      this.tabsEl.querySelectorAll<HTMLElement>('.ltb-tab')
-    );
-    let x: number;
+    const tabs = Array.from(this.tabsEl.querySelectorAll<HTMLElement>('.ltb-tab'));
+    let y: number;
     if (slot < tabs.length) {
-      x = tabs[slot].offsetLeft - 3;
+      y = tabs[slot].offsetTop - 4;
     } else if (tabs.length > 0) {
       const last = tabs[tabs.length - 1];
-      x = last.offsetLeft + last.offsetWidth + 1;
+      y = last.offsetTop + last.offsetHeight + 2;
     } else {
-      x = 0;
+      y = 0;
     }
-    this.indicatorEl.style.left = `${x}px`;
+    this.indicatorEl.style.top = `${y}px`;
     this.indicatorEl.classList.add('visible');
   }
 

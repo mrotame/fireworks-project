@@ -29,7 +29,7 @@ import {
   serializeLayerToClipboard,
 } from './show/ShowClipboard';
 import { ShowStore, snapTime } from './show/ShowStore';
-import { SHOW_LIMITS, ShowCue } from './show/ShowTypes';
+import { SHOW_LIMITS, ShowCue, ShowProject } from './show/ShowTypes';
 import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
 import { CameraController3D } from './ui/CameraController3D';
 import { FileDropOverlay } from './ui/FileDropOverlay';
@@ -124,28 +124,66 @@ function discardGestureCapture(captured: boolean): void {
   gestureCaptureDone = false;
 }
 
-/** Shared layer-deletion flow (timeline header + tabs bar context menu). */
+// Feature 013 — Transient UI-only layer states (outside .fw v7, undo and MCP).
+// selectedLayerId: explicit selection for Ctrl+C (invariant: selected => active).
+// previewHiddenLayerIds: eye icon toggle — hidden ONLY in editor preview,
+// NEVER affects play-show presentation.
+let selectedLayerId: string | null = null;
+const previewHiddenLayerIds = new Set<string>();
+
+function getPreviewVisibleCues(project: ShowProject): ShowCue[] {
+  const visible = getVisibleShowCues(project);
+  if (previewHiddenLayerIds.size === 0) return visible;
+  const hiddenTrackIds = new Set(
+    project.tracks
+      .filter((t) => previewHiddenLayerIds.has(t.layerId))
+      .map((t) => t.id)
+  );
+  return visible.filter((c) => !hiddenTrackIds.has(c.trackId));
+}
+
+function isCuePreviewHidden(cue: ShowCue): boolean {
+  if (previewHiddenLayerIds.size === 0) return false;
+  const track = store.getProject().tracks.find((t) => t.id === cue.trackId);
+  return track ? previewHiddenLayerIds.has(track.layerId) : false;
+}
+
+function setLayerSelection(layerId: string | null): void {
+  selectedLayerId = layerId;
+  layerTabs.applySelection(selectedLayerId);
+}
+
+function clearTransientLayerUiStates(): void {
+  selectedLayerId = null;
+  previewHiddenLayerIds.clear();
+  layerTabs.applySelection(null);
+  layerTabs.setPreviewHiddenLayerIds(previewHiddenLayerIds);
+  skyOverlay.setPreviewHiddenLayerIds(previewHiddenLayerIds);
+}
+
+/** Shared layer-deletion flow (timeline header + red trash + context menu). */
 function requestRemoveLayer(layerId: string): void {
   const layer = store.getLayerById(layerId);
   if (!layer) return;
   const cueCount = store.getLayerCueCount(layerId);
-  if (cueCount === 0) {
-    const captured = captureGestureEdit('excluir camada');
-    if (!store.removeLayer(layerId, false)) discardGestureCapture(captured);
-    return;
-  }
   const trackCount = store.getTracksInLayer(layerId).length;
+  const description =
+    cueCount === 0
+      ? `Esta camada está vazia (${trackCount} faixa${trackCount === 1 ? '' : 's'}). Deseja excluí-la?`
+      : `Esta camada possui ${trackCount} faixa${trackCount === 1 ? '' : 's'} e ${cueCount} fogo${cueCount === 1 ? '' : 's'} posicionado${cueCount === 1 ? '' : 's'}. Deseja excluir a camada e todos os seus elementos?`;
   void toast
     .confirmAction(
       `Excluir camada "${layer.name}"?`,
-      `Esta camada possui ${trackCount} faixa${trackCount === 1 ? '' : 's'} e ${cueCount} fogo${cueCount === 1 ? '' : 's'} posicionado${cueCount === 1 ? '' : 's'}. Deseja excluir a camada e todos os seus elementos?`,
+      description,
       'Excluir camada',
       'Cancelar'
     )
     .then((ok) => {
       if (!ok) return;
       const captured = captureGestureEdit('excluir camada');
-      if (!store.removeLayer(layerId, true)) discardGestureCapture(captured);
+      if (!store.removeLayer(layerId, cueCount > 0)) {
+        discardGestureCapture(captured);
+      }
     });
 }
 
@@ -279,7 +317,7 @@ function syncBuilderSkyToPlayhead(forceRebuild = false): void {
       ? playback.getCurrentTime()
       : project.view.playheadSec;
   engine.seekShowToTime(
-    getVisibleShowCues(project),
+    getPreviewVisibleCues(project),
     targetSec,
     forceRebuild,
     resolveCueDepthForProject
@@ -339,6 +377,8 @@ function syncDebugOverlayOffset(): void {
 
 const playback = new ShowPlayback({
   onFireCue: (cue) => {
+    // Eye icon hides ONLY in editor preview; play-show always fires visible layers.
+    if (playback.getMode() === 'preview' && isCuePreviewHidden(cue)) return;
     const timing = resolveCueTiming(cue);
     const depth = resolveCueDepthForProject(cue);
     engine.launchAtNormalizedPoint(cue.x, cue.y, cue.type, cue.colorPalette, {
@@ -383,9 +423,11 @@ const playback = new ShowPlayback({
 
 const timeline = new TimelineView({
   onSelectCue: (cueId) => {
+    if (cueId !== null) setLayerSelection(null);
     store.updateView({ selectedCueIds: cueId === null ? [] : [cueId] });
   },
   onSelectCues: (cueIds) => {
+    if (cueIds.length > 0) setLayerSelection(null);
     store.updateView({ selectedCueIds: cueIds });
   },
   // FR-017 / T021: "Ir para camada" do banner do inspetor — ativação de aba é
@@ -516,7 +558,7 @@ const timeline = new TimelineView({
       playback.seekPreview(timeSec, project);
     }
     engine.seekShowToTime(
-      getVisibleShowCues(project),
+      getPreviewVisibleCues(project),
       timeSec,
       false,
       resolveCueDepthForProject
@@ -670,52 +712,64 @@ const cueContextMenu = new CueContextMenu({
   },
 });
 
-// Feature 012 / T018 — Layer tabs bar (FR-012/FR-013/FR-024/FR-026, R7).
-// Pure DOM module; every mutation converges on the store mutators wired here
-// with the shared undo-capture helpers (FR-008/R2). Tab activation is pure
-// view state — never captured in the undo history (FR-009).
-const layerTabs = new LayerTabsBar(appEl, {
+// Feature 013 — Vertical Layers Panel docked right of the timeline inside .tl-body.
+// selectedLayerId & previewHiddenLayerIds stay UI-local (outside .fw v7/undo/MCP).
+const layerTabs = new LayerTabsBar(timeline.getLayersPanelMount(), {
   onSelectLayer: (layerId) => {
-    store.updateView({ activeLayerId: layerId });
+    // Mutually exclusive with element selection (Windows-folder model).
+    store.updateView({ activeLayerId: layerId, selectedCueIds: [] });
+    setLayerSelection(layerId);
+  },
+  onLayerSelectionDismiss: () => {
+    if (selectedLayerId !== null) setLayerSelection(null);
   },
   onAddLayer: () => {
-    // "+" button: creates a new layer AND makes it active (R7).
     const captured = captureGestureEdit('adicionar camada');
     const created = store.addLayer();
     if (!created) {
       discardGestureCapture(captured);
       return;
     }
-    store.updateView({ activeLayerId: created.layer.id });
+    store.updateView({ activeLayerId: created.layer.id, selectedCueIds: [] });
+    setLayerSelection(created.layer.id);
   },
   onRenameLayer: (layerId, name) => {
     const captured = captureGestureEdit('renomear camada');
     if (!store.renameLayer(layerId, name)) discardGestureCapture(captured);
   },
+  onTogglePreviewHidden: (layerId) => {
+    if (previewHiddenLayerIds.has(layerId)) {
+      previewHiddenLayerIds.delete(layerId);
+    } else {
+      previewHiddenLayerIds.add(layerId);
+    }
+    layerTabs.setPreviewHiddenLayerIds(previewHiddenLayerIds);
+    skyOverlay.setPreviewHiddenLayerIds(previewHiddenLayerIds);
+    layerTabs.render(store.getProject());
+    if (appMode === 'builder') {
+      syncBuilderSkyToPlayhead(true);
+    }
+  },
   onToggleLayerVisible: (layerId) => {
     const layer = store.getLayerById(layerId);
     if (!layer) return;
-    captureGestureEdit(layer.visible ? 'ocultar camada' : 'mostrar camada');
+    captureGestureEdit(layer.visible ? 'desativar camada' : 'ativar camada');
     store.toggleLayerVisible(layerId);
   },
   onDuplicateLayer: (layerId) => {
-    // Full layer clone (R11/T027 store op). The copy becomes the active tab
-    // so its blocks are immediately visible (view state — no undo capture).
     const captured = captureGestureEdit('duplicar camada');
     const created = store.duplicateLayer(layerId);
     if (!created) {
       discardGestureCapture(captured);
       return;
     }
-    store.updateView({ activeLayerId: created.id });
+    store.updateView({ activeLayerId: created.id, selectedCueIds: [] });
+    setLayerSelection(created.id);
   },
   onRemoveLayer: (layerId) => {
     requestRemoveLayer(layerId);
   },
   onReorderLayer: (layerId, toIndex) => {
-    // Drag-and-drop reorder = ONE undo entry per drop (FR-026/R8). A drop at
-    // the same position is already skipped by the bar; moveLayer also rejects
-    // no-ops, in which case the orphaned capture is discarded.
     const captured = captureGestureEdit('reordenar camada');
     if (!store.moveLayer(layerId, toIndex)) discardGestureCapture(captured);
   },
@@ -723,6 +777,7 @@ const layerTabs = new LayerTabsBar(appEl, {
 
 const skyOverlay = new SkyStageOverlay({
   onSelectCue: (cueId) => {
+    if (cueId !== null) setLayerSelection(null);
     store.updateView({ selectedCueIds: cueId === null ? [] : [cueId] });
   },
   onMoveCueTarget: (cueId, nx, ny) => {
@@ -1149,7 +1204,7 @@ function handlePlayPreviewToggle(): void {
     const project = store.getProject();
     // Ensure deterministic engine matches current playhead before resuming
     engine.seekShowToTime(
-      getVisibleShowCues(project),
+      getPreviewVisibleCues(project),
       playback.getCurrentTime(),
       false,
       resolveCueDepthForProject
@@ -1171,7 +1226,7 @@ function handlePlayPreviewToggle(): void {
   simAccumulator = 0;
   const startAt =
     project.view.playheadSec >= project.durationSec ? 0 : project.view.playheadSec;
-  const visibleCues = getVisibleShowCues(project);
+  const visibleCues = getPreviewVisibleCues(project);
   // Pre-reconstruct cues that started strictly before startAt silently;
   // cues starting exactly at startAt will fire with audio via startPreview()
   const priorCues = visibleCues.filter((c) => c.startTime < startAt - 1e-6);
@@ -1421,6 +1476,7 @@ async function handleOpenFile(file: File): Promise<void> {
     currentFileHandle = null;
     engine.reset();
     store.loadProject(loaded);
+    clearTransientLayerUiStates();
     // T016 (FR-008): troca de show reinicia o histórico de undo. O mesmo
     // handler serve ao drag-and-drop de .fw (FileDropOverlay → handleOpenFile).
     undoHistory.clear();
@@ -1471,6 +1527,7 @@ function handleUndoAiUpdate(): void {
   }
   engine.reset();
   store.loadProject(snapshot.previousProject);
+  clearTransientLayerUiStates();
   // T016: o restore da ponte também é troca de estado — pilha local reinicia.
   undoHistory.clear();
   if (snapshot.previousDirty) {
@@ -1521,7 +1578,7 @@ function handleMcpPreviewCommand(
       playback.seekPreview(target, project);
     }
     engine.seekShowToTime(
-      getVisibleShowCues(project),
+      getPreviewVisibleCues(project),
       target,
       false,
       resolveCueDepthForProject
@@ -1578,7 +1635,7 @@ function handleMcpPreviewCommand(
   topBar.updateTimeReadout(startAt);
   skyOverlay.updatePlayhead(startAt);
 
-  const visibleCues = getVisibleShowCues(project);
+  const visibleCues = getPreviewVisibleCues(project);
   const priorCues = visibleCues.filter((c) => c.startTime < startAt - 1e-6);
   if (priorCues.length > 0) {
     engine.seekShowToTime(priorCues, startAt, true, resolveCueDepthForProject);
@@ -1654,6 +1711,7 @@ const mcpBridge = new McpBridgeClient({
     }
     engine.reset();
     store.loadProject(nextProject);
+    clearTransientLayerUiStates();
     // T016 + data-model §3: apply remoto da ponte usa loadProject, logo a
     // pilha local de Ctrl+Z é reiniciada aqui (o "Desfazer" próprio da ponte
     // permanece via McpBridgeClient, FR-021).
@@ -1799,7 +1857,21 @@ store.subscribe((project, isDirty) => {
     cameraController.isActive(),
     cameraController.isCustomPose()
   );
+  // Feature 013 — prune removed layers from previewHiddenLayerIds and enforce
+  // invariant: selectedLayerId !== null => selectedLayerId === activeLayerId.
+  const layerIdSet = new Set(project.layers.map((l) => l.id));
+  for (const id of previewHiddenLayerIds) {
+    if (!layerIdSet.has(id)) previewHiddenLayerIds.delete(id);
+  }
+  if (
+    selectedLayerId !== null &&
+    selectedLayerId !== store.getActiveLayerId()
+  ) {
+    selectedLayerId = null;
+  }
   timeline.render(project);
+  layerTabs.setPreviewHiddenLayerIds(previewHiddenLayerIds);
+  layerTabs.applySelection(selectedLayerId);
   layerTabs.render(project);
   skyOverlay.render(project);
   settingsModal.syncProject(project);
@@ -2071,20 +2143,19 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (cameraController.isActive()) return;
       store.updateView({ selectedCueIds: [] });
+      setLayerSelection(null);
       return;
     }
 
-    // Feature 012 / T022 — navegação de abas de camada (FR-014, R10).
-    // Alt+1..9 global (1-based sobre a ordem canônica vigente — após
-    // reordenar FR-026 os atalhos seguem a ordem visual automaticamente);
-    // além das camadas existentes é ignorado com feedback discreto.
+    // Feature 012 / T022 — navegação de camadas (Alt+1..9 global).
     if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[1-9]$/.test(e.code)) {
       const project = store.getProject();
       const index = Number(e.code.charAt(5)) - 1;
       const layer = project.layers[index];
       if (layer) {
         e.preventDefault();
-        store.updateView({ activeLayerId: layer.id });
+        store.updateView({ activeLayerId: layer.id, selectedCueIds: [] });
+        setLayerSelection(layer.id);
       } else {
         toast.showToast(
           `Sem camada ${index + 1} — o show tem ${project.layers.length} camada${
@@ -2118,8 +2189,8 @@ window.addEventListener('keydown', (e) => {
             Math.min(Math.max(idx + delta, 0), project.layers.length - 1)
           ];
         if (next && next.id !== activeId) {
-          store.updateView({ activeLayerId: next.id });
-          // Mantém o escopo de foco vivo após o rebuild das abas.
+          store.updateView({ activeLayerId: next.id, selectedCueIds: [] });
+          setLayerSelection(next.id);
           if (inTabsBar) layerTabs.focusActiveTab();
         }
         return;
@@ -2135,14 +2206,27 @@ window.addEventListener('keydown', (e) => {
         ? (store.getLayerById(activeLayerId)?.name ?? 'camada')
         : 'camada';
 
-      // Sem seleção → copia a camada ativa inteira (FR-018/T028): nome,
-      // visibilidade, profundidade própria, faixas e estrutura cue→faixa.
+      // Feature 013 (FR-008/FR-009): priority = elements > selected layer > nothing (info toast).
       if (selectedIds.length === 0) {
-        const layer = activeLayerId
-          ? store.getLayerById(activeLayerId)
-          : null;
-        if (!layer) return; // sem camada → não intercepta
         e.preventDefault();
+        if (selectedLayerId === null) {
+          toast.showToast(
+            'Nenhum elemento ou camada selecionado para copiar.',
+            'info',
+            2600
+          );
+          return;
+        }
+        const layer = store.getLayerById(selectedLayerId);
+        if (!layer) {
+          setLayerSelection(null);
+          toast.showToast(
+            'Nenhum elemento ou camada selecionado para copiar.',
+            'info',
+            2600
+          );
+          return;
+        }
         const tracks = store.getTracksInLayer(layer.id);
         const trackIdSet = new Set(tracks.map((t) => t.id));
         const layerCues = store
@@ -2239,6 +2323,9 @@ window.addEventListener('keydown', (e) => {
                 'warning'
               );
               return;
+            }
+            if (result.layerId) {
+              setLayerSelection(result.layerId);
             }
             toast.showToast(
               `Camada "${result.layerName}" criada com ${

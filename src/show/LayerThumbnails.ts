@@ -76,3 +76,53 @@ export function layerThumbFingerprint(marks: LayerThumbMark[]): string {
   }
   return out;
 }
+
+/**
+ * Multi-track thumbnail rows for one layer: one array of sorted marks per
+ * canonical track of the layer (`project.tracks` order). Mirrors the real
+ * vertical track stack (Faixa 1, Faixa 2, Faixa 3...) inside the layer card's
+ * thumbnail groove so overlapping/staggered cues remain visually distinct.
+ */
+export function buildLayerThumbRows(
+  project: ShowProject,
+  layerId: string
+): LayerThumbMark[][] {
+  const layerTracks = project.tracks.filter((t) => t.layerId === layerId);
+  if (layerTracks.length === 0) return [];
+
+  const rowsByTrack = new Map<string, LayerThumbMark[]>();
+  for (const track of layerTracks) {
+    rowsByTrack.set(track.id, []);
+  }
+
+  const showDurationSec = Math.max(0, project.durationSec);
+  for (const cue of project.cues) {
+    const bucket = rowsByTrack.get(cue.trackId);
+    if (!bucket) continue;
+
+    const startSec = Math.min(Math.max(cue.startTime, 0), showDurationSec);
+    const durationSec = Math.max(
+      0,
+      Math.min(resolveCueTiming(cue).totalDurationSec, showDurationSec - startSec)
+    );
+    bucket.push({
+      startSec,
+      durationSec,
+      colorHex: resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex),
+    });
+  }
+
+  return layerTracks.map((track) => {
+    const bucket = rowsByTrack.get(track.id)!;
+    bucket.sort((a, b) => a.startSec - b.startSec);
+    return bucket;
+  });
+}
+
+/**
+ * Diff key for multi-track thumbnail rows: preserves row boundaries so moving
+ * a cue between tracks or adding/removing a track invalidates the thumbnail.
+ */
+export function layerThumbRowsFingerprint(rows: LayerThumbMark[][]): string {
+  return rows.map((row) => layerThumbFingerprint(row)).join('|');
+}

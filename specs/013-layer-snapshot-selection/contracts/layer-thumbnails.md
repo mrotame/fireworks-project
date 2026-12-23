@@ -1,7 +1,7 @@
-# Contract: Miniaturas de Camada (`LayerThumbnails` + render da barra)
+# Contract: Miniaturas de Camada (`LayerThumbnails` + render no painel vertical)
 
 **Branch**: `013-layer-snapshot-selection` | **Date**: 2026-12-23
-**Alcance**: módulo puro novo em `src/show/LayerThumbnails.ts` e o passe de miniaturas dentro de `LayerTabsBar`. Definição de API + regras normativas de geometria/atualização; métricas px finas são iteração visual (gates), não contrato.
+**Alcance**: módulo puro `src/show/LayerThumbnails.ts` e o passe de miniaturas nos cartões do painel vertical `LayerTabsBar`.
 
 ---
 
@@ -23,28 +23,28 @@ export function layerThumbFingerprint(marks: LayerThumbMark[]): string;
 ```
 
 **Regras normativas**:
-- **Eixo global**: a posição horizontal de um mark é `startSec / project.durationSec` (fração do tempo total do show, ∈ [5, 3600]s via `SHOW_LIMITS`) — mesma correspondência horizontal da timeline (FR-002). A barra **não** usa `view.zoomPxPerSec`.
-- **Largura**: proporcional a `durationSec / project.durationSec`, com piso de visibilidade no DOM (`max(<piso>%, 2px)` — valor fino é ajuste visual).
-- **Cor**: cor efetiva do elemento via `resolveCueColorHex`; quirk documentado: paleta `random` resolve para `#ffffff`. Proibido usar `resolveCueSwatchCss` (pode ser gradiente/cônico — impróprio para marks e para diff).
-- **Agrupamento**: cues da camada via mapa `trackId → layerId` construído uma vez por chamada; saída ordenada por `startSec` ascendente.
-- **Determinismo**: mesma entrada ⇒ mesmas marks e mesmo fingerprint (quantização ≥ 2 casas decimais no fingerprint).
-- **Sem estado**: módulo puro, sem DOM, sem Three.js — testável em Vitest (`tests/unit/`).
+- **Eixo global**: posição horizontal `startSec / project.durationSec` (fração de `durationSec`, não usa `view.zoomPxPerSec`).
+- **Largura**: proporcional a `durationSec / project.durationSec`, com piso de visibilidade no DOM (`max(<piso>%, 2px)`).
+- **Cor**: `resolveCueColorHex` (paleta `random` → `#ffffff`).
+- **Agrupamento**: mapa `trackId → layerId`, saída ordenada por `startSec` ascendente.
+- **Determinismo**: mesma entrada ⇒ mesmas marks e mesmo fingerprint (quantização ≥ 2 casas decimais).
+- **Sem estado**: módulo puro, sem DOM, sem Three.js — testável em Vitest.
 
-## 2. Render na barra (`LayerTabsBar`)
+## 2. Render no painel vertical (`LayerTabsBar`)
 
-- Cada tab vira cartão compacto em duas linhas: nome (+ badge olho-off existente) e contêiner `.ltb-thumb` (faixa-miniatura fixa e pequena; marks como elementos `<i>` posicionados em `%`).
-- **Hook estável para gates/testes manuais**: `#layer-tabs-bar .ltb-tab[data-layer-id] .ltb-thumb` com marks preenchendo left/width/background; contêiner decorativo com `aria-hidden="true"`.
-- Camada sem cues ⇒ `.ltb-thumb` vazio (groove discreto, sem marks) — distinguível de camada com conteúdo (FR-004).
-- Camada oculta ⇒ esmaecimento + badge da 012 aplicados ao cartão inteiro, miniatura inclusa.
+- Cada cartão `.ltb-tab[data-layer-id]` tem 2 linhas: topo (nome + badge + 4 botões de ação) e linha inferior `.ltb-thumb` (groove escuro arredondado **ocupando toda a largura do cartão** com marks `<i>` arredondados em `%`).
+- **Hook estável**: `#layer-tabs-bar .ltb-tab[data-layer-id] .ltb-thumb` (`aria-hidden="true"`).
+- Camada sem cues ⇒ `.ltb-thumb` vazio (groove discreto, sem marcas).
+- Camada oculta no preview (`previewHidden`) ⇒ esmaecimento leve + ícone olho âmbar + badge `"oculta"`.
+- Camada desativada (`!visible`) ⇒ esmaecimento mais forte + ícone power desligado + badge `"desativada"` (prevalece se ambos ativos).
 
-## 3. Ciclo de atualização (normativo — FR-003)
+## 3. Ciclo de atualização (FR-003)
 
-1. `store.emit()` → `subscribe` no `main.ts` → `layerTabs.render(project)` (todos os meios convergem aqui: edição local, drag, coreografia, colagem, ponte MCP/bridge, abrir `.fw`, undo/redo).
-2. Dentro de `render()`: o passe de miniaturas roda **independentemente** do early-return da assinatura estrutural de tabs.
-3. Diff por fingerprint: reescrever o DOM de `.ltb-thumb` apenas quando a chave da camada (`project.durationSec` + fingerprint dos marks) mudou ou o tab foi recém-reconstruído — mudança da duração total do show reescala todas as miniaturas (clarify Q2, FR-002). Emits só de playhead ⇒ aritmética pura + no-op de DOM.
-4. Rename em andamento nunca é clobberado pelo passe de miniaturas (preserva a guarda `renamingLayerId` da 012 para rebuild estrutural).
+1. `store.emit()` → `subscribe` em `main.ts` → `layerTabs.render(project, ...)`.
+2. O passe de miniaturas roda **independentemente** do early-return estrutural da lista de cartões.
+3. Diff por fingerprint: reescrever `.ltb-thumb` apenas quando a chave (`project.durationSec + '|' + fingerprint`) mudou ou o cartão foi recém-construído. Emits só de playhead ⇒ no-op de DOM.
+4. Rename em andamento nunca é clobberado pelo passe de miniaturas.
 
 ## 4. Fronteiras
 
-- Nenhum dado novo no `.fw` v7; nenhum campo novo em `ShowTypes.ts`; módulo puro não entra no bundle MCP (validar com `build:mcp` + grep no bundle gerado).
-- Desempenho: passes O(cues) por emit toleráveis (mesma ordem do que a timeline já faz por render); proibido any rebuild de todos os tabs por edit de cue.
+- Nenhum dado novo no `.fw` v7; nenhum campo novo em `ShowTypes.ts`; módulo puro fora do bundle MCP (validar com `build:mcp` + grep).

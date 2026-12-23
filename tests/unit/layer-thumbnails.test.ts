@@ -6,7 +6,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildLayerThumbMarks,
+  buildLayerThumbRows,
   layerThumbFingerprint,
+  layerThumbRowsFingerprint,
   LayerThumbMark,
 } from '../../src/show/LayerThumbnails';
 import { resolveCueColorHex, resolveCueTiming } from '../../src/show/FireworkTiming';
@@ -232,5 +234,43 @@ describe('layerThumbFingerprint', () => {
   it('handles the empty mark list', () => {
     expect(typeof layerThumbFingerprint([])).toBe('string');
     expect(layerThumbFingerprint([])).toBe(layerThumbFingerprint([]));
+  });
+});
+
+describe('buildLayerThumbRows & layerThumbRowsFingerprint', () => {
+  it('groups cues into one sorted row per canonical track of the layer', () => {
+    const project = makeProject({
+      durationSec: 30,
+      layers: [
+        { id: 'L1', name: 'Camada 1', collapsed: false, visible: true },
+        { id: 'L2', name: 'Camada 2', collapsed: false, visible: true },
+      ],
+      tracks: [
+        { id: 'T1', layerId: 'L1', name: 'Faixa 1' },
+        { id: 'T2', layerId: 'L1', name: 'Faixa 2' },
+        { id: 'T3', layerId: 'L1', name: 'Faixa 3' },
+        { id: 'T4', layerId: 'L2', name: 'Faixa 1' },
+      ],
+      cues: [
+        makeCue({ id: 'c1', trackId: 'T1', startTime: 9 }),
+        makeCue({ id: 'c2', trackId: 'T1', startTime: 2 }),
+        makeCue({ id: 'c3', trackId: 'T2', startTime: 5 }),
+        makeCue({ id: 'c4', trackId: 'T3', startTime: 7 }),
+        makeCue({ id: 'c5', trackId: 'T4', startTime: 1 }),
+      ],
+    });
+
+    const rows = buildLayerThumbRows(project, 'L1');
+    expect(rows).toHaveLength(3);
+    expect(rows[0].map((m) => m.startSec)).toEqual([2, 9]);
+    expect(rows[1].map((m) => m.startSec)).toEqual([5]);
+    expect(rows[2].map((m) => m.startSec)).toEqual([7]);
+  });
+
+  it('changes fingerprint when a cue moves between tracks', () => {
+    const mark: LayerThumbMark = { startSec: 5, durationSec: 3, colorHex: '#ffaa00' };
+    expect(layerThumbRowsFingerprint([[mark], []])).not.toBe(
+      layerThumbRowsFingerprint([[], [mark]])
+    );
   });
 });

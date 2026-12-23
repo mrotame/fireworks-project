@@ -89,6 +89,7 @@ export class SkyStageOverlay {
   private currentPlayheadSec = 0;
   private lastSignature = '';
   private cameraModeActive = false;
+  private previewHiddenLayerIds: ReadonlySet<string> = new Set();
 
   private dropPreviewEl: HTMLDivElement | null = null;
 
@@ -387,12 +388,22 @@ export class SkyStageOverlay {
     }
   }
 
+  public setPreviewHiddenLayerIds(ids: ReadonlySet<string>): void {
+    this.previewHiddenLayerIds = ids;
+    this.lastSignature = '';
+    if (this.lastProject) {
+      this.render(this.lastProject);
+    }
+  }
+
   private collectVisibleCues(
     project: ShowProject,
     playheadSec: number
   ): VisibleCueEntry[] {
     const visibleLayerIds = new Set(
-      project.layers.filter((l) => l.visible).map((l) => l.id)
+      project.layers
+        .filter((l) => l.visible && !this.previewHiddenLayerIds.has(l.id))
+        .map((l) => l.id)
     );
     const activeTrackIds = new Set(
       project.tracks.filter((t) => visibleLayerIds.has(t.layerId)).map((t) => t.id)

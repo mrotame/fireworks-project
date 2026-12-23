@@ -122,6 +122,7 @@ export class TimelineView {
 
   private resizeHandleEl!: HTMLDivElement;
   private activeLayerBarEl!: HTMLDivElement;
+  private bodyEl!: HTMLDivElement;
   private trackLabelsEl!: HTMLDivElement;
   private scrollEl!: HTMLDivElement;
   private canvasAreaEl!: HTMLDivElement;
@@ -249,7 +250,7 @@ export class TimelineView {
 
       <div class="tl-active-layer-bar" id="tl-active-layer-bar"></div>
 
-      <div class="tl-body">
+      <div class="tl-body" id="tl-body">
         <div class="tl-track-labels" id="tl-track-labels"></div>
         <div class="tl-scroll" id="tl-scroll">
           <div class="tl-canvas-area" id="tl-canvas-area">
@@ -269,6 +270,7 @@ export class TimelineView {
 
     this.resizeHandleEl = document.getElementById('tl-resize-handle') as HTMLDivElement;
     this.activeLayerBarEl = document.getElementById('tl-active-layer-bar') as HTMLDivElement;
+    this.bodyEl = document.getElementById('tl-body') as HTMLDivElement;
     this.trackLabelsEl = document.getElementById('tl-track-labels') as HTMLDivElement;
     this.scrollEl = document.getElementById('tl-scroll') as HTMLDivElement;
     this.canvasAreaEl = document.getElementById('tl-canvas-area') as HTMLDivElement;
@@ -288,6 +290,10 @@ export class TimelineView {
 
   private activeLayerDepthPopover: HTMLDivElement | null = null;
   private activeLayerDepthId: string | null = null;
+
+  public getLayersPanelMount(): HTMLElement {
+    return this.bodyEl;
+  }
 
   public closePopovers(): void {
     if (this.activeLayerDepthPopover) {
