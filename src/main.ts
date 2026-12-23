@@ -1543,6 +1543,100 @@ document.addEventListener('fullscreenchange', () => {
   }
 });
 
+/**
+ * Batch selection operations for Delete/Backspace and Ctrl+D (feature 012 /
+ * T012, FR-023): both act on the WHOLE selection as a single undo entry.
+ * When the selection reaches beyond the active layer tab, the toast names the
+ * affected layers + count and offers a quick "Desfazer" action that reverts
+ * exactly this operation — but only while it is still on top of the undo stack.
+ */
+function runBatchSelectionOperation(
+  e: KeyboardEvent,
+  mode: 'delete' | 'duplicate'
+): void {
+  const project = store.getProject();
+  const selectedIds = project.view.selectedCueIds;
+  if (selectedIds.length === 0) return; // sem seleção → no-op discreto
+  e.preventDefault();
+
+  const idSet = new Set(selectedIds);
+  const selectedCues = project.cues.filter((c) => idSet.has(c.id));
+  if (selectedCues.length === 0) return; // seleção obsoleta → no-op
+
+  // Camadas afetadas em ordem canônica (cue.trackId → track.layerId).
+  const trackById = new Map(project.tracks.map((t) => [t.id, t]));
+  const touchedLayerIds = new Set<string>();
+  for (const cue of selectedCues) {
+    const layerId = trackById.get(cue.trackId)?.layerId;
+    if (layerId !== undefined) touchedLayerIds.add(layerId);
+  }
+  const affectedLayers = project.layers.filter((l) =>
+    touchedLayerIds.has(l.id)
+  );
+  const affectedNames = affectedLayers
+    .map((l) => l.name)
+    .filter((name): name is string => Boolean(name));
+  const activeLayerId = store.getActiveLayerId();
+  const outsideActiveTab = affectedLayers.some(
+    (layer) => layer.id !== activeLayerId
+  );
+
+  const n = selectedCues.length;
+  const plural = n === 1 ? '' : 's';
+  const verb = mode === 'delete' ? 'excluir' : 'duplicar';
+  const preposition = mode === 'delete' ? 'de' : 'em';
+  // Sufixo de camada curto para o label de undo (data-model §3).
+  const layerSuffix =
+    affectedNames.length === 1
+      ? ` ${preposition} "${affectedNames[0]}"`
+      : affectedNames.length > 1
+        ? ` ${preposition} ${affectedNames.length} camadas`
+        : '';
+
+  // UMA entrada de undo por operação em lote (FR-023): captura pré-mutação.
+  const label = `${verb} ${n} elemento${plural}${layerSuffix}`;
+  undoHistory.capture(project, label);
+  const captured = undoHistory.peek();
+
+  const affectedCount =
+    mode === 'delete'
+      ? store.removeCues(selectedIds)
+      : store.duplicateCues(selectedIds).length;
+  if (affectedCount === 0) {
+    // Nada mutou → descarta a captura órfã.
+    undoHistory.undo();
+    return;
+  }
+
+  // Dentro da aba ativa o feedback visual já basta; fora dela o toast da
+  // FR-023 informa camada(s) afetada(s) + contagem e oferece "Desfazer".
+  if (!outsideActiveTab || affectedNames.length === 0) return;
+
+  const countPlural = affectedCount === 1 ? '' : 's';
+  const pastParticiple = mode === 'delete' ? 'excluído' : 'duplicado';
+  const nameList =
+    affectedNames.length === 1
+      ? `"${affectedNames[0]}"`
+      : affectedNames.length === 2
+        ? `"${affectedNames[0]}" e "${affectedNames[1]}"`
+        : `"${affectedNames[0]}" e mais ${affectedNames.length - 1}`;
+  toast.showToast(
+    `${affectedCount} elemento${countPlural} ${pastParticiple}${countPlural} ${preposition} ${nameList}.`,
+    'info',
+    5200,
+    {
+      label: 'Desfazer',
+      onClick: () => {
+        // Só reverte se esta operação ainda estiver no topo da pilha de undo.
+        if (!captured || undoHistory.peek() !== captured) return;
+        undoHistory.undo();
+        store.applyStructuralPatch(buildUndoRestorePatch(captured));
+        toast.showToast(`Desfeito: ${captured.label}`, 'info', 2600);
+      },
+    }
+  );
+}
+
 window.addEventListener('keydown', (e) => {
   // Play Show mode locks out all editor shortcuts; only double-ESC exits
   if (appMode === 'play-show') {
@@ -1589,20 +1683,14 @@ window.addEventListener('keydown', (e) => {
     }
 
     if (e.key === 'Delete' || e.key === 'Backspace') {
-      const selected = store.getSelectedCue();
-      if (selected) {
-        e.preventDefault();
-        store.removeCue(selected.id);
-      }
+      // FR-023: exclui TODA a seleção como uma única ação de undo.
+      runBatchSelectionOperation(e, 'delete');
       return;
     }
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
-      const selected = store.getSelectedCue();
-      if (selected) {
-        e.preventDefault();
-        store.duplicateCue(selected.id, resolveCueTiming(selected).totalDurationSec);
-      }
+      // FR-023: duplica TODA a seleção como uma única ação de undo.
+      runBatchSelectionOperation(e, 'duplicate');
       return;
     }
 
