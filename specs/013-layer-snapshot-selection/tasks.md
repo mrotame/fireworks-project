@@ -33,7 +33,7 @@ Ao final de cada task: `PATH="$HOME/.local/node/bin:$PATH" npm run build` verde 
 
 **Purpose**: baseline verde antes de qualquer mudança.
 
-- [ ] T001 Registrar baseline verde na branch `013-layer-snapshot-selection`: rodar `npm test`, `npm run build`, `npm run typecheck:mcp && npm run build:mcp`; confirmar `git status` limpo e anotar a contagem de tools assertada em `tests/unit/mcp-standalone.test.ts` (asserção que falha stale contra bundle antigo). Sem alteração de código.
+- [X] T001 Registrar baseline verde na branch `013-layer-snapshot-selection`: rodar `npm test`, `npm run build`, `npm run typecheck:mcp && npm run build:mcp`; confirmar `git status` limpo e anotar a contagem de tools assertada em `tests/unit/mcp-standalone.test.ts` (asserção que falha stale contra bundle antigo). Sem alteração de código.
 
 ---
 
