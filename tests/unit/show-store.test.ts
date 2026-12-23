@@ -871,3 +871,105 @@ describe('ShowStore applyStructuralPatch — undo restore (T011 / FR-009)', () =
     expect(store.getProject().title).not.toBe('Novo Título');
   });
 });
+
+describe('ShowStore moveLayer — canonical reordering (T017 / FR-026, R8)', () => {
+  function countEvents(store: ShowStore): { get: () => number; reset: () => void } {
+    const counter = { n: 0 };
+    store.subscribe(() => {
+      counter.n += 1;
+    });
+    return {
+      get: () => counter.n,
+      reset: () => {
+        counter.n = 0;
+      },
+    };
+  }
+
+  function seedThreeLayers(): ShowStore {
+    const store = new ShowStore();
+    store.addLayer('Camada 2');
+    store.addLayer('Camada 3');
+    return store;
+  }
+
+  it('reorders the canonical array with final-index semantics and emits once', () => {
+    const store = seedThreeLayers();
+    const ids = () => store.getProject().layers.map((l) => l.id);
+    expect(ids()).toEqual(['layer-1', 'layer-2', 'layer-3']);
+
+    const ev = countEvents(store);
+    ev.reset();
+
+    // Move the first layer to the END position: [l2, l3, l1].
+    expect(store.moveLayer('layer-1', 2)).toBe(true);
+    expect(ids()).toEqual(['layer-2', 'layer-3', 'layer-1']);
+    // Exactly one emit → one undo entry per drop (UI captures pre-mutation).
+    expect(ev.get()).toBe(1);
+    expect(store.isDirty()).toBe(true);
+
+    // Move the last back to the front: [l1, l2, l3].
+    ev.reset();
+    expect(store.moveLayer('layer-1', 0)).toBe(true);
+    expect(ids()).toEqual(['layer-1', 'layer-2', 'layer-3']);
+    expect(ev.get()).toBe(1);
+  });
+
+  it('keeps tracks/cues attached to their layer when reordering', () => {
+    const store = seedThreeLayers();
+    const l2Track = store.getProject().tracks.find((t) => t.layerId === 'layer-2')!;
+    store.addCue({ trackId: l2Track.id, type: 'peony', colorPalette: 'gold', startTime: 1 });
+
+    expect(store.moveLayer('layer-2', 2)).toBe(true);
+    const order = store.getProject().layers.map((l) => l.id);
+    expect(order).toEqual(['layer-1', 'layer-3', 'layer-2']);
+    // The cue still points at the same track id (tracks never move with it,
+    // they keep their layerId — only the LAYER order changed).
+    const movedLayer = store.getLayerById('layer-2')!;
+    expect(movedLayer.name).toBe('Camada 2');
+    expect(store.getTrackById(l2Track.id)?.layerId).toBe('layer-2');
+    expect(store.getProject().cues).toHaveLength(1);
+  });
+
+  it('rejects unknown ids, out-of-bounds/non-integer indexes and no-op moves without mutating or emitting', () => {
+    const store = seedThreeLayers();
+    const before = store.getProject().layers.map((l) => l.id);
+    const ev = countEvents(store);
+    ev.reset();
+
+    expect(store.moveLayer('layer-ghost', 0)).toBe(false);
+    expect(store.moveLayer('layer-1', -1)).toBe(false);
+    expect(store.moveLayer('layer-1', 3)).toBe(false); // out of bounds (len=3)
+    expect(store.moveLayer('layer-1', 1.5)).toBe(false); // non-integer
+    expect(store.moveLayer(Number.NaN as unknown as string, 0)).toBe(false);
+    // Same position → silent cancel (spec edge case: "soltar na mesma posição").
+    expect(store.moveLayer('layer-2', 1)).toBe(false);
+
+    expect(store.getProject().layers.map((l) => l.id)).toEqual(before);
+    expect(ev.get()).toBe(0);
+  });
+
+  it('addLayer keeps appending at the end after reordering (FR-026)', () => {
+    const store = seedThreeLayers();
+    store.moveLayer('layer-3', 0);
+    expect(store.getProject().layers.map((l) => l.id)).toEqual([
+      'layer-3',
+      'layer-1',
+      'layer-2',
+    ]);
+
+    const created = store.addLayer('Camada 4')!;
+    const order = store.getProject().layers.map((l) => l.id);
+    expect(order[order.length - 1]).toBe(created.layer.id);
+    expect(order).toHaveLength(4);
+  });
+
+  it('active layer tab survives reordering (view state is never touched)', () => {
+    const store = seedThreeLayers();
+    store.updateView({ activeLayerId: 'layer-2' });
+    store.moveLayer('layer-1', 2);
+    // Reordering does not rewind or clear the view (FR-009/R8).
+    expect(store.getActiveLayerId()).toBe('layer-2');
+    expect(store.getProject().view.activeLayerId).toBe('layer-2');
+  });
+});

@@ -783,6 +783,34 @@ export class ShowStore {
     return true;
   }
 
+  /**
+   * Canonical layer reordering (FR-026 / R8): `ShowProject.layers` is BOTH
+   * the data order and the visual tab order — there is no separate ordering
+   * structure. `toIndex` is the position the layer occupies in the RESULTING
+   * array (final-index semantics). Returns false without mutating or emitting
+   * when the id is unknown, the index is out of bounds / non-integer, or the
+   * move would be a no-op (drop at the same position cancels silently). One
+   * successful reorder emits exactly once → one undo entry per drop.
+   */
+  public moveLayer(layerId: string, toIndex: number): boolean {
+    const layers = this.project.layers;
+    const fromIdx = layers.findIndex((l) => l.id === layerId);
+    if (fromIdx < 0) return false;
+    if (
+      !Number.isInteger(toIndex) ||
+      toIndex < 0 ||
+      toIndex >= layers.length ||
+      toIndex === fromIdx
+    ) {
+      return false;
+    }
+    const [layer] = layers.splice(fromIdx, 1);
+    layers.splice(toIndex, 0, layer);
+    this.touch();
+    this.emit();
+    return true;
+  }
+
   public toggleLayerCollapsed(layerId: string): boolean {
     const layer = this.getLayerById(layerId);
     if (!layer) return false;
