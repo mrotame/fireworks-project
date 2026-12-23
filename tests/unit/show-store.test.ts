@@ -510,3 +510,141 @@ describe('ShowStore launch depth cascade (Feature 010)', () => {
     expect(store.getProject().cues).toHaveLength(2001);
   });
 });
+
+describe('ShowStore batch selection operations (T006 / FR-023)', () => {
+  function seedStore(): { store: ShowStore; t1: string } {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    return { store, t1 };
+  }
+
+  function countEvents(store: ShowStore): { get: () => number; reset: () => void } {
+    let n = 0;
+    store.subscribe(() => {
+      n += 1;
+    });
+    return { get: () => n, reset: () => (n = 0) };
+  }
+
+  it('removeCues removes the whole batch in one emit and prunes the selection', () => {
+    const { store, t1 } = seedStore();
+    const a = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 0, customAscentSec: 1.0, customAfterglowSec: 2.0 })!;
+    store.addTrack(); // create track-2
+    const b = store.addCue({ trackId: 'track-2', type: 'peony', colorPalette: 'gold', startTime: 0, customAscentSec: 1.0, customAfterglowSec: 2.0 })!;
+    const c = store.addCue({ trackId: 'track-2', type: 'willow', colorPalette: 'silver', startTime: 4, customAscentSec: 1.0, customAfterglowSec: 2.0 })!;
+
+    store.updateView({ selectedCueIds: [a.id, b.id, c.id] });
+    const ev = countEvents(store);
+    ev.reset();
+
+    // Unknown id is ignored; only existing cues count toward the removal total.
+    expect(store.removeCues([a.id, 'cue-ghost', b.id])).toBe(2);
+    expect(store.getProject().cues.map((x) => x.id)).toEqual([c.id]);
+    // Selection keeps only ids that still exist.
+    expect(store.getProject().view.selectedCueIds).toEqual([c.id]);
+    // ONE event for the whole batch.
+    expect(ev.get()).toBe(1);
+  });
+
+  it('removeCues with nothing to remove does not touch the project nor emit', () => {
+    const { store, t1 } = seedStore();
+    store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 0 });
+    const ev = countEvents(store);
+    ev.reset();
+    expect(store.removeCues([])).toBe(0);
+    expect(store.removeCues(['cue-ghost'])).toBe(0);
+    expect(ev.get()).toBe(0);
+  });
+
+  it('duplicateCues clones each cue once (dedup), selects the copies and emits once', () => {
+    const { store, t1 } = seedStore();
+    const a = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'strontium', startTime: 0, customAscentSec: 1.0, customAfterglowSec: 2.0, seed: 42 })!;
+
+    const ev = countEvents(store);
+    ev.reset();
+
+    // Repeated id processed once, ghost ignored -> exactly 1 created cue.
+    const created = store.duplicateCues([a.id, a.id, 'cue-ghost']);
+    expect(created).toHaveLength(1);
+    const dup = created[0];
+    expect(dup.id).not.toBe(a.id);
+    expect(dup.type).toBe(a.type);
+    expect(dup.colorPalette).toBe(a.colorPalette);
+    expect(resolveCueTiming(dup).totalDurationSec).toBeCloseTo(3.0, 2);
+    // Selection ends up holding all created copies.
+    expect(store.getProject().view.selectedCueIds).toEqual([dup.id]);
+    expect(ev.get()).toBe(1);
+
+    ev.reset();
+    expect(store.duplicateCues([])).toEqual([]);
+    expect(ev.get()).toBe(0);
+  });
+
+  it('moveCues applies the same delta rigidly, preserving relative spacing', () => {
+    const { store, t1 } = seedStore();
+    store.addTrack(); // track-2
+    const a = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 0, customAscentSec: 1.0, customAfterglowSec: 2.0 })!;
+    const b = store.addCue({ trackId: 'track-2', type: 'peony', colorPalette: 'gold', startTime: 5, customAscentSec: 1.0, customAfterglowSec: 2.0 })!;
+
+    const ev = countEvents(store);
+    ev.reset();
+
+    expect(store.moveCues([a.id, b.id], 2.5)).toBe(true);
+    expect(a.startTime).toBeCloseTo(2.5, 2);
+    expect(b.startTime).toBeCloseTo(7.5, 2);
+    // Rigid spacing preserved: original gap 5s -> still 5s.
+    expect(b.startTime - a.startTime).toBeCloseTo(5.0, 2);
+    // Same tracks (no destination conflicts) and ONE event for the batch.
+    expect(a.trackId).toBe(t1);
+    expect(b.trackId).toBe('track-2');
+    expect(ev.get()).toBe(1);
+  });
+
+  it('moveCues accommodates a destination conflict in another track of the SAME layer keeping the exact delta time', () => {
+    const { store, t1 } = seedStore();
+    store.addTrack(); // track-2 (empty)
+    const a = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 0, customAscentSec: 1.0, customAfterglowSec: 2.0 })!;
+    // Non-selected obstacle at [6, 9] on track-1.
+    store.addCue({ trackId: t1, type: 'willow', colorPalette: 'silver', startTime: 6, customAscentSec: 1.0, customAfterglowSec: 2.0 })!;
+
+    // a wants [5, 8] -> overlaps the obstacle [6, 9]. Rigid move must keep
+    // startTime exactly 5 (never flush in time) and relocate within layer-1.
+    expect(store.moveCues([a.id], 5)).toBe(true);
+    expect(a.startTime).toBeCloseTo(5, 2);
+    expect(a.trackId).not.toBe(t1);
+    expect(store.getTrackById(a.trackId)?.layerId).toBe('layer-1');
+    // The obstacle did not move.
+    const obstacle = store.getProject().cues.find((c) => c.id !== a.id)!;
+    expect(obstacle.startTime).toBe(6);
+  });
+
+  it('moveCues treats already-moved siblings as obstacles (clamped cue breaks rigidity)', () => {
+    const { store, t1 } = seedStore();
+    store.addTrack(); // track-2
+    // Durations of 4s: a [1,5], b [5,9] adjacent on track-1.
+    const a = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 1, customAscentSec: 1.5, customAfterglowSec: 2.5 })!;
+    const b = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'silver', startTime: 5, customAscentSec: 1.5, customAfterglowSec: 2.5 })!;
+
+    // delta -2: a clamps to [0,4]; b then wants [3,7] which collides with the
+    // already-moved a. b keeps startTime 3 and moves to another track.
+    expect(store.moveCues([a.id, b.id], -2)).toBe(true);
+    expect(a.startTime).toBeCloseTo(0, 2);
+    expect(b.startTime).toBeCloseTo(3, 2);
+    expect(b.trackId).not.toBe(t1);
+    expect(store.getTrackById(b.trackId)?.layerId).toBe('layer-1');
+  });
+
+  it('moveCues with no effective change does not mutate nor emit', () => {
+    const { store, t1 } = seedStore();
+    const a = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 3 })!;
+    const ev = countEvents(store);
+    ev.reset();
+
+    expect(store.moveCues([], 2)).toBe(false);
+    expect(store.moveCues(['cue-ghost'], 2)).toBe(false);
+    expect(store.moveCues([a.id], Number.NaN)).toBe(false);
+    expect(store.moveCues([a.id], 0)).toBe(false);
+    expect(a.startTime).toBe(3);
+    expect(ev.get()).toBe(0);
+  });
+});

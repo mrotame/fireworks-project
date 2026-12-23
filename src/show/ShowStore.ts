@@ -261,6 +261,7 @@ export class ShowStore {
   private dirty = false;
   private idCounter = 1;
   private dropSpawnIndex = 0;
+  private batchDepth = 0;
   private readonly listeners = new Set<ShowStoreListener>();
 
   constructor(initial?: ShowProject) {
@@ -289,6 +290,9 @@ export class ShowStore {
   }
 
   private emit(): void {
+    // Batch operations (FR-023) notify once with the final state instead of
+    // firing per inner mutation — a single re-render / undo entry per batch.
+    if (this.batchDepth > 0) return;
     for (const listener of this.listeners) {
       listener(this.project, this.dirty);
     }
@@ -396,6 +400,31 @@ export class ShowStore {
     for (const c of this.project.cues) {
       if (c.trackId !== trackId) continue;
       if (excludeCueId && c.id === excludeCueId) continue;
+      const otherDur = resolveCueTiming(c).totalDurationSec;
+      const otherEnd = c.startTime + otherDur;
+      if (startTime < otherEnd - OVERLAP_EPS && endTime > c.startTime + OVERLAP_EPS) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Overlap check excluding a SET of cue ids. Batch selection operations
+   * (FR-023 / R5) must ignore siblings that have not moved yet — they vacate
+   * their old slots with the same delta — while already-moved siblings and
+   * non-selected cues remain obstacles.
+   */
+  private hasTrackOverlapExcluding(
+    trackId: string,
+    startTime: number,
+    durationSec: number,
+    excludeIds: ReadonlySet<string>
+  ): boolean {
+    const endTime = startTime + durationSec;
+    for (const c of this.project.cues) {
+      if (c.trackId !== trackId) continue;
+      if (excludeIds.has(c.id)) continue;
       const otherDur = resolveCueTiming(c).totalDurationSec;
       const otherEnd = c.startTime + otherDur;
       if (startTime < otherEnd - OVERLAP_EPS && endTime > c.startTime + OVERLAP_EPS) {
@@ -1486,6 +1515,170 @@ export class ShowStore {
     this.touch();
     this.emit();
     return true;
+  }
+
+  // =========================================================================
+  // Batch Selection Operations (FR-023 / feature 012)
+  // =========================================================================
+
+  /**
+   * Removes every existing cue among `cueIds` in a single mutation session
+   * (one touch/emit → one undo entry when wrapped by the UI). Returns how
+   * many cues were actually removed; unknown ids are ignored. When nothing
+   * is removed the project is not touched and no event fires.
+   */
+  public removeCues(cueIds: string[]): number {
+    if (cueIds.length === 0) return 0;
+    const idSet = new Set(cueIds);
+    const before = this.project.cues.length;
+    this.project.cues = this.project.cues.filter((c) => !idSet.has(c.id));
+    const removed = before - this.project.cues.length;
+    if (removed === 0) return 0;
+    this.project.view.selectedCueIds = this.project.view.selectedCueIds.filter(
+      (id) => !idSet.has(id)
+    );
+    this.touch();
+    this.emit();
+    return removed;
+  }
+
+  /**
+   * Duplicates every existing cue among `cueIds` (first-occurrence order; an
+   * id repeated in the input is processed once) by delegating to the tested
+   * single-cue `duplicateCue`. The whole batch runs as one mutation session:
+   * inner emits are suppressed and the selection ends up holding all created
+   * copies — mirroring single-cue duplication, where the new cue is selected.
+   * Returns the created cues in processing order.
+   */
+  public duplicateCues(cueIds: string[]): ShowCue[] {
+    if (cueIds.length === 0) return [];
+    const seen = new Set<string>();
+    const uniqueIds: string[] = [];
+    for (const id of cueIds) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        uniqueIds.push(id);
+      }
+    }
+
+    const created: ShowCue[] = [];
+    this.batchDepth += 1;
+    try {
+      for (const id of uniqueIds) {
+        const dup = this.duplicateCue(id);
+        if (dup) created.push(dup);
+      }
+    } finally {
+      this.batchDepth -= 1;
+    }
+
+    if (created.length > 0) {
+      this.project.view.selectedCueIds = created.map((c) => c.id);
+      this.touch();
+      this.emit();
+    }
+    return created;
+  }
+
+  /**
+   * Rigid group move (FR-023 / R5): applies the same temporal delta to every
+   * selected cue, processed in ascending original `startTime` order. Siblings
+   * that have not moved yet are excluded from collision checks — they vacate
+   * their old slots with the same delta — while already-moved siblings and
+   * non-selected cues act as obstacles for the remaining ones.
+   *
+   * A cue conflicting at its destination keeps the exact delta time and is
+   * accommodated in a distinct track inside the SAME layer (scanned
+   * top-to-bottom like `findTrackInLayerForDrop`, created when necessary) —
+   * never flushing in time, which would break relative spacing, and never
+   * migrating across layers. Clamping/rounding mirrors `moveCueNonOverlapping`.
+   * The whole batch is one mutation session: a single touch/emit (one undo
+   * entry). Returns true when at least one cue actually changed track or
+   * startTime; otherwise nothing is mutated and no event fires.
+   */
+  public moveCues(cueIds: string[], deltaSec: number): boolean {
+    if (!Number.isFinite(deltaSec) || cueIds.length === 0) return false;
+
+    const idSet = new Set(cueIds);
+    const targets: ShowCue[] = [];
+    for (const c of this.project.cues) {
+      if (idSet.has(c.id)) targets.push(c);
+    }
+    if (targets.length === 0) return false;
+    // Ascending original startTime (R5). Array#sort is stable, so ties keep
+    // canonical project order.
+    targets.sort((a, b) => a.startTime - b.startTime);
+
+    const pending = new Set(targets.map((c) => c.id));
+    let movedAny = false;
+
+    this.batchDepth += 1;
+    try {
+      for (const cue of targets) {
+        const track = this.getTrackById(cue.trackId);
+        if (!track) {
+          // Defensive: never happens in practice (cues always own a valid
+          // track). Treat it as settled so it stays an obstacle for the rest.
+          pending.delete(cue.id);
+          continue;
+        }
+
+        const dur = resolveCueTiming(cue).totalDurationSec;
+        const desiredStart = roundTime(
+          clamp(cue.startTime + deltaSec, 0, SHOW_LIMITS.MAX_DURATION_SEC)
+        );
+
+        let targetTrackId: string | null = null;
+        if (
+          !this.hasTrackOverlapExcluding(cue.trackId, desiredStart, dur, pending)
+        ) {
+          targetTrackId = cue.trackId;
+        } else {
+          // Destination conflict: keep the exact delta time and accommodate
+          // in a distinct track inside the same layer (FR-023). Pending
+          // siblings are still excluded from the occupancy scan.
+          for (const candidate of this.getTracksInLayer(track.layerId)) {
+            if (candidate.id === cue.trackId) continue;
+            if (
+              !this.hasTrackOverlapExcluding(
+                candidate.id,
+                desiredStart,
+                dur,
+                pending
+              )
+            ) {
+              targetTrackId = candidate.id;
+              break;
+            }
+          }
+          if (!targetTrackId) {
+            const created = this.addTrack(track.layerId);
+            targetTrackId =
+              created?.id ??
+              this.getTracksInLayer(track.layerId)[0]?.id ??
+              cue.trackId;
+          }
+        }
+
+        if (targetTrackId !== cue.trackId || desiredStart !== cue.startTime) {
+          cue.trackId = targetTrackId;
+          cue.startTime = desiredStart;
+          this.ensureDurationFits(desiredStart, dur);
+          movedAny = true;
+        }
+        // Settled (moved or intentionally kept): now counts as an obstacle
+        // for the remaining cues.
+        pending.delete(cue.id);
+      }
+    } finally {
+      this.batchDepth -= 1;
+    }
+
+    if (movedAny) {
+      this.touch();
+      this.emit();
+    }
+    return movedAny;
   }
 
   /** Primary selection = last existing selected id (stable order, FR-013). */
