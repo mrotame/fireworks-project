@@ -10,6 +10,10 @@
 // through callbacks wired in main.ts (undo capture lives there — FR-008/R2);
 // this module owns DOM only.
 import { SHOW_LIMITS, ShowProject } from '../show/ShowTypes';
+import {
+  buildLayerThumbMarks,
+  layerThumbFingerprint,
+} from '../show/LayerThumbnails';
 
 function escapeHtml(text: string): string {
   return text
@@ -56,6 +60,8 @@ export class LayerTabsBar {
   private renamingLayerId: string | null = null;
   private menuEl: HTMLDivElement | null = null;
   private drag: TabDragState | null = null;
+  /** Feature 013 / T004 — per-layer thumbnail diff key (data-model.md Entidade 3). */
+  private thumbKeys = new Map<string, string>();
 
   constructor(root: HTMLElement, callbacks: LayerTabsBarCallbacks) {
     this.callbacks = callbacks;
@@ -223,15 +229,60 @@ export class LayerTabsBar {
   public render(project: ShowProject): void {
     this.currentProject = project;
     // Rebuild only when the structural signature changes; a render triggered
-    // while an inline rename is in flight must NOT clobber the input.
+    // while an inline rename is in flight must NOT clobber the input. The
+    // thumbnail pass (FR-003) runs INDEPENDENTLY of that early return: cue
+    // edits do not change the tab signature, so every store emit funnels here
+    // and the per-layer diff key keeps unchanged thumbnails a DOM no-op.
     const activeId = this.resolveActiveLayerId(project);
     const signature = JSON.stringify([
       project.layers.map((l) => [l.id, l.name, l.visible ? 1 : 0]),
       activeId ?? null,
     ]);
-    if (signature === this.lastSignature && this.renamingLayerId === null) return;
-    this.lastSignature = signature;
-    this.buildTabs(project, activeId);
+    if (signature !== this.lastSignature || this.renamingLayerId !== null) {
+      this.lastSignature = signature;
+      this.buildTabs(project, activeId);
+      this.updateThumbs(project, true);
+      return;
+    }
+    this.updateThumbs(project, false);
+  }
+
+  /**
+   * Feature 013 / T004 — thumbnail pass (contracts/layer-thumbnails.md §3).
+   * Rewrites `.ltb-thumb` only when the layer diff key changed (`project.
+   * durationSec` + fingerprint of the marks — clarify Q2: a global duration
+   * change re-scales every thumbnail) or when the tabs were just rebuilt.
+   * Playhead-only emits at 60fps cost pure arithmetic + a DOM no-op.
+   */
+  private updateThumbs(project: ShowProject, forceAll: boolean): void {
+    const axisDuration = Math.max(1e-6, project.durationSec);
+    const axisKey = `${project.durationSec}|`;
+    const seen = new Set<string>();
+    for (const layer of project.layers) {
+      seen.add(layer.id);
+      const tab = this.tabsEl.querySelector<HTMLElement>(
+        `.ltb-tab[data-layer-id="${CSS.escape(layer.id)}"]`
+      );
+      const thumb = tab?.querySelector<HTMLElement>('.ltb-thumb');
+      if (!thumb) continue;
+      const marks = buildLayerThumbMarks(project, layer.id);
+      const key = axisKey + layerThumbFingerprint(marks);
+      if (!forceAll && this.thumbKeys.get(layer.id) === key) continue;
+      this.thumbKeys.set(layer.id, key);
+      let html = '';
+      for (const mark of marks) {
+        const left = (mark.startSec / axisDuration) * 100;
+        const width = (mark.durationSec / axisDuration) * 100;
+        html += `<i style="left:${left.toFixed(3)}%;width:${width.toFixed(
+          3
+        )}%;background:${mark.colorHex}"></i>`;
+      }
+      thumb.innerHTML = html;
+    }
+    // Prune diff keys of layers that no longer exist.
+    for (const layerId of this.thumbKeys.keys()) {
+      if (!seen.has(layerId)) this.thumbKeys.delete(layerId);
+    }
   }
 
   private resolveActiveLayerId(project: ShowProject): string | null {
@@ -257,13 +308,20 @@ export class LayerTabsBar {
         // Roving tabindex (T022 / FR-014): only the active tab is a Tab stop,
         // so PageUp/PageDown focus-scoped navigation has an anchor inside the
         // bar without turning every layer into a keyboard trap.
+        // Feature 013 / T004: compact two-line card — head (name + eye-off
+        // badge) over the decorative thumbnail strip (.ltb-thumb, aria-hidden;
+        // marks are painted by updateThumbs). Tablist ARIA semantics still
+        // reflect the ACTIVE layer (FR-005); selection is a separate concern.
         return `<div class="${classes}" role="tab" draggable="true" tabindex="${isActive ? '0' : '-1'}" data-layer-id="${escapeHtml(
           layer.id
         )}" aria-selected="${isActive ? 'true' : 'false'}" title="${escapeHtml(
           layer.name
         )} — duplo clique renomeia · botão direito abre o menu">
-          <span class="ltb-tab-name">${escapeHtml(layer.name)}</span>
-          ${hidden ? EYE_OFF_BADGE_SVG : ''}
+          <div class="ltb-tab-head">
+            <span class="ltb-tab-name">${escapeHtml(layer.name)}</span>
+            ${hidden ? EYE_OFF_BADGE_SVG : ''}
+          </div>
+          <div class="ltb-thumb" aria-hidden="true"></div>
         </div>`;
       })
       .join('');
