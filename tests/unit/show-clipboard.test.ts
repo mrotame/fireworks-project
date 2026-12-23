@@ -622,3 +622,117 @@ describe('ShowClipboard — formato "layer" (T024/FR-019)', () => {
     expect(result.detail?.field).toBe('seed');
   });
 });
+
+// ---------------------------------------------------------------------------
+// T025 — hardening + matriz de falhas (FR-011 / contrato clipboard-envelope-v1)
+// ---------------------------------------------------------------------------
+
+describe('ShowClipboard — hardening e matriz de falhas (T025/FR-011)', () => {
+  it('plain non-PyroLab text is rejected atomically without touching anything', () => {
+    // Texto comum de outro app: JSON inválido OU envelope alheio — nunca há
+    // resultados parciais; a mensagem vem pronta para toast discreto.
+    for (const text of ['olá mundo', '{"app": "outro-app", "version": 1}', '[1,2,3]', '42']) {
+      const result = parseClipboardText(text);
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(['INVALID_JSON', 'NOT_PYROLAB', 'INVALID_ENVELOPE']).toContain(result.reason);
+      expect(result.message.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('accepts every optional numeric field at its exact boundaries', () => {
+    const boundary = validCueRaw({
+      customAscentSec: SHOW_LIMITS.MIN_ASCENT_SEC,
+      customAfterglowSec: SHOW_LIMITS.MAX_AFTERGLOW_SEC,
+      launchX: SHOW_LIMITS.MAX_LAUNCH_X,
+      launchAngleDeg: SHOW_LIMITS.MIN_LAUNCH_ANGLE_DEG,
+      swayIntensity: SHOW_LIMITS.MAX_SWAY_INTENSITY,
+    });
+    const result = parseClipboardText(envelopeJson([boundary]));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.format === 'cues' && result.envelope.cues[0]).toMatchObject({
+      customAscentSec: SHOW_LIMITS.MIN_ASCENT_SEC,
+      customAfterglowSec: SHOW_LIMITS.MAX_AFTERGLOW_SEC,
+      launchX: SHOW_LIMITS.MAX_LAUNCH_X,
+      launchAngleDeg: SHOW_LIMITS.MIN_LAUNCH_ANGLE_DEG,
+      swayIntensity: SHOW_LIMITS.MAX_SWAY_INTENSITY,
+    });
+
+    const opposite = validCueRaw({
+      customAscentSec: SHOW_LIMITS.MAX_ASCENT_SEC,
+      customAfterglowSec: SHOW_LIMITS.MIN_AFTERGLOW_SEC,
+      launchX: SHOW_LIMITS.MIN_LAUNCH_X,
+      launchAngleDeg: SHOW_LIMITS.MAX_LAUNCH_ANGLE_DEG,
+      swayIntensity: SHOW_LIMITS.MIN_SWAY_INTENSITY,
+    });
+    expect(parseClipboardText(envelopeJson([opposite])).ok).toBe(true);
+  });
+
+  it('rejects non-finite optional values (NaN/Infinity arrive as null or strings)', () => {
+    for (const field of [
+      'customAscentSec',
+      'customAfterglowSec',
+      'launchX',
+      'launchAngleDeg',
+      'swayIntensity',
+    ]) {
+      const result = parseClipboardText(envelopeJson([validCueRaw({ [field]: 'abc' })]));
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.detail?.field).toBe(field);
+    }
+  });
+
+  it('clamps x/y and applies the luminance floor INSIDE layer cues too', () => {
+    const text = JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+      layer: {
+        name: 'X',
+        visible: true,
+        tracks: [{ ref: 't0', name: 'A' }],
+        cues: [
+          {
+            ...validCueRaw({
+              x: 5,
+              y: -3,
+              colorPalette: 'custom',
+              customColorHex: '#010203',
+              trackRef: 't0',
+            }),
+          },
+        ],
+      },
+    });
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'layer') return;
+    const cue = result.envelope.layer.cues[0];
+    expect(cue.x).toBe(SHOW_LIMITS.MAX_NORM_X);
+    expect(cue.y).toBe(SHOW_LIMITS.MIN_NORM_Y);
+    const rgb = hexToRgb(cue.customColorHex as string);
+    expect(Math.max(rgb.r, rgb.g, rgb.b)).toBeGreaterThanOrEqual(0.3 - 1e-6);
+  });
+
+  it('launchDepthCm accepts the exact cm boundaries and rejects out-of-range', () => {
+    const build = (depth: unknown): string =>
+      JSON.stringify({
+        app: CLIPBOARD_APP_ID,
+        format: 'layer',
+        version: CLIPBOARD_ENVELOPE_VERSION,
+        layer: {
+          name: 'X',
+          visible: true,
+          ...(depth !== undefined ? { launchDepthCm: depth } : {}),
+          tracks: [{ ref: 't0', name: 'A' }],
+          cues: [],
+        },
+      });
+    expect(parseClipboardText(build(250)).ok).toBe(true); // MIN_CM
+    expect(parseClipboardText(build(100_000)).ok).toBe(true); // MAX_CM
+    expect(parseClipboardText(build(249.9)).ok).toBe(false);
+    expect(parseClipboardText(build(100_000.1)).ok).toBe(false);
+  });
+});

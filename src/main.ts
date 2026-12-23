@@ -2177,13 +2177,22 @@ window.addEventListener('keydown', (e) => {
       }
       void readPromise.then(
         (text) => {
+          // Matriz de falhas (contrato clipboard-envelope-v1): clipboard
+          // vazio/não-texto → toast discreto "nada para colar", sem mutação.
+          if (typeof text !== 'string' || text.trim() === '') {
+            toast.showToast('Nada para colar.', 'info', 2200);
+            return;
+          }
+          // Conteúdo externo/inválido → rejeição ATÔMICA: o show E a seleção
+          // anterior permanecem intactos; apenas um aviso discreto.
           const parsed = parseClipboardText(text);
           if (!parsed.ok) {
             toast.showToast(parsed.message, 'warning');
             return;
           }
           if (parsed.envelope.format !== 'cues') {
-            // Envelope de camada: wiring completo chega em T024 (US3).
+            // Envelope de camada: o parse já é aceito (T024); a criação da
+            // nova camada no store/wiring chega em T028 (US5).
             toast.showToast(
               'Esta cópia contém uma camada inteira — a colagem de camadas ainda não está disponível.',
               'info',
@@ -2229,12 +2238,24 @@ window.addEventListener('keydown', (e) => {
             'success'
           );
         },
-        () => {
-          toast.showToast(
-            'Não foi possível ler a área de transferência: conceda permissão ao PyroLab (ícone junto à barra de endereço) e tente novamente.',
-            'error',
-            5200
-          );
+        (err: unknown) => {
+          // Permissão negada (NotAllowedError/SecurityError — R3): toast
+          // orientando conceder acesso à área de transferência; nenhuma
+          // mutação no show. Demais erros recebem mensagem genérica.
+          const name = err instanceof Error ? err.name : '';
+          if (name === 'NotAllowedError' || name === 'SecurityError') {
+            toast.showToast(
+              'Não foi possível ler a área de transferência: conceda permissão ao PyroLab (ícone junto à barra de endereço) e tente novamente.',
+              'error',
+              5200
+            );
+          } else {
+            toast.showToast(
+              'A área de transferência está indisponível neste contexto — use um link http(s) ou o app instalado.',
+              'error',
+              5200
+            );
+          }
         }
       );
       return;
