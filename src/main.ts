@@ -387,6 +387,11 @@ const timeline = new TimelineView({
   onSelectCues: (cueIds) => {
     store.updateView({ selectedCueIds: cueIds });
   },
+  // FR-017 / T021: "Ir para camada" do banner do inspetor — ativação de aba é
+  // view pura, nunca capturada no undo (FR-009).
+  onGoToLayer: (layerId) => {
+    store.updateView({ activeLayerId: layerId });
+  },
   onDropNewCue: (type, colorPalette, target, startTime, cueDurationSec) => {
     const trackId = store.findTrackInLayerForDrop(target, startTime, cueDurationSec);
     const captured = captureGestureEdit('adicionar elemento');

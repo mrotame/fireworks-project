@@ -1695,6 +1695,30 @@ select:focus-visible,
   font-weight: 600;
 }
 
+/* Off-tab selection banner in the inspector (FR-017 / T021). */
+.tl-inspector-goto {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(240, 164, 41, 0.45);
+  background: rgba(240, 164, 41, 0.1);
+  color: var(--text-primary);
+  font-size: 11px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.tl-inspector-goto strong {
+  font-weight: 600;
+}
+
+.tl-inspector-goto-hidden {
+  font-style: normal;
+  color: var(--text-muted);
+}
+
 .tl-btn {
   height: 25px;
   padding: 0 9px;

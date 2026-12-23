@@ -68,6 +68,8 @@ export interface TimelineViewCallbacks {
   // Assumptions). The `collapsed` field remains in the .fw format and the
   // store method for compatibility (MCP still uses it).
   onToggleLayerVisible(layerId: string): void;
+  /** Inspector banner "Ir para camada" (FR-017 / T021): activates the tab. */
+  onGoToLayer?(layerId: string): void;
   onChangeLayerLaunchDepth?(layerId: string, depthCm: number | null): void;
   onStartVisualLayerDepthDrag?(layerId: string): void;
   onRemoveLayer(layerId: string): void;
@@ -1158,6 +1160,49 @@ export class TimelineView {
           </span>`
         : '';
 
+    // FR-017 / R12 / T021: selection persists across tab switches, so it can
+    // belong to a layer that is NOT displayed. A clear banner names the owner
+    // layer(s) and offers "Ir para camada", which activates the source tab
+    // (marking "Camada oculta" when applicable). Tab switching NEVER clears
+    // the selection — this banner is the only cross-tab signal here.
+    const activeLayer = this.resolveActiveLayer(project);
+    const trackById = new Map(project.tracks.map((t) => [t.id, t]));
+    const ownerLayerIds = new Set<string>();
+    for (const id of selectedIds) {
+      const sel = project.cues.find((c) => c.id === id);
+      const layerId = sel ? trackById.get(sel.trackId)?.layerId : undefined;
+      if (layerId !== undefined) ownerLayerIds.add(layerId);
+    }
+    const primaryOwnerId = cue
+      ? trackById.get(cue.trackId)?.layerId
+      : undefined;
+    // Any selected cue owned by a layer other than the displayed one.
+    const outsideSelection = [...ownerLayerIds].some(
+      (lid) => lid !== activeLayer?.id
+    );
+    let outsideBannerHtml = '';
+    if (outsideSelection && primaryOwnerId !== undefined) {
+      const owner = project.layers.find((l) => l.id === primaryOwnerId);
+      if (owner) {
+        const multiOwner = ownerLayerIds.size > 1;
+        const hiddenNote = owner.visible
+          ? ''
+          : ' · <em class="tl-inspector-goto-hidden">Camada oculta</em>';
+        const label = multiOwner
+          ? `${selectedIds.length} elementos em ${ownerLayerIds.size} camadas fora desta aba`
+          : `Seleção em "${escapeHtml(owner.name)}" — fora desta aba${hiddenNote}`;
+        outsideBannerHtml = `
+          <span class="tl-inspector-goto" title="${
+            multiOwner
+              ? 'Ativa a aba da camada do elemento em foco'
+              : `Ativa a aba "${escapeHtml(owner.name)}"`
+          }">
+            <strong>${label}</strong>
+            <button id="tl-go-to-layer" class="tl-btn tl-btn-accent tl-btn-xs" type="button">Ir para camada</button>
+          </span>`;
+      }
+    }
+
     const preset = PRESET_MAP.get(cue.type);
     const timing = resolveCueTiming(cue);
     const traj = resolveCueTrajectory(cue);
@@ -1219,6 +1264,7 @@ export class TimelineView {
       : `<span class="tl-traj-disabled" title="Mina de solo dispara direto da base sem fase de subida">Sem subida</span>`;
 
     this.inspectorEl.innerHTML = `
+      ${outsideBannerHtml}
       ${multiSummaryHtml}
       <span class="tl-insp-badge" style="--clip-color:${colorHex}">
         <span class="tl-insp-ico">${FIREWORK_ICONS[cue.type]}</span>
@@ -1337,6 +1383,12 @@ export class TimelineView {
       ?.addEventListener('click', () => {
         this.callbacks.onSelectCue(null);
       });
+
+    document.getElementById('tl-go-to-layer')?.addEventListener('click', () => {
+      if (primaryOwnerId !== undefined) {
+        this.callbacks.onGoToLayer?.(primaryOwnerId);
+      }
+    });
   }
 
   private startInlineRename(
