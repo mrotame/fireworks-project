@@ -44,6 +44,10 @@ export interface TimelineViewCallbacks {
     cueDurationSec: number
   ): void;
   onMoveCue(cueId: string, trackId: string, startTime: number): void;
+  /** Rigid group move (FR-023/R5): same delta for every selected cue. */
+  onMoveCues(cueIds: string[], deltaSec: number): void;
+  /** Fires once per group drag, BEFORE the first mutation (undo capture). */
+  onBeginGroupDragCapture?(label: string): void;
   onChangeCuePeak(cueId: string, nextAscentSec: number): void;
   onResizeCueDuration(cueId: string, nextTotalSec: number, peakRatio?: number): void;
   onCueStartRejected?(cueId: string): void;
@@ -143,6 +147,17 @@ export class TimelineView {
   private clipDrag: {
     cueId: string;
     offsetSec: number;
+  } | null = null;
+
+  // Rigid group drag (FR-023 / R5): dragging any block of a multi-selection
+  // moves the whole selection with the same temporal delta. One undo entry
+  // per drag — captured on the first movement, applied incrementally after.
+  private groupDrag: {
+    cueIds: string[];
+    anchorCueId: string;
+    offsetSec: number;
+    lastSnappedTime: number | null;
+    captured: boolean;
   } | null = null;
 
   private peakDrag: {
@@ -608,6 +623,11 @@ export class TimelineView {
         return;
       }
 
+      if (this.groupDrag && this.currentProject) {
+        this.handleGroupDragMove(e.clientX, e.altKey);
+        return;
+      }
+
       if (this.peakDrag && this.currentProject) {
         this.handlePeakDragMove(e.clientX, e.clientY);
         return;
@@ -638,6 +658,7 @@ export class TimelineView {
       }
       this.scrubbing = false;
       this.clipDrag = null;
+      this.groupDrag = null;
       this.peakDrag = null;
       this.stretchDrag = null;
       this.hideDragTooltip();
@@ -818,6 +839,49 @@ export class TimelineView {
     const trackId = this.resolveTargetTrackFromY(clientY) ?? movingCue?.trackId;
     if (!trackId) return;
     this.callbacks.onMoveCue(dragCueId, trackId, time);
+  }
+
+  /**
+   * Rigid group move (FR-023 / R5): the same temporal delta is applied to
+   * every selected cue via `store.moveCues`, which accommodates destination
+   * conflicts in distinct tracks of the SAME layer. The undo entry is
+   * captured on the FIRST movement only (one entry per drag); subsequent
+   * movements apply incremental deltas relative to the last snapped time.
+   */
+  private handleGroupDragMove(clientX: number, altKey: boolean): void {
+    if (!this.groupDrag || !this.currentProject) return;
+    const g = this.groupDrag;
+    this.autoScrollEdge(clientX);
+
+    const anchorCue = this.currentProject.cues.find((c) => c.id === g.anchorCueId);
+    if (!anchorCue) {
+      this.groupDrag = null;
+      return;
+    }
+
+    const rawTime = Math.max(0, this.clientXToTime(clientX) - g.offsetSec);
+    const snapped = snapTime(
+      rawTime,
+      this.currentProject.view.snapEnabled,
+      this.currentProject.view.zoomPxPerSec,
+      altKey
+    );
+
+    // First movement: capture the undo snapshot BEFORE mutating anything.
+    if (!g.captured) {
+      g.captured = true;
+      const n = g.cueIds.length;
+      this.callbacks.onBeginGroupDragCapture?.(
+        `mover ${n} elemento${n === 1 ? '' : 's'}`
+      );
+      g.lastSnappedTime = anchorCue.startTime;
+    }
+    if (g.lastSnappedTime === null) return;
+
+    const delta = snapped - g.lastSnappedTime;
+    if (Math.abs(delta) < 1e-6) return;
+    this.callbacks.onMoveCues(g.cueIds, delta);
+    g.lastSnappedTime = snapped;
   }
 
   private handlePeakDragMove(clientX: number, clientY: number): void {
@@ -1638,6 +1702,8 @@ export class TimelineView {
 
     // Clip body move (selects without moving playhead). Shift+click toggles
     // the cue in/out of the multi-selection without starting a drag (FR-001).
+    // Dragging a clip that belongs to a multi-selection moves the WHOLE group
+    // rigidly (FR-023 / T009); a lone/first click keeps the single-cue drag.
     clip.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.stopPropagation();
@@ -1649,8 +1715,20 @@ export class TimelineView {
         this.callbacks.onSelectCues(next);
         return;
       }
-      this.callbacks.onSelectCue(cue.id);
+      const selection = this.currentProject?.view.selectedCueIds ?? [];
       const pointerTime = this.clientXToTime(e.clientX);
+      if (selection.length > 1 && selection.includes(cue.id)) {
+        // Group drag: keep the selection intact, move all rigidly.
+        this.groupDrag = {
+          cueIds: [...selection],
+          anchorCueId: cue.id,
+          offsetSec: Math.max(0, pointerTime - cue.startTime),
+          lastSnappedTime: null,
+          captured: false,
+        };
+        return;
+      }
+      this.callbacks.onSelectCue(cue.id);
       this.clipDrag = {
         cueId: cue.id,
         offsetSec: Math.max(0, pointerTime - cue.startTime),

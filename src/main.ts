@@ -22,6 +22,7 @@ import {
   encodeFwFile,
 } from './show/FwFormat';
 import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
+import { UndoHistory } from './show/UndoHistory';
 import { ShowStore, snapTime } from './show/ShowStore';
 import { SHOW_LIMITS, ShowCue } from './show/ShowTypes';
 import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
@@ -72,6 +73,9 @@ const audio = new FireworkAudio();
 const sceneRenderer = new SceneRenderer(canvas, { forceCpu });
 const engine = new FireworkEngine(sceneRenderer, audio, { forceCpu });
 const store = new ShowStore();
+// Global undo history (feature 012 / T002). Captures are pre-mutation
+// structural snapshots; view state stays out of the history (FR-009).
+const undoHistory = new UndoHistory();
 const toast = new ToastOverlay();
 const escGuard = new DoubleEscGuard();
 
@@ -266,6 +270,12 @@ const timeline = new TimelineView({
   },
   onMoveCue: (cueId, trackId, startTime) => {
     store.moveCueNonOverlapping(cueId, trackId, startTime);
+  },
+  onMoveCues: (cueIds, deltaSec) => {
+    store.moveCues(cueIds, deltaSec);
+  },
+  onBeginGroupDragCapture: (label) => {
+    undoHistory.capture(store.getProject(), label);
   },
   onChangeCuePeak: (cueId, nextAscentSec) => {
     store.updateCuePeak(cueId, nextAscentSec);
