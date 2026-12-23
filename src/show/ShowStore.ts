@@ -522,6 +522,36 @@ export class ShowStore {
     this.emit();
   }
 
+  /**
+   * Applies a structural undo patch (feature 012 / T011) preserving the LIVE
+   * view state (FR-009): playhead, zoom, snap, selection and active layer tab
+   * are never rewound. The playhead is clamped to the restored duration and
+   * the selection keeps only ids that still exist among the restored cues.
+   */
+  public applyStructuralPatch(
+    patch: Pick<
+      ShowProject,
+      'title' | 'durationSec' | 'settings' | 'layers' | 'tracks' | 'cues'
+    >
+  ): void {
+    const p = this.project;
+    p.title = patch.title;
+    p.durationSec = patch.durationSec;
+    p.settings = patch.settings;
+    p.layers = patch.layers;
+    p.tracks = patch.tracks;
+    p.cues = patch.cues;
+    if (p.view.playheadSec > p.durationSec) {
+      p.view.playheadSec = roundTime(p.durationSec);
+    }
+    const cueIdSet = new Set(p.cues.map((c) => c.id));
+    p.view.selectedCueIds = p.view.selectedCueIds.filter((id) =>
+      cueIdSet.has(id)
+    );
+    this.touch();
+    this.emit();
+  }
+
   public setDuration(durationSec: number): void {
     const clamped = Math.round(
       clamp(durationSec, SHOW_LIMITS.MIN_DURATION_SEC, SHOW_LIMITS.MAX_DURATION_SEC)

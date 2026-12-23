@@ -7,6 +7,7 @@ import {
   snapTime,
 } from '../../src/show/ShowStore';
 import { SHOW_LIMITS } from '../../src/show/ShowTypes';
+import { UndoHistory, buildUndoRestorePatch } from '../../src/show/UndoHistory';
 
 describe('ShowStore', () => {
   it('initializes with 1 layer (Camada 1), 1 track (Faixa 1), and canonical defaults', () => {
@@ -782,5 +783,91 @@ describe('ShowStore pasteCuesEnvelope (T007 / FR-004, FR-005, FR-006)', () => {
     expect(ev.get()).toBe(1);
     expect(store.isDirty()).toBe(true);
     expect(store.getProject().durationSec).toBeGreaterThan(durationBefore);
+  });
+});
+
+describe('ShowStore applyStructuralPatch — undo restore (T011 / FR-009)', () => {
+  function countEvents(store: ShowStore): { get: () => number; reset: () => void } {
+    const counter = { n: 0 };
+    store.subscribe(() => {
+      counter.n += 1;
+    });
+    return {
+      get: () => counter.n,
+      reset: () => {
+        counter.n = 0;
+      },
+    };
+  }
+
+  it('restores structure while preserving the LIVE view state', () => {
+    const store = new ShowStore();
+    // Capture a structural snapshot BEFORE mutating (undo flow).
+    const history = new UndoHistory();
+    history.capture(store.getProject(), 'criar camada');
+
+    const layersBefore = store.getProject().layers.length;
+    store.addLayer();
+    expect(store.getProject().layers.length).toBe(layersBefore + 1);
+    store.updateView({ playheadSec: 5, zoomPxPerSec: 90, snapEnabled: false });
+    const viewBeforeUndo = { ...store.getProject().view };
+
+    const entry = history.undo();
+    expect(entry).not.toBeNull();
+    store.applyStructuralPatch(buildUndoRestorePatch(entry!));
+
+    const after = store.getProject();
+    // View is NEVER rewound by undo (FR-009).
+    expect(after.view.playheadSec).toBe(viewBeforeUndo.playheadSec);
+    expect(after.view.zoomPxPerSec).toBe(viewBeforeUndo.zoomPxPerSec);
+    expect(after.view.snapEnabled).toBe(viewBeforeUndo.snapEnabled);
+    expect(after.view.activeLayerId).toBe(viewBeforeUndo.activeLayerId);
+    // Structure restored: the added layer is gone.
+    expect(after.layers.length).toBe(layersBefore);
+    // Restore marks the project dirty (R2).
+    expect(store.isDirty()).toBe(true);
+  });
+
+  it('drops selected ids that no longer exist after restore and clamps the playhead', () => {
+    const store = new ShowStore();
+    const trackId = store.getProject().tracks[0].id;
+    const cueA = store.addCue({
+      type: 'peony',
+      colorPalette: 'gold',
+      seed: 1,
+      trackId,
+      startTime: 1,
+      cueDurationSec: 2,
+    })!;
+    expect(cueA).not.toBeNull();
+    const history = new UndoHistory();
+    // Recapture AFTER the cue exists so undo removes it.
+    history.clear();
+    history.capture(store.getProject(), 'snapshot antes do delete');
+    store.removeCue(cueA.id);
+    expect(store.getProject().cues).toHaveLength(0);
+
+    // Selection kept a stale id + playhead beyond the restored duration.
+    store.updateView({ selectedCueIds: [cueA.id], playheadSec: 25 });
+    const entry = history.undo()!;
+    store.applyStructuralPatch(buildUndoRestorePatch(entry));
+
+    const after = store.getProject();
+    expect(after.cues).toHaveLength(1); // restored
+    expect(after.view.selectedCueIds).toHaveLength(0); // stale id dropped
+    expect(after.view.playheadSec).toBeLessThanOrEqual(after.durationSec);
+  });
+
+  it('emits exactly once per restore', () => {
+    const store = new ShowStore();
+    const history = new UndoHistory();
+    history.capture(store.getProject(), 'x');
+    store.addLayer();
+    store.setTitle('Novo Título');
+    const ev = countEvents(store);
+
+    store.applyStructuralPatch(buildUndoRestorePatch(history.undo()!));
+    expect(ev.get()).toBe(1);
+    expect(store.getProject().title).not.toBe('Novo Título');
   });
 });

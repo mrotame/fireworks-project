@@ -22,7 +22,11 @@ import {
   encodeFwFile,
 } from './show/FwFormat';
 import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
-import { UndoHistory } from './show/UndoHistory';
+import { UndoHistory, buildUndoRestorePatch } from './show/UndoHistory';
+import {
+  parseClipboardText,
+  serializeCuesToClipboard,
+} from './show/ShowClipboard';
 import { ShowStore, snapTime } from './show/ShowStore';
 import { SHOW_LIMITS, ShowCue } from './show/ShowTypes';
 import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
@@ -1605,6 +1609,131 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (cameraController.isActive()) return;
       store.updateView({ selectedCueIds: [] });
+      return;
+    }
+
+    // Clipboard + global undo (feature 012 / T011). Positioned AFTER the
+    // isEditableFocused early-return so typing keeps native Ctrl+C/V/Z/D.
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+      const selectedIds = store.getProject().view.selectedCueIds;
+      if (selectedIds.length === 0) return; // sem seleção → não intercepta
+      e.preventDefault();
+      const idSet = new Set(selectedIds);
+      const selectedCues = store
+        .getProject()
+        .cues.filter((c) => idSet.has(c.id));
+      const text = serializeCuesToClipboard(selectedCues);
+      const activeLayerId = store.getActiveLayerId();
+      const layerName = activeLayerId
+        ? (store.getLayerById(activeLayerId)?.name ?? 'camada')
+        : 'camada';
+      void navigator.clipboard.writeText(text).then(
+        () => {
+          toast.showToast(
+            `${selectedCues.length} elemento${
+              selectedCues.length === 1 ? '' : 's'
+            } copiado${selectedCues.length === 1 ? '' : 's'} de "${layerName}".`,
+            'success'
+          );
+        },
+        () => {
+          toast.showToast(
+            'Não foi possível copiar: conceda acesso à área de transferência.',
+            'error',
+            4200
+          );
+        }
+      );
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      // readText() DEVE ser chamado sincronamente dentro do gesto de teclado
+      // (transient activation); o parse/colagem acontecem no microtask.
+      e.preventDefault();
+      let readPromise: Promise<string>;
+      try {
+        readPromise = navigator.clipboard.readText();
+      } catch {
+        toast.showToast(
+          'Não foi possível ler a área de transferência: conceda permissão ao PyroLab.',
+          'error',
+          4200
+        );
+        return;
+      }
+      void readPromise.then(
+        (text) => {
+          const parsed = parseClipboardText(text);
+          if (!parsed.ok) {
+            toast.showToast(parsed.message, 'warning');
+            return;
+          }
+          if (parsed.envelope.format !== 'cues') {
+            // Envelope de camada: wiring completo chega em T024 (US3).
+            toast.showToast(
+              'Esta cópia contém uma camada inteira — a colagem de camadas ainda não está disponível.',
+              'info',
+              4200
+            );
+            return;
+          }
+          const pastedCount = parsed.envelope.cues.length;
+          if (pastedCount === 0) {
+            toast.showToast('A cópia não contém elementos válidos.', 'warning');
+            return;
+          }
+          const activeLayerId = store.getActiveLayerId();
+          const layerName = activeLayerId
+            ? (store.getLayerById(activeLayerId)?.name ?? 'camada')
+            : 'camada';
+          // UMA entrada de undo por colagem (FR-023): captura pré-mutação.
+          undoHistory.capture(
+            store.getProject(),
+            `colar ${pastedCount} elemento${
+              pastedCount === 1 ? '' : 's'
+            } em "${layerName}"`
+          );
+          const result = store.pasteCuesEnvelope(parsed.envelope);
+          if (!result.ok) {
+            // Colagem atômica não mutou nada → descarta a captura órfã.
+            undoHistory.undo();
+            toast.showToast(
+              result.message ?? 'Não foi possível colar os elementos.',
+              'warning'
+            );
+            return;
+          }
+          const targetLayerName = result.layerId
+            ? (store.getLayerById(result.layerId)?.name ?? layerName)
+            : layerName;
+          toast.showToast(
+            `${result.pastedCount} elemento${
+              result.pastedCount === 1 ? '' : 's'
+            } colado${result.pastedCount === 1 ? '' : 's'} em ${
+              result.trackCount
+            } faixa${result.trackCount === 1 ? '' : 's'} de "${targetLayerName}".`,
+            'success'
+          );
+        },
+        () => {
+          toast.showToast(
+            'Não foi possível ler a área de transferência: conceda permissão ao PyroLab (ícone junto à barra de endereço) e tente novamente.',
+            'error',
+            5200
+          );
+        }
+      );
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      // Binding mínimo do undo global (FR-007..FR-009); UX completa em T015.
+      const entry = undoHistory.undo();
+      if (!entry) return; // histórico vazio → no-op discreto, sem erro
+      e.preventDefault();
+      store.applyStructuralPatch(buildUndoRestorePatch(entry));
+      toast.showToast(`Desfeito: ${entry.label}`, 'info', 2600);
       return;
     }
   }
