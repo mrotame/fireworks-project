@@ -881,6 +881,51 @@ export class McpShowSession {
     }
   }
 
+  /**
+   * Full-layer duplication (FR-022 / Q3 / R11): a single atomic call over
+   * `ShowStore.duplicateLayer` — the same pure domain operation used by the
+   * UI layer paste. The copy lands immediately after the SOURCE layer in the
+   * canonical order with regenerated ids and a "<original> cópia" name (unique
+   * numeric suffix on collision). Throws LAYER_NOT_FOUND for unknown ids
+   * (session untouched) or MAX_LAYERS_EXCEEDED at the binary limit.
+   */
+  public duplicateLayer(layerId: string): {
+    revision: number;
+    layer: ShowLayer;
+    name: string;
+    trackCount: number;
+    cueCount: number;
+    position: number;
+  } {
+    if (!this.store.getLayerById(layerId)) {
+      throw new McpDomainError(
+        'LAYER_NOT_FOUND',
+        `Camada "${layerId}" não encontrada.`,
+        'Use inspect_show para listar os IDs de camadas existentes.'
+      );
+    }
+    const created = this.store.duplicateLayer(layerId);
+    if (!created) {
+      throw new McpDomainError(
+        'MAX_LAYERS_EXCEEDED',
+        'Limite máximo de camadas atingido.'
+      );
+    }
+    const revision = this.bumpRevision('mcp');
+    const layer = this.store.getLayerById(created.id)!;
+    const position = this.store
+      .getProject()
+      .layers.findIndex((l) => l.id === created.id);
+    return {
+      revision,
+      layer: { ...layer },
+      name: layer.name,
+      trackCount: this.store.getTracksInLayer(created.id).length,
+      cueCount: this.store.getLayerCueCount(created.id),
+      position,
+    };
+  }
+
   public manageTrack(input: ManageTrackInput): {
     revision: number;
     track?: ShowTrack;

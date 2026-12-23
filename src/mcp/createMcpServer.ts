@@ -507,6 +507,27 @@ export function createPyroLabMcpServer(
   );
 
   server.registerTool(
+    'duplicate_layer',
+    {
+      title: 'Duplicar Camada Inteira',
+      description:
+        'Duplica uma camada inteira (camada + faixas + cues) em uma única chamada atômica. A cópia entra imediatamente após a camada de origem na ordem canônica das abas, com ids regenerados e nome "<original> cópia" (sufixo numérico único em colisão). A camada de origem permanece intacta.',
+      inputSchema: {
+        layerId: z
+          .string()
+          .describe('ID da camada a duplicar (obrigatório)'),
+      },
+    },
+    async ({ layerId }) => {
+      try {
+        return formatMcpJsonResult(session.duplicateLayer(layerId));
+      } catch (err) {
+        return formatMcpErrorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
     'manage_track',
     {
       title: 'Gerenciar Faixas',

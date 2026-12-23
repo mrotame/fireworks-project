@@ -1126,4 +1126,157 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
       effectiveCm: 1500,
     });
   });
+
+  it('Feature 012 (US5): duplicate_layer clones a full layer atomically (FR-022/Q3/R11) with suffix on collision and LAYER_NOT_FOUND for unknown ids', async () => {
+    await client.callTool({
+      name: 'create_show',
+      arguments: {
+        title: 'Duplicação MCP',
+        durationSec: 40,
+        initialLayers: ['Final'],
+      },
+    });
+    const init = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const finalLayer = (init.layers as Array<{ id: string; tracks: Array<{ id: string }> }>)[0];
+    // Second track inside "Final" + 2 cues with authorial state.
+    await client.callTool({
+      name: 'manage_track',
+      arguments: { action: 'create', layerId: finalLayer.id },
+    });
+    const withTrack = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const tracksAfter = (
+      withTrack.layers as Array<{ id: string; tracks: Array<{ id: string }> }>
+    )[0].tracks;
+    await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        layerId: finalLayer.id,
+        cues: [
+          {
+            type: 'peony',
+            colorPalette: 'custom',
+            customColorHex: '#ff8800',
+            seed: 42,
+            startTime: 1.5,
+            x: 0.3,
+            y: 0.4,
+            trackId: tracksAfter[0].id,
+          },
+          {
+            type: 'willow',
+            colorPalette: 'silver',
+            seed: 7,
+            startTime: 3,
+            x: 0.6,
+            y: 0.35,
+            trackId: tracksAfter[1].id,
+          },
+        ],
+      },
+    });
+
+    // Success: full clone right after the source with "<original> cópia" name.
+    const dup = parseToolJson(
+      await client.callTool({
+        name: 'duplicate_layer',
+        arguments: { layerId: finalLayer.id },
+      })
+    );
+    expect(dup.name).toBe('Final cópia');
+    expect(dup.trackCount).toBe(2);
+    expect(dup.cueCount).toBe(2);
+    expect(dup.position).toBe(1); // immediately after the source layer
+    const dupLayer = dup.layer as { id: string; name: string; visible: boolean };
+    expect(dupLayer.id).not.toBe(finalLayer.id);
+
+    // Canonical order + authorial parity verified through inspect_show.
+    const afterDup = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: { includeCues: true } })
+    );
+    const names = (afterDup.layers as Array<{ name: string }>).map((l) => l.name);
+    expect(names).toEqual(['Final', 'Final cópia']);
+    const copy = (
+      afterDup.layers as Array<{ id: string; name: string; tracks: Array<{ id: string }> }>
+    ).find((l) => l.name === 'Final cópia')!;
+    expect(copy.tracks).toHaveLength(2);
+    const copyCues = (afterDup.cues as Array<{ layerId: string; type: string; seed: number }>).filter(
+      (c) => c.layerId === copy.id
+    );
+    expect(copyCues).toHaveLength(2);
+    expect(copyCues.map((c) => c.seed).sort((a, b) => a - b)).toEqual([7, 42]);
+
+    // Collision: duplicating again yields a unique numeric suffix.
+    const dup2 = parseToolJson(
+      await client.callTool({
+        name: 'duplicate_layer',
+        arguments: { layerId: finalLayer.id },
+      })
+    );
+    expect(dup2.name).toMatch(/^Final cópia( 2)?$/);
+    expect((dup2.name as string).length).toBeLessThanOrEqual(40);
+    expect(dup2.position).toBe(1); // still immediately after the SOURCE
+
+    // Unknown id → structured LAYER_NOT_FOUND, session untouched.
+    const before = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const missing = await client.callTool({
+      name: 'duplicate_layer',
+      arguments: { layerId: 'layer-ghost' },
+    });
+    expect(missing.isError).toBe(true);
+    expect(parseToolJson(missing).code).toBe('LAYER_NOT_FOUND');
+    const after = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    expect((after.layers as unknown[]).length).toBe(
+      (before.layers as unknown[]).length
+    );
+  });
+
+  it('Feature 012 (FR-025): add_cues above the old 2000-cue ceiling is accepted without MAX_CUES_EXCEEDED and the catalog no longer announces maxCues', async () => {
+    const catalog = parseToolJson(
+      await client.callTool({ name: 'get_pyrolab_catalog', arguments: {} })
+    );
+    const limits = catalog.limits as Record<string, unknown>;
+    expect(limits).not.toHaveProperty('maxCues');
+    // Remaining limits stay announced.
+    expect(limits.maxSeed).toBe(999999);
+    expect(limits).toHaveProperty('minDurationSec');
+    expect(limits).toHaveProperty('maxLayerNameLen');
+
+    await client.callTool({
+      name: 'create_show',
+      arguments: { title: 'Sem Teto', durationSec: 3600 },
+    });
+    // 11 batches × 200 cues = 2200 > the old MAX_CUES=2000 ceiling.
+    let total = 0;
+    for (let batch = 0; batch < 11; batch++) {
+      const res = await client.callTool({
+        name: 'add_cues',
+        arguments: {
+          cues: Array.from({ length: 200 }, (_, i) => ({
+            type: 'mine' as const,
+            colorPalette: 'gold',
+            startTime: (batch * 200 + i) * 0.9,
+            x: 0.5,
+            y: 0.75,
+          })),
+        },
+      });
+      if (res.isError) {
+        throw new Error(`add_cues lote ${batch} falhou: ${JSON.stringify(parseToolJson(res))}`);
+      }
+      total += parseToolJson(res).createdCount as number;
+    }
+    const inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    expect(inspected.totalCues).toBe(total);
+    expect(total).toBeGreaterThan(2000);
+  });
 });
