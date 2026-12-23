@@ -52,6 +52,7 @@ import {
 import {
   ClipboardRejectionReason,
   ShowClipboardCuesEnvelope,
+  ShowClipboardLayerEnvelope,
   parseClipboardText,
 } from './ShowClipboard';
 
@@ -129,6 +130,22 @@ export interface PasteCuesResult {
   layerId: string | null;
   /** Created cues in paste order (ascending original startTime). */
   cues: ShowCue[];
+}
+
+/** Result of `pasteLayerEnvelope` — name/counts feed the toast (FR-006/FR-019). */
+export interface PasteLayerResult {
+  ok: boolean;
+  /** pt-BR message ready for the toast when `ok` is false. */
+  message?: string;
+  reason?: ClipboardRejectionReason;
+  /** Newly created layer id (null on rejection). */
+  layerId: string | null;
+  /** Display name of the created layer (feeds "Camada 'X' criada"). */
+  layerName: string | null;
+  /** Cues pasted into the new layer. */
+  pastedCount: number;
+  /** Tracks recreated in the new layer. */
+  trackCount: number;
 }
 
 const OVERLAP_EPS = 0.005;
@@ -2024,6 +2041,182 @@ export class ShowStore {
       trackCount: trackIds.size,
       layerId,
       cues: created,
+    };
+  }
+
+  /**
+   * Pastes a `"layer"` clipboard envelope as a NEW independent layer
+   * (FR-018/FR-019, T028): positioned immediately after the ACTIVE layer tab
+   * (fallback: first canonical layer — same rule as `getActiveLayerId`), with
+   * regenerated layer/track/cue ids and the SOURCE name (unique numeric
+   * suffix on collision — shared `uniqueLayerName` helper from T027). Authorial
+   * state is carried verbatim: visibility, own launch depth (when present) and
+   * ABSOLUTE cue startTimes (Q2 faithful clone — no playhead re-anchoring);
+   * `collapsed` is pure view state and never crosses the wire. The internal
+   * track structure (which cue belongs to which track) is preserved via the
+   * payload's local refs. Duration auto-expands when cues reach beyond the
+   * show (`ensureDurationFits`). One mutation session → one undo entry; the
+   * pasted layer becomes the active tab (data-model §7 "paste → vira ativa").
+   * Rejections (invalid/future envelope, wrong format, layer limit) are
+   * atomic: no mutation and no event fires.
+   */
+  public pasteLayerEnvelope(
+    envelope: ShowClipboardLayerEnvelope | string
+  ): PasteLayerResult {
+    const reject = (
+      reason: ClipboardRejectionReason,
+      message: string
+    ): PasteLayerResult => ({
+      ok: false,
+      reason,
+      message,
+      layerId: null,
+      layerName: null,
+      pastedCount: 0,
+      trackCount: 0,
+    });
+
+    let parsed: ShowClipboardLayerEnvelope;
+    if (typeof envelope === 'string') {
+      const result = parseClipboardText(envelope);
+      if (!result.ok) return reject(result.reason, result.message);
+      if (result.envelope.format !== 'layer') {
+        return reject(
+          'INVALID_ENVELOPE',
+          'o envelope não contém uma camada para colar.'
+        );
+      }
+      parsed = result.envelope;
+    } else {
+      parsed = envelope;
+    }
+
+    const payload = parsed.layer;
+    if (this.project.layers.length >= SHOW_LIMITS.MAX_LAYERS_BINARY) {
+      return reject(
+        'INVALID_ENVELOPE',
+        'atingiu o limite máximo de camadas do show.'
+      );
+    }
+
+    // Anchor: the ACTIVE tab layer (getActiveLayerId already falls back to
+    // the first canonical layer — contract "sem camada ativa válida").
+    const anchorId = this.getActiveLayerId();
+    if (!anchorId) {
+      return reject('INVALID_ENVELOPE', 'o show não possui camadas.');
+    }
+    const anchorIdx = this.project.layers.findIndex((l) => l.id === anchorId);
+
+    // New layer right after the anchor, source name + unique suffix.
+    const existingLayerIds = new Set(this.project.layers.map((l) => l.id));
+    const nextLayerNum = this.project.layers.length + 1;
+    const newLayerId = existingLayerIds.has(`layer-${nextLayerNum}`)
+      ? this.generateUniqueId('layer', existingLayerIds)
+      : `layer-${nextLayerNum}`;
+
+    const newLayer: ShowLayer = {
+      id: newLayerId,
+      name: this.uniqueLayerName(
+        sanitizeLayerName(payload.name, `Camada ${nextLayerNum}`)
+      ),
+      // `collapsed` never crosses the wire — a pasted layer starts expanded.
+      collapsed: false,
+      visible: payload.visible,
+      ...(payload.launchDepthCm !== undefined &&
+      Number.isFinite(payload.launchDepthCm)
+        ? { launchDepthCm: sanitizeLaunchDepthCm(payload.launchDepthCm) }
+        : {}),
+    };
+    this.project.layers.splice(anchorIdx + 1, 0, newLayer);
+
+    // Recreate the tracks from the payload refs, right after the anchor
+    // layer's own tracks so per-layer grouping stays neat.
+    const existingTrackIds = new Set(this.project.tracks.map((t) => t.id));
+    const trackIdByRef = new Map<string, string>();
+    const newTracks: ShowTrack[] = [];
+    for (const tp of payload.tracks) {
+      let newTrackId = '';
+      do {
+        const nextNum = this.project.tracks.length + newTracks.length + 1;
+        newTrackId = existingTrackIds.has(`track-${nextNum}`)
+          ? this.generateUniqueId('track', existingTrackIds)
+          : `track-${nextNum}`;
+      } while (existingTrackIds.has(newTrackId));
+      existingTrackIds.add(newTrackId);
+      trackIdByRef.set(tp.ref, newTrackId);
+      newTracks.push({
+        id: newTrackId,
+        layerId: newLayer.id,
+        name: sanitizeTrackName(tp.name, `Faixa ${newTracks.length + 1}`),
+      });
+    }
+    let lastAnchorTrackIdx = -1;
+    for (let i = this.project.tracks.length - 1; i >= 0; i -= 1) {
+      if (this.project.tracks[i].layerId === anchorId) {
+        lastAnchorTrackIdx = i;
+        break;
+      }
+    }
+    const trackInsertAt =
+      lastAnchorTrackIdx >= 0
+        ? lastAnchorTrackIdx + 1
+        : this.project.tracks.length;
+    this.project.tracks.splice(trackInsertAt, 0, ...newTracks);
+
+    // Recreate every cue with regenerated ids and remapped tracks; absolute
+    // startTimes preserved verbatim (Q2), clamped only to project limits.
+    const existingCueIds = new Set(this.project.cues.map((c) => c.id));
+    const newCues: ShowCue[] = [];
+    for (const cp of payload.cues) {
+      const trackId = trackIdByRef.get(cp.trackRef);
+      // Parser guarantees refs resolve; defensive skip keeps atomicity anyway.
+      if (!trackId) continue;
+      const startTime = roundTime(
+        clamp(cp.startTime, 0, SHOW_LIMITS.MAX_DURATION_SEC)
+      );
+      const cue: ShowCue = {
+        id: this.generateUniqueId('cue', existingCueIds),
+        trackId,
+        type: cp.type,
+        colorPalette: cp.colorPalette,
+        seed: cp.seed,
+        startTime,
+        x: cp.x,
+        y: cp.y,
+      };
+      if (cue.colorPalette === 'custom' && cp.customColorHex !== undefined) {
+        cue.customColorHex = cp.customColorHex;
+      }
+      if (cp.customAscentSec !== undefined) cue.customAscentSec = cp.customAscentSec;
+      if (cp.customAfterglowSec !== undefined) {
+        cue.customAfterglowSec = cp.customAfterglowSec;
+      }
+      if (cp.launchX !== undefined) cue.launchX = cp.launchX;
+      if (cp.launchAngleDeg !== undefined) cue.launchAngleDeg = cp.launchAngleDeg;
+      if (cp.swayIntensity !== undefined) cue.swayIntensity = cp.swayIntensity;
+      newCues.push(cue);
+      this.ensureDurationFits(
+        startTime,
+        resolveCueTiming(cue).totalDurationSec
+      );
+    }
+    this.project.cues.push(...newCues);
+
+    // Paste → the new layer becomes the active tab (view state; never part
+    // of undo) and the pasted cues become the selection when any exist.
+    this.project.view.activeLayerId = newLayer.id;
+    if (newCues.length > 0) {
+      this.project.view.selectedCueIds = newCues.map((c) => c.id);
+    }
+
+    this.touch();
+    this.emit();
+    return {
+      ok: true,
+      layerId: newLayer.id,
+      layerName: newLayer.name,
+      pastedCount: newCues.length,
+      trackCount: newTracks.length,
     };
   }
 

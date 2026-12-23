@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveCueTiming } from '../../src/show/FireworkTiming';
+import { serializeLayerToClipboard } from '../../src/show/ShowClipboard';
 import {
   ShowStore,
   createDefaultShowProject,
@@ -1127,5 +1128,196 @@ describe('ShowStore duplicateLayer — full layer clone (T027 / R11, FR-022)', (
     // All track ids in the project remain unique.
     const allIds = store.getProject().tracks.map((t) => t.id);
     expect(new Set(allIds).size).toBe(allIds.length);
+  });
+});
+
+describe('ShowStore pasteLayerEnvelope — full-layer paste (T028 / FR-019, Q2)', () => {
+  function countEvents(store: ShowStore): { get: () => number; reset: () => void } {
+    let n = 0;
+    store.subscribe(() => {
+      n += 1;
+    });
+    return { get: () => n, reset: () => (n = 0) };
+  }
+
+  /** Serializes the "Final" layer of a rich source store into envelope text. */
+  function sourceLayerText(): string {
+    const src = new ShowStore();
+    src.addLayer('Final'); // layer-2 + track-2
+    src.addTrack('layer-2'); // track-3
+    src.addCue({
+      trackId: 'track-2',
+      type: 'peony',
+      colorPalette: 'custom',
+      customColorHex: '#ff8800',
+      seed: 42,
+      startTime: 1.5,
+      x: 0.3,
+      y: 0.4,
+      customAscentSec: 1.5,
+      customAfterglowSec: 2.5,
+      launchX: 0.5,
+      launchAngleDeg: 12,
+      swayIntensity: 0.4,
+    });
+    src.addCue({ trackId: 'track-3', type: 'willow', colorPalette: 'silver', seed: 7, startTime: 3 });
+    const layer = src.getLayerById('layer-2')!;
+    return serializeLayerToClipboard(
+      layer,
+      src.getTracksInLayer(layer.id),
+      src.getProject().cues.filter((c) =>
+        src.getTracksInLayer(layer.id).some((t) => t.id === c.trackId)
+      )
+    );
+  }
+
+  it('creates a NEW layer after the ACTIVE tab with regenerated ids and verbatim authorial state', () => {
+    const store = new ShowStore();
+    store.addLayer('Camada 2');
+    store.addLayer('Camada 3');
+    // Active tab = Camada 2 → the paste must land between layer-2 and layer-3.
+    store.updateView({ activeLayerId: 'layer-2' });
+    const text = sourceLayerText();
+
+    const result = store.pasteLayerEnvelope(text);
+    expect(result.ok).toBe(true);
+    expect(result.layerName).toBe('Final');
+    expect(result.trackCount).toBe(2);
+    expect(result.pastedCount).toBe(2);
+
+    const p = store.getProject();
+    // Position: immediately after the ACTIVE layer in canonical order.
+    expect(p.layers.map((l) => l.name)).toEqual([
+      'Camada 1',
+      'Camada 2',
+      'Final',
+      'Camada 3',
+    ]);
+    // Paste → the new layer becomes the active tab (data-model §7).
+    expect(store.getActiveLayerId()).toBe(result.layerId!);
+    // Regenerated ids: no source id ever crosses the wire.
+    const newLayer = p.layers.find((l) => l.id === result.layerId!)!;
+    expect(newLayer.id).not.toBe('layer-2');
+    const newTracks = p.tracks.filter((t) => t.layerId === newLayer.id);
+    expect(newTracks).toHaveLength(2);
+    for (const t of newTracks) expect(t.id).not.toMatch(/^track-[23]$/);
+    // Internal track structure preserved: peony on one track, willow on the other.
+    const pastedCues = p.cues.filter((c) =>
+      newTracks.some((t) => t.id === c.trackId)
+    );
+    expect(pastedCues).toHaveLength(2);
+    const byType = new Map(pastedCues.map((c) => [c.type, c]));
+    expect(byType.get('peony')!.trackId).not.toBe(byType.get('willow')!.trackId);
+    // All project ids remain unique.
+    const trackIds = p.tracks.map((t) => t.id);
+    expect(new Set(trackIds).size).toBe(trackIds.length);
+    const cueIds = p.cues.map((c) => c.id);
+    expect(new Set(cueIds).size).toBe(cueIds.length);
+  });
+
+  it('preserves ABSOLUTE times (Q2 faithful clone — playhead never shifts anything)', () => {
+    const store = new ShowStore();
+    // Park the playhead far from the payload times: paste must NOT re-anchor.
+    store.updateView({ playheadSec: 25 });
+    store.pasteLayerEnvelope(sourceLayerText());
+    const pasted = store.getProject().cues;
+    expect(pasted.map((c) => c.startTime)).toEqual([1.5, 3]);
+    // Field fidelity through the roundtrip.
+    const peony = pasted.find((c) => c.type === 'peony')!;
+    expect(peony.colorPalette).toBe('custom');
+    expect(peony.customColorHex).toBe('#ff8800');
+    expect(peony.seed).toBe(42);
+    expect(peony.x).toBeCloseTo(0.3);
+    expect(peony.y).toBeCloseTo(0.4);
+    expect(peony.customAscentSec).toBe(1.5);
+    expect(peony.customAfterglowSec).toBe(2.5);
+    expect(peony.launchX).toBe(0.5);
+    expect(peony.launchAngleDeg).toBe(12);
+    expect(peony.swayIntensity).toBe(0.4);
+  });
+
+  it('carries visibility and own launch depth; source name gets a unique suffix on collision', () => {
+    const store = new ShowStore();
+    // Hidden layer with its own launch depth.
+    store.addLayer('Oculta', { launchDepthCm: 1200 });
+    store.toggleLayerVisible('layer-2');
+    const text = serializeLayerToClipboard(
+      store.getLayerById('layer-2')!,
+      store.getTracksInLayer('layer-2'),
+      []
+    );
+    // A layer already named "Oculta" exists → collision path.
+    const result = store.pasteLayerEnvelope(text);
+    expect(result.ok).toBe(true);
+    const created = store.getLayerById(result.layerId!)!;
+    expect(created.visible).toBe(false); // hidden visibility inherited
+    expect(created.launchDepthCm).toBe(1200); // own depth inherited
+    expect(created.collapsed).toBe(false); // collapsed never crosses the wire
+    expect(created.name).toMatch(/^Oculta( 2)?$/);
+    expect(result.pastedCount).toBe(0); // empty layer is allowed
+    // Second paste collides again → next suffix, distinct name.
+    const second = store.pasteLayerEnvelope(text);
+    expect(second.ok).toBe(true);
+    expect(store.getLayerById(second.layerId!)!.name).not.toBe(created.name);
+  });
+
+  it('emits exactly once (single undo entry), extends duration when needed and selects the pasted cues', () => {
+    const store = new ShowStore();
+    const ev = countEvents(store);
+    // Layer with a late cue beyond the default 30s show.
+    const lateText = JSON.stringify({
+      app: 'pyrolab',
+      format: 'layer',
+      version: 1,
+      layer: {
+        name: 'Finale',
+        visible: true,
+        tracks: [{ ref: 't0', name: 'Faixa 1' }],
+        cues: [
+          { trackRef: 't0', type: 'peony', colorPalette: 'gold', seed: 9, startTime: 45, x: 0.5, y: 0.4 },
+        ],
+      },
+    });
+    const durationBefore = store.getProject().durationSec;
+    const result = store.pasteLayerEnvelope(lateText);
+    expect(result.ok).toBe(true);
+    expect(ev.get()).toBe(1); // one mutation session → one undo entry
+    expect(store.isDirty()).toBe(true);
+    expect(store.getProject().durationSec).toBeGreaterThan(durationBefore);
+    // The pasted cue becomes the selection.
+    expect(store.getProject().view.selectedCueIds).toHaveLength(1);
+  });
+
+  it('is atomic on rejection: wrong format, garbage text and orphan trackRef never mutate nor emit', () => {
+    const store = new ShowStore();
+    store.addCue({ trackId: 'track-1', type: 'peony', colorPalette: 'gold', startTime: 0 });
+    const ev = countEvents(store);
+    ev.reset();
+
+    // Cues envelope → rejected (not a layer paste).
+    const cues = store.pasteLayerEnvelope(
+      JSON.stringify({
+        app: 'pyrolab',
+        format: 'cues',
+        version: 1,
+        cues: [{ type: 'peony', colorPalette: 'gold', seed: 1, startTime: 1, x: 0.5, y: 0.4 }],
+      })
+    );
+    expect(cues.ok).toBe(false);
+
+    // Garbage / foreign payload → atomic rejection with message.
+    const garbage = store.pasteLayerEnvelope('texto qualquer');
+    expect(garbage.ok).toBe(false);
+    expect(garbage.message).toBeTruthy();
+    const future = store.pasteLayerEnvelope(
+      JSON.stringify({ app: 'pyrolab', format: 'layer', version: 2, layer: {} })
+    );
+    expect(future.ok).toBe(false);
+    expect(future.reason).toBe('FUTURE_VERSION');
+
+    // Zero mutations, zero events.
+    expect(store.getProject().layers).toHaveLength(1);
+    expect(store.getProject().cues).toHaveLength(1);
+    expect(ev.get()).toBe(0);
   });
 });

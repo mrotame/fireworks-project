@@ -26,6 +26,7 @@ import { UndoHistory, buildUndoRestorePatch } from './show/UndoHistory';
 import {
   parseClipboardText,
   serializeCuesToClipboard,
+  serializeLayerToClipboard,
 } from './show/ShowClipboard';
 import { ShowStore, snapTime } from './show/ShowStore';
 import { SHOW_LIMITS, ShowCue } from './show/ShowTypes';
@@ -2129,17 +2130,46 @@ window.addEventListener('keydown', (e) => {
     // isEditableFocused early-return so typing keeps native Ctrl+C/V/Z/D.
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
       const selectedIds = store.getProject().view.selectedCueIds;
-      if (selectedIds.length === 0) return; // sem seleção → não intercepta
+      const activeLayerId = store.getActiveLayerId();
+      const layerName = activeLayerId
+        ? (store.getLayerById(activeLayerId)?.name ?? 'camada')
+        : 'camada';
+
+      // Sem seleção → copia a camada ativa inteira (FR-018/T028): nome,
+      // visibilidade, profundidade própria, faixas e estrutura cue→faixa.
+      if (selectedIds.length === 0) {
+        const layer = activeLayerId
+          ? store.getLayerById(activeLayerId)
+          : null;
+        if (!layer) return; // sem camada → não intercepta
+        e.preventDefault();
+        const tracks = store.getTracksInLayer(layer.id);
+        const trackIdSet = new Set(tracks.map((t) => t.id));
+        const layerCues = store
+          .getProject()
+          .cues.filter((c) => trackIdSet.has(c.trackId));
+        const text = serializeLayerToClipboard(layer, tracks, layerCues);
+        void navigator.clipboard.writeText(text).then(
+          () => {
+            toast.showToast(`Camada "${layer.name}" copiada.`, 'success');
+          },
+          () => {
+            toast.showToast(
+              'Não foi possível copiar: conceda acesso à área de transferência.',
+              'error',
+              4200
+            );
+          }
+        );
+        return;
+      }
+
       e.preventDefault();
       const idSet = new Set(selectedIds);
       const selectedCues = store
         .getProject()
         .cues.filter((c) => idSet.has(c.id));
       const text = serializeCuesToClipboard(selectedCues);
-      const activeLayerId = store.getActiveLayerId();
-      const layerName = activeLayerId
-        ? (store.getLayerById(activeLayerId)?.name ?? 'camada')
-        : 'camada';
       void navigator.clipboard.writeText(text).then(
         () => {
           toast.showToast(
@@ -2191,12 +2221,30 @@ window.addEventListener('keydown', (e) => {
             return;
           }
           if (parsed.envelope.format !== 'cues') {
-            // Envelope de camada: o parse já é aceito (T024); a criação da
-            // nova camada no store/wiring chega em T028 (US5).
+            // Colagem de camada inteira (FR-019/T028): nova camada após a
+            // ativa, ids regenerados, tempos ABSOLUTOS preservados (Q2 — o
+            // playhead não desloca nada) e UMA entrada de undo. A cópia vira
+            // a aba ativa e recebe toast diferenciado (FR-006).
+            const sourceName = parsed.envelope.layer.name;
+            undoHistory.capture(
+              store.getProject(),
+              `colar camada "${sourceName}"`
+            );
+            const result = store.pasteLayerEnvelope(parsed.envelope);
+            if (!result.ok) {
+              // Colagem atômica não mutou nada → descarta a captura órfã.
+              undoHistory.undo();
+              toast.showToast(
+                result.message ?? 'Não foi possível colar a camada.',
+                'warning'
+              );
+              return;
+            }
             toast.showToast(
-              'Esta cópia contém uma camada inteira — a colagem de camadas ainda não está disponível.',
-              'info',
-              4200
+              `Camada "${result.layerName}" criada com ${
+                result.pastedCount
+              } elemento${result.pastedCount === 1 ? '' : 's'}.`,
+              'success'
             );
             return;
           }
