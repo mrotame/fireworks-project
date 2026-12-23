@@ -824,6 +824,15 @@ export class TimelineView {
     }
   }
 
+  /**
+   * Continuous-drag collapse contract (FR-008/R2): the per-move emissions of
+   * handleClipDragMove below and of handlePeakDragMove/handleStretchDragMove
+   * reach the `src/main.ts` callbacks on EVERY pointermove. The gesture-capture
+   * flag wired there collapses each drag into a SINGLE undo entry (capture on
+   * the first real movement, re-arm on pointerup/keyup). The rigid group drag
+   * (handleGroupDragMove) keeps its own explicit first-move capture instead —
+   * the two paths are mutually exclusive per gesture.
+   */
   private handleClipDragMove(clientX: number, clientY: number, altKey: boolean): void {
     if (!this.clipDrag || !this.currentProject) return;
     this.autoScrollEdge(clientX);

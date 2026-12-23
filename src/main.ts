@@ -98,10 +98,13 @@ function resetGestureCapture(): void {
   gestureCaptureDone = false;
 }
 
-window.addEventListener('pointerdown', resetGestureCapture);
-window.addEventListener('pointerup', resetGestureCapture);
-window.addEventListener('pointercancel', resetGestureCapture);
-window.addEventListener('keyup', resetGestureCapture);
+// Reset em fase de CAPTURA: handlers de componentes chamam stopPropagation()
+// nos pointerdown dos handles/clipes/marcadores, o que cegaria um listener em
+// fase de bolha — a captura garante que todo gesto novo rearma a flag.
+window.addEventListener('pointerdown', resetGestureCapture, true);
+window.addEventListener('pointerup', resetGestureCapture, true);
+window.addEventListener('pointercancel', resetGestureCapture, true);
+window.addEventListener('keyup', resetGestureCapture, true);
 
 /** Captures the pre-mutation state once per UI edit gesture. */
 function captureGestureEdit(label: string): boolean {
