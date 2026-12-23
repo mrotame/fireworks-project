@@ -34,6 +34,8 @@ export interface TimelineDropTarget {
 
 export interface TimelineViewCallbacks {
   onSelectCue(cueId: string | null): void;
+  /** Replaces the whole selection set (shift+click toggle and marquee). */
+  onSelectCues(cueIds: string[]): void;
   onDropNewCue(
     type: FireworkTypeId,
     colorPalette: ColorPaletteId,
@@ -118,6 +120,7 @@ export class TimelineView {
   private playheadEl!: HTMLDivElement;
   private playheadPillEl!: HTMLSpanElement;
   private dropGhostEl!: HTMLDivElement;
+  private marqueeEl!: HTMLDivElement;
   private dragTooltipEl!: HTMLDivElement;
 
   // Toolbar references
@@ -162,6 +165,19 @@ export class TimelineView {
 
   // Ruler scrubbing state
   private scrubbing = false;
+
+  // Marquee selection state (FR-001 / R4): drag over empty lane space draws a
+  // rectangle; on release it replaces the selection, or adds to it when Shift
+  // was held at pointerdown. A click without drag clears the selection.
+  private marqueeDrag: {
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
+    additive: boolean;
+    baseIds: string[];
+    active: boolean;
+  } | null = null;
 
   constructor(callbacks: TimelineViewCallbacks) {
     this.container = document.getElementById('timeline-dock')!;
@@ -217,6 +233,7 @@ export class TimelineView {
             <div class="tl-ruler" id="tl-ruler"></div>
             <div class="tl-lanes" id="tl-lanes"></div>
             <div class="tl-drop-ghost" id="tl-drop-ghost" hidden></div>
+            <div class="tl-marquee" id="tl-marquee" hidden></div>
             <div class="tl-playhead" id="tl-playhead">
               <span class="tl-playhead-pill" id="tl-playhead-pill">0:00.0</span>
             </div>
@@ -236,6 +253,7 @@ export class TimelineView {
     this.playheadEl = document.getElementById('tl-playhead') as HTMLDivElement;
     this.playheadPillEl = document.getElementById('tl-playhead-pill') as HTMLSpanElement;
     this.dropGhostEl = document.getElementById('tl-drop-ghost') as HTMLDivElement;
+    this.marqueeEl = document.getElementById('tl-marquee') as HTMLDivElement;
     this.dragTooltipEl = document.getElementById('tl-drag-tooltip') as HTMLDivElement;
 
     this.durationInput = document.getElementById('tl-duration') as HTMLInputElement;
@@ -547,15 +565,27 @@ export class TimelineView {
       this.scrubToClientX(e.clientX);
     });
 
-    // Clicking empty lane deselects cue
+    // Empty lane space: start a potential marquee selection (FR-001). A plain
+    // click (no drag) still clears the selection; with Shift held the marquee
+    // ADDS to the selection captured at pointerdown instead of replacing it.
     this.lanesEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
       const target = e.target as HTMLElement;
       if (
         target === this.lanesEl ||
         target.classList.contains('tl-lane') ||
         target.classList.contains('tl-lane-layer-band')
       ) {
-        this.callbacks.onSelectCue(null);
+        e.preventDefault();
+        this.marqueeDrag = {
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          lastClientX: e.clientX,
+          lastClientY: e.clientY,
+          additive: e.shiftKey,
+          baseIds: [...(this.currentProject?.view.selectedCueIds ?? [])],
+          active: false,
+        };
       }
     });
 
@@ -570,6 +600,11 @@ export class TimelineView {
 
       if (this.scrubbing) {
         this.scrubToClientX(e.clientX);
+        return;
+      }
+
+      if (this.marqueeDrag) {
+        this.handleMarqueeMove(e.clientX, e.clientY);
         return;
       }
 
@@ -595,6 +630,11 @@ export class TimelineView {
         document.body.classList.remove('resizing-timeline');
         this.resizeHandleEl.classList.remove('dragging');
         this.callbacks.onResizeTimelineHeight(finalHeight, true);
+      }
+      if (this.marqueeDrag) {
+        this.commitMarquee();
+        this.marqueeDrag = null;
+        this.marqueeEl.hidden = true;
       }
       this.scrubbing = false;
       this.clipDrag = null;
@@ -667,6 +707,83 @@ export class TimelineView {
       clientY >= rect.top &&
       clientY <= rect.bottom
     );
+  }
+
+  // =========================================================================
+  // Marquee Selection (FR-001 / R4)
+  // =========================================================================
+
+  private handleMarqueeMove(clientX: number, clientY: number): void {
+    if (!this.marqueeDrag) return;
+    const m = this.marqueeDrag;
+    m.lastClientX = clientX;
+    m.lastClientY = clientY;
+    const dist = Math.hypot(clientX - m.startClientX, clientY - m.startClientY);
+    if (!m.active && dist < 4) return; // below click threshold: still a click
+    m.active = true;
+    this.autoScrollEdge(clientX);
+
+    const rect = this.canvasAreaEl.getBoundingClientRect();
+    const x1 = Math.min(m.startClientX, clientX) - rect.left;
+    const y1 = Math.min(m.startClientY, clientY) - rect.top;
+    const x2 = Math.max(m.startClientX, clientX) - rect.left;
+    const y2 = Math.max(m.startClientY, clientY) - rect.top;
+    this.marqueeEl.hidden = false;
+    this.marqueeEl.style.left = `${x1}px`;
+    this.marqueeEl.style.top = `${y1}px`;
+    this.marqueeEl.style.width = `${Math.max(0, x2 - x1)}px`;
+    this.marqueeEl.style.height = `${Math.max(0, y2 - y1)}px`;
+  }
+
+  /** Clips whose DOM rect intersects the marquee rect (client coordinates). */
+  private marqueeHitCueIds(): string[] {
+    if (!this.marqueeDrag || !this.currentProject) return [];
+    const m = this.marqueeDrag;
+    const minX = Math.min(m.startClientX, m.lastClientX);
+    const maxX = Math.max(m.startClientX, m.lastClientX);
+    const minY = Math.min(m.startClientY, m.lastClientY);
+    const maxY = Math.max(m.startClientY, m.lastClientY);
+
+    const clips = this.lanesEl.querySelectorAll<HTMLElement>('.tl-clip');
+    const hit = new Set<string>();
+    for (const clip of Array.from(clips)) {
+      const cueId = clip.dataset.cueId;
+      if (!cueId) continue;
+      const r = clip.getBoundingClientRect();
+      if (r.right >= minX && r.left <= maxX && r.bottom >= minY && r.top <= maxY) {
+        hit.add(cueId);
+      }
+    }
+
+    // Canonical project order keeps the selection stable; append any id not
+    // present in project.cues defensively (should not happen).
+    const ordered = this.currentProject.cues
+      .filter((c) => hit.has(c.id))
+      .map((c) => c.id);
+    return ordered;
+  }
+
+  private commitMarquee(): void {
+    const m = this.marqueeDrag;
+    if (!m) return;
+    if (!m.active) {
+      // Plain click on empty space clears the selection (FR-001). Shift held
+      // without drag keeps the captured base selection untouched.
+      if (!m.additive) this.callbacks.onSelectCue(null);
+      return;
+    }
+    const hits = this.marqueeHitCueIds();
+    if (m.additive) {
+      // Marquee ADDS to the selection captured at pointerdown, deduped.
+      const merged = [...m.baseIds];
+      for (const id of hits) {
+        if (!merged.includes(id)) merged.push(id);
+      }
+      this.callbacks.onSelectCues(merged);
+    } else {
+      // Marquee REPLACES the selection with what it touched.
+      this.callbacks.onSelectCues(hits);
+    }
   }
 
   private scrubToClientX(clientX: number): void {
@@ -1385,10 +1502,20 @@ export class TimelineView {
     }
 
     const selectedIds = new Set(project.view.selectedCueIds);
+    // Primary selection = last clicked id (stable order, FR-013) — gets the
+    // reinforced ring; every other selected clip gets the standard highlight.
+    const primaryId =
+      project.view.selectedCueIds[project.view.selectedCueIds.length - 1];
     for (const cue of project.cues) {
       const lane = trackRowMap.get(cue.trackId);
       if (!lane) continue;
-      const clip = this.createClipElement(cue, zoom, selectedIds.has(cue.id));
+      const isSelected = selectedIds.has(cue.id);
+      const clip = this.createClipElement(
+        cue,
+        zoom,
+        isSelected,
+        isSelected && cue.id === primaryId
+      );
       lane.appendChild(clip);
     }
   }
@@ -1396,7 +1523,8 @@ export class TimelineView {
   private createClipElement(
     cue: ShowCue,
     zoom: number,
-    isSelected: boolean
+    isSelected: boolean,
+    isPrimary = false
   ): HTMLDivElement {
     const preset = PRESET_MAP.get(cue.type);
     const resolved = resolveCueTiming(cue);
@@ -1414,6 +1542,7 @@ export class TimelineView {
 
     const clip = document.createElement('div');
     clip.className = isSelected ? 'tl-clip selected' : 'tl-clip';
+    if (isPrimary) clip.classList.add('primary');
     if (isMulticolor) clip.classList.add('multicolor');
     clip.style.left = `${leftPx}px`;
     clip.style.width = `${widthPx}px`;
@@ -1507,10 +1636,19 @@ export class TimelineView {
 
     clip.appendChild(resizeRight);
 
-    // Clip body move (selects without moving playhead)
+    // Clip body move (selects without moving playhead). Shift+click toggles
+    // the cue in/out of the multi-selection without starting a drag (FR-001).
     clip.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.stopPropagation();
+      if (e.shiftKey) {
+        const current = this.currentProject?.view.selectedCueIds ?? [];
+        const next = current.includes(cue.id)
+          ? current.filter((id) => id !== cue.id)
+          : [...current, cue.id];
+        this.callbacks.onSelectCues(next);
+        return;
+      }
       this.callbacks.onSelectCue(cue.id);
       const pointerTime = this.clientXToTime(e.clientX);
       this.clipDrag = {

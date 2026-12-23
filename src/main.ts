@@ -250,6 +250,9 @@ const timeline = new TimelineView({
   onSelectCue: (cueId) => {
     store.updateView({ selectedCueIds: cueId === null ? [] : [cueId] });
   },
+  onSelectCues: (cueIds) => {
+    store.updateView({ selectedCueIds: cueIds });
+  },
   onDropNewCue: (type, colorPalette, target, startTime, cueDurationSec) => {
     const trackId = store.findTrackInLayerForDrop(target, startTime, cueDurationSec);
     store.addCue({

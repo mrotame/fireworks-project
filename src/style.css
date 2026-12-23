@@ -2244,6 +2244,27 @@ select:focus-visible,
     inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
+/* Primary selection (last clicked / last touched): reinforced ring on top of
+   the standard selected highlight (FR-002). */
+.tl-clip.selected.primary {
+  border-color: #ffffff;
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.9),
+    0 0 18px color-mix(in srgb, var(--clip-color, #f0a429) 55%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+/* Marquee selection rectangle (FR-001): subtle translucent overlay in the
+   existing dark/translucent language — amber accent, dashed border. */
+.tl-marquee {
+  position: absolute;
+  border: 1px dashed rgba(240, 164, 41, 0.75);
+  background: rgba(240, 164, 41, 0.1);
+  border-radius: 3px;
+  pointer-events: none;
+  z-index: 8;
+}
+
 .tl-clip-header {
   display: flex;
   align-items: center;
