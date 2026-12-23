@@ -1533,3 +1533,129 @@ describe('ShowStore camadas de áudio e stash (feature 014 — T005)', () => {
     ]);
   });
 });
+
+
+describe('ShowStore audioCues mutators (feature 014 — T013 / FR-009..FR-012)', () => {
+  const bytesOf = (tag: number): Uint8Array => new Uint8Array([tag, tag + 1, tag + 2]);
+
+  /** Store padrão + camada de áudio (layer-2/track-2) + asset 'trilha.wav' (10s). */
+  function makeAudioStore(): { store: ShowStore; assetId: string } {
+    const store = new ShowStore();
+    store.addLayer('Camada Áudio', { kind: 'audio' });
+    const asset = store.importAudioAsset({
+      name: 'trilha.wav',
+      format: 'wav',
+      durationSec: 10,
+      bytes: bytesOf(1),
+    }).asset!;
+    return { store, assetId: asset.id };
+  }
+
+  it('addAudioCue cria bloco com trecho padrão [0, durationSec], id acue-* e estende a duração do show', () => {
+    const { store, assetId } = makeAudioStore();
+    const cue = store.addAudioCue({ trackId: 'track-2', assetId, startTime: 25 });
+    expect(cue).not.toBeNull();
+    expect(cue!.id).toMatch(/^acue-/);
+    expect(cue!.trackId).toBe('track-2');
+    expect(cue!.assetId).toBe(assetId);
+    expect(cue!.startTime).toBe(25);
+    // Trecho padrão = duração integral do asset.
+    expect(cue!.trimStartSec).toBe(0);
+    expect(cue!.trimEndSec).toBe(10);
+    // R6: ensureDurationFits usa startTime + trechoUsado.
+    expect(store.getProject().durationSec).toBeGreaterThanOrEqual(35);
+    // startTime negativo é clampado para 0.
+    const early = store.addAudioCue({ trackId: 'track-2', assetId, startTime: -5 });
+    expect(early!.startTime).toBe(0);
+  });
+
+  it('addAudioCue recusa asset inexistente e faixa de camada não-áudio (FR-012) sem mutar', () => {
+    const { store, assetId } = makeAudioStore();
+    expect(store.addAudioCue({ trackId: 'track-2', assetId: 'audio-999', startTime: 0 })).toBeNull();
+    // track-1 pertence à camada de FOGOS ⇒ recusa cross-type.
+    expect(store.addAudioCue({ trackId: 'track-1', assetId, startTime: 0 })).toBeNull();
+    expect(store.getProject().audioCues ?? []).toHaveLength(0);
+    // E o inverso: fogos em faixa de camada de áudio também é recusado.
+    expect(
+      store.addCue({ trackId: 'track-2', type: 'peony', colorPalette: 'authentic', startTime: 0 })
+    ).toBeNull();
+  });
+
+  it('moveAudioCue respeita ocupação exclusiva com encaixe flush e recusa faixa de outro tipo', () => {
+    const { store, assetId } = makeAudioStore();
+    store.addAudioCue({ trackId: 'track-2', assetId, startTime: 0 }); // [0..10]
+    store.addAudioCue({ trackId: 'track-2', assetId, startTime: 20 }); // [20..30]
+
+    // Move o bloco de 20s para 8s (colide com [0..10]) ⇒ encaixa à direita (flush 10).
+    const moved = store.moveAudioCue('acue-2', 'track-2', 8);
+    expect(moved).not.toBeNull();
+    expect(moved!.startTime).toBe(10);
+
+    // Movimento para faixa de camada de fogos ⇒ recusa cross-type, cue intacto.
+    const before = { ...store.getProject().audioCues![1] };
+    store.moveAudioCue('acue-2', 'track-1', 40);
+    expect(store.getProject().audioCues![1].trackId).toBe(before.trackId);
+  });
+
+  it('findAudioTrackForDrop encaixa na primeira faixa livre da camada e cria faixa quando necessário (sem pular camadas)', () => {
+    const { store, assetId } = makeAudioStore();
+    // Camada de áudio = layer-2 com track-2 ocupada em [0..10].
+    store.addAudioCue({ trackId: 'track-2', assetId, startTime: 0 });
+
+    // Slot livre ⇒ reusa track-2.
+    const free = store.findAudioTrackForDrop('layer-2', 30, 5);
+    expect(free.trackId).toBe('track-2');
+    expect(free.createdNewTrack).toBe(false);
+
+    // Colisão em layer-2 ⇒ cria NOVA faixa dentro da MESMA camada (nunca layer-1).
+    const collision = store.findAudioTrackForDrop('layer-2', 5, 5);
+    expect(collision.layerId).toBe('layer-2');
+    expect(collision.createdNewTrack).toBe(true);
+    expect(collision.trackId).not.toBe('track-2');
+    expect(store.getTracksInLayer('layer-2')).toHaveLength(2);
+  });
+
+  it('duplicateAudioCue preserva asset/trecho e removeAudioCue remove; ids desconhecidos são no-op', () => {
+    const { store, assetId } = makeAudioStore();
+    const cue = store.addAudioCue({ trackId: 'track-2', assetId, startTime: 4 });
+    const dup = store.duplicateAudioCue(cue!.id);
+    expect(dup).not.toBeNull();
+    expect(dup!.id).not.toBe(cue!.id);
+    expect(dup!.assetId).toBe(assetId);
+    expect(dup!.trimStartSec).toBe(0);
+    expect(dup!.trimEndSec).toBe(10);
+    expect(dup!.startTime).toBeGreaterThan(cue!.startTime); // não sobrepõe o original
+
+    expect(store.removeAudioCue(dup!.id)).toBe(true);
+    expect(store.getProject().audioCues ?? []).toHaveLength(1);
+    expect(store.removeAudioCue('acue-inexistente')).toBe(false);
+    expect(store.duplicateAudioCue('acue-inexistente')).toBeNull();
+  });
+
+  it('resizeAudioCueTrim clampa em [0, durationSec] impedindo cruzamento, inversão e trecho nulo (FR-009)', () => {
+    const { store, assetId } = makeAudioStore();
+    const cue = store.addAudioCue({ trackId: 'track-2', assetId, startTime: 0 });
+
+    // Inversão ⇒ segmento válido mínimo dentro da duração.
+    const inverted = store.resizeAudioCueTrim(cue!.id, 8, 2);
+    expect(inverted!.trimStartSec).toBeGreaterThanOrEqual(0);
+    expect(inverted!.trimEndSec - inverted!.trimStartSec).toBeGreaterThanOrEqual(
+      SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC - 1e-9
+    );
+    expect(inverted!.trimEndSec).toBeLessThanOrEqual(10);
+
+    // Fora dos limites ⇒ clampado integralmente.
+    const beyond = store.resizeAudioCueTrim(cue!.id, -5, 999);
+    expect(beyond!.trimStartSec).toBe(0);
+    expect(beyond!.trimEndSec).toBe(10);
+
+    // Trecho menor que o mínimo ⇒ expandido sem cruzar limites.
+    const tiny = store.resizeAudioCueTrim(cue!.id, 9.99, 10);
+    expect(tiny!.trimEndSec - tiny!.trimStartSec).toBeGreaterThanOrEqual(
+      SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC - 1e-9
+    );
+
+    // Asset não existe ⇒ no-op.
+    expect(store.resizeAudioCueTrim('acue-inexistente', 0, 1)).toBeNull();
+  });
+});
