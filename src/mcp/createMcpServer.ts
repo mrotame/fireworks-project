@@ -54,7 +54,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Catálogo Pirotécnico do PyroLab',
       description:
-        'Catálogo completo dos 17 tipos de fogos, 9 paletas químicas, perfis de tempo, limites de coordenadas e orientações coreográficas do PyroLab.',
+        'Catálogo completo dos 17 tipos de fogos, 11 paletas de cor, perfis de tempo, limites de coordenadas e orientações coreográficas do PyroLab.',
       mimeType: 'application/json',
     },
     async () => ({
@@ -140,7 +140,7 @@ export function createPyroLabMcpServer(
                 moodText,
                 '',
                 'Siga este fluxo recomendado:',
-                '1. Consulte get_pyrolab_catalog para conferir os 17 tipos de fogos, 9 paletas químicas, tempos de subida e limites do céu.',
+                '1. Consulte get_pyrolab_catalog para conferir os 17 tipos de fogos, 11 paletas de cor, tempos de subida e limites do céu.',
                 '2. Crie o projeto com create_show definindo título, duração, cenário ("black" ou "night-beach"), launchDepthCm opcional (escala 1:10 em cm: 250..100000) e camadas temáticas claras (ex.: Abertura, Ato Principal, Respiro, Gran Finale).',
                 '3. Componha os atos combinando compose_choreography (salvo, fan, wave, symmetric_pair, rhythm, finale — podendo definir layerLaunchDepthCm por ato para múltiplos planos de profundidade!) e add_cues (usando burstTime para explosões sincronizadas e customAfterglowSec para efeitos dramáticos em câmera lenta).',
                 '4. Execute inspect_show e diagnose_show para revisar equilíbrio horizontal, lacunas, acúmulos e silêncio final; ajuste o que melhorar a coreografia.',

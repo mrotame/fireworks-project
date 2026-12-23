@@ -81,10 +81,10 @@ http://127.0.0.1:47822/mcp
 ### Fluxo A — Arquivos `.fw` Locais (100% Offline / Universal)
 
 - Peça à IA para criar um show (ex.: *"Crie um show de 45s na Praia à Noite com minas na beira-mar a 920 cm, atos principais a 1600 cm e gran finale em alto-mar a 2800 cm"*).
-- A IA consulta o catálogo (17 tipos de fogos, 11 paletas de cor, cenários 3D `black` / `night-beach`, câmera 3D, limites de trajetória `launchX`/`launchAngleDeg`, balanço lateral `swayIntensity` e profundidade de disparo em `cm` na escala `1:10` de `250` a `100000 cm`, incluindo horizonte e lançamentos atrás da curvatura da Terra), monta camadas temáticas com profundidades próprias opcionais (`manage_layer` `action="set_launch_depth"` ou `layerLaunchDepthCm` em `compose_choreography`) e faixas livres de sobreposição, roda `diagnose_show` para checar qualidade coreográfica e **pergunta onde salvar** antes de gravar o arquivo `.fw` v6.
+- A IA consulta o catálogo (17 tipos de fogos, 11 paletas de cor, cenários 3D `black` / `night-beach`, câmera 3D, limites de trajetória `launchX`/`launchAngleDeg`, balanço lateral `swayIntensity` e profundidade de disparo em `cm` na escala `1:10` de `250` a `100000 cm`, incluindo horizonte e lançamentos atrás da curvatura da Terra), monta camadas temáticas com profundidades próprias opcionais (`manage_layer` `action="set_launch_depth"` ou `layerLaunchDepthCm` em `compose_choreography`) e faixas livres de sobreposição, roda `diagnose_show` para checar qualidade coreográfica e **pergunta onde salvar** antes de gravar o arquivo `.fw` v7.
 - **Segurança de disco**: leitura e escrita são estritamente limitadas à extensão `.fw`, exigem destino explícito e recusam sobrescrever arquivos existentes sem confirmação explícita (`overwrite: true`).
 - Abra o arquivo no PyroLab pelo menu **`Arquivo ▾` → `Abrir existente…`** ou **arrastando e soltando o arquivo `.fw` diretamente sobre a janela do planejador**.
-- Também é possível pedir à IA para abrir qualquer `.fw` existente (v1 a v6) e ajustar apenas partes específicas — incluindo cenário 3D, pose de câmera, profundidade padrão do projeto (`update_show_settings.launchDepthCm`, ou `null` para automático do cenário), profundidade individual por camada (`manage_layer` `set_launch_depth`, ou `null` para herdar do projeto), ponto de partida horizontal, ângulo de disparo (`-60°..+60°`) e balanço lateral (`0..1`) — preservando 100% do restante.
+- Também é possível pedir à IA para abrir qualquer `.fw` existente (v1 a v7) e ajustar apenas partes específicas — incluindo cenário 3D, pose de câmera, profundidade padrão do projeto (`update_show_settings.launchDepthCm`, ou `null` para automático do cenário), profundidade individual por camada (`manage_layer` `set_launch_depth`, ou `null` para herdar do projeto), ponto de partida horizontal, ângulo de disparo (`-60°..+60°`) e balanço lateral (`0..1`) — preservando 100% do restante.
 
 ### Fluxo B — Sincronização ao Vivo Opcional (`127.0.0.1`)
 
@@ -103,6 +103,6 @@ Desligada por padrão (zero chamadas de rede quando desconectado). Quando quiser
 
 ## 4. Superfície MCP Exposta
 
-- **17 Tools**: `get_pyrolab_catalog`, `create_show`, `open_fw_show`, `save_fw_show`, `update_show_settings`, `manage_layer`, `manage_track`, `add_cues`, `update_cues`, `remove_cues`, `compose_choreography`, `inspect_show`, `diagnose_show`, `get_live_bridge_status`, `sync_to_browser`, `pull_from_browser`, `control_browser_preview`.
+- **18 Tools**: `get_pyrolab_catalog`, `create_show`, `open_fw_show`, `save_fw_show`, `update_show_settings`, `manage_layer`, `duplicate_layer`, `manage_track`, `add_cues`, `update_cues`, `remove_cues`, `compose_choreography`, `inspect_show`, `diagnose_show`, `get_live_bridge_status`, `sync_to_browser`, `pull_from_browser`, `control_browser_preview`.
 - **2 Resources**: `pyrolab://catalog`, `pyrolab://show/current`.
 - **1 Prompt guiado**: `create_custom_fireworks_show`.
