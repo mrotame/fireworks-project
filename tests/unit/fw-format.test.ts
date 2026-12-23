@@ -167,7 +167,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const headerView = new DataView(buf);
 
     expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('PYFW');
-    expect(headerView.getUint16(4, true)).toBe(6);
+    expect(headerView.getUint16(4, true)).toBe(7);
     const n = bytes.length;
     expect(
       String.fromCharCode(bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1])
@@ -217,9 +217,9 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     });
 
-    // Re-saving upgrades cleanly to v6
+    // Re-saving upgrades cleanly to v7
     const reEncoded = encodeFwFile(decoded);
-    expect(new DataView(reEncoded).getUint16(4, true)).toBe(6);
+    expect(new DataView(reEncoded).getUint16(4, true)).toBe(7);
     expect(decodeFwFile(reEncoded)).toEqual(decoded);
   });
 
@@ -307,7 +307,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     p.cues[3].swayIntensity = 1;
 
     const encoded = encodeFwFile(p);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(6);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(7);
     const decoded = decodeFwFile(encoded);
 
     expect(decoded.cues[2].launchX).toBe(0.22);
@@ -350,7 +350,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     };
 
     const encodedBeach = encodeFwFile(beachShow);
-    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(6);
+    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(7);
     const decodedBeach = decodeFwFile(encodedBeach);
     expect(decodedBeach).toEqual(beachShow);
     expect(decodedBeach.settings.scenario).toBe('night-beach');
@@ -507,7 +507,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     delete show.layers[1].launchDepthCm;
 
     const encoded = encodeFwFile(show);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(6);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(7);
     const decoded = decodeFwFile(encoded);
     expect(decoded).toEqual(show);
     expect(decoded.settings.launchDepthCm).toBe(1850.5);
@@ -609,7 +609,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     expect(decodedV5.settings.scenario).toBe('night-beach');
     expect(decodedV5.settings.launchDepthCm).toBeUndefined();
     expect(decodedV5.layers[0].launchDepthCm).toBeUndefined();
-    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(6);
+    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(7);
 
     // v5 with reserved settings bit 0x20 rejected as INVALID_DATA
     try {
@@ -665,7 +665,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     expect(decoded.cues).toHaveLength(2005);
     expect(decoded.cues[2004].id).toBe('cue-big-2004');
     expect(decoded.cues[2004].seed).toBe(1 + (2004 % SHOW_LIMITS.MAX_SEED));
-    // v6 adapter persists only the first selected id (wire unchanged until T023).
+    // v7 persists the full multi-selection list (FR-013 / T023).
     expect(decoded.view.selectedCueIds).toEqual(['cue-big-2004']);
   });
 
@@ -674,5 +674,166 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       'reveillon-copacabana-2026.fw'
     );
     expect(buildFwFilename('   ')).toBe('show-pyrolab.fw');
+  });
+
+  /**
+   * Handcrafts a minimal valid .fw buffer for versions 2..7 (extending the
+   * buildLegacyV1Buffer pattern per contracts/fw-format-v7.md test matrix —
+   * there are no .fw fixture files in the repository). The selection slot
+   * follows the version: v2–v6 store one legacy id string; v7 stores
+   * activeLayerId + uint16 count + N cue id strings (in-place replacement).
+   */
+  function buildVersionBuffer(
+    version: number,
+    opts: {
+      selectedRaw?: string; // v2–v6 single selection slot
+      activeLayerRaw?: string; // v7 active tab ('' allowed)
+      selectedIds?: string[]; // v7 multi-selection
+      withCue?: boolean;
+    } = {}
+  ): ArrayBuffer {
+    const enc = new TextEncoder();
+    const chunks: number[] = [];
+    const u8 = (v: number) => chunks.push(v & 0xff);
+    const u16 = (v: number) => chunks.push(v & 0xff, (v >>> 8) & 0xff);
+    const u32 = (v: number) =>
+      chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+    const f64 = (v: number) => {
+      const tmp = new ArrayBuffer(8);
+      new DataView(tmp).setFloat64(0, v, true);
+      chunks.push(...new Uint8Array(tmp));
+    };
+    const str = (s: string) => {
+      const b = enc.encode(s);
+      u16(b.length);
+      chunks.push(...b);
+    };
+
+    str(`Show v${version}`);
+    str('2026-12-23T00:00:00.000Z');
+    str('2026-12-23T00:00:00.000Z');
+    f64(30);
+    u8(0x08); // snap=1
+    f64(0);
+    f64(64);
+    u16(256);
+    if (version >= 7) {
+      str(opts.activeLayerRaw ?? '');
+      const ids = opts.selectedIds ?? [];
+      u16(ids.length);
+      for (const id of ids) str(id);
+    } else {
+      str(opts.selectedRaw ?? '');
+    }
+    if (version >= 5) {
+      u8(0); // scenario black; no camera/depth flags set
+    }
+    u16(1); // 1 layer
+    str('layer-1');
+    str('Camada 1');
+    u8(0x02); // visible
+    u16(1); // 1 track
+    str('track-1');
+    u16(0);
+    str('Faixa 1');
+    u32(opts.withCue ? 1 : 0);
+    if (opts.withCue) {
+      str('cue-x');
+      u16(0);
+      u8(1); // chrysanthemum
+      u8(1); // gold (<= LEGACY_MAX_COLOR_CODE for every version)
+      f64(1.5);
+      f64(0.5);
+      f64(0.4);
+      if (version >= 3) u32(4321); // explicit seed from v3 on
+      u8(0); // no custom cue flags
+    }
+
+    const payload = new Uint8Array(chunks);
+    const out = new Uint8Array(16 + payload.length + 4);
+    out.set([0x50, 0x59, 0x46, 0x57], 0);
+    const hv = new DataView(out.buffer);
+    hv.setUint16(4, version, true);
+    hv.setUint16(6, 0, true);
+    hv.setUint32(8, payload.length, true);
+    out.set(payload, 16);
+    hv.setUint32(
+      12,
+      computeCrc32([out.subarray(4, 12), out.subarray(16, 16 + payload.length)]),
+      true
+    );
+    out.set([0x46, 0x57, 0x45, 0x4e], 16 + payload.length);
+    return out.buffer;
+  }
+
+  it('decodes synthetic v2–v6 buffers with the legacy single-selection slot and upgrades cleanly to v7 (FR-025 matrix)', () => {
+    for (const version of [2, 3, 4, 5, 6]) {
+      const withSel = decodeFwFile(
+        buildVersionBuffer(version, { selectedRaw: 'cue-x', withCue: true })
+      );
+      expect(withSel.cues).toHaveLength(1);
+      // Legacy single selection becomes a list of exactly 1 element.
+      expect(withSel.view.selectedCueIds).toEqual(['cue-x']);
+
+      const noSel = decodeFwFile(buildVersionBuffer(version, {}));
+      // '' selection decodes to an empty list (no selection).
+      expect(noSel.view.selectedCueIds).toEqual([]);
+
+      // Re-saving upgrades the legacy file cleanly to v7.
+      expect(new DataView(encodeFwFile(withSel)).getUint16(4, true)).toBe(7);
+      expect(decodeFwFile(encodeFwFile(withSel))).toEqual(withSel);
+    }
+  });
+
+  it('round-trips v7 activeLayerId + multi-selection and tolerates empty/unknown values (FR-013/FR-024)', () => {
+    const show = makeRichV2Project();
+    show.view.activeLayerId = 'layer-2';
+    // Stable order preserved; last element = primary selection.
+    show.view.selectedCueIds = ['cue-3', 'cue-1'];
+
+    const buf = encodeFwFile(show);
+    expect(new DataView(buf).getUint16(4, true)).toBe(7);
+    const decoded = decodeFwFile(buf);
+    expect(decoded.view.activeLayerId).toBe('layer-2');
+    expect(decoded.view.selectedCueIds).toEqual(['cue-3', 'cue-1']);
+    expect(decoded).toEqual(show);
+
+    // Empty selection + absent active layer: '' stays undefined — the runtime
+    // fallback (getActiveLayerId/resolveActiveLayer) resolves to the FIRST
+    // canonical layer, per the spec edge case.
+    const bare = makeRichV2Project();
+    delete bare.view.activeLayerId;
+    bare.view.selectedCueIds = [];
+    const decodedBare = decodeFwFile(encodeFwFile(bare));
+    expect(decodedBare.view.activeLayerId).toBeUndefined();
+    expect(decodedBare.view.selectedCueIds).toEqual([]);
+    expect(decodedBare).toEqual(bare);
+
+    // Unknown active layer id on the wire → undefined (never crashes decode).
+    const ghost = decodeFwFile(
+      buildVersionBuffer(7, { activeLayerRaw: 'ghost-layer', withCue: true })
+    );
+    expect(ghost.view.activeLayerId).toBeUndefined();
+
+    // Unknown selection ids are tolerated — filtered at render time, not at
+    // decode (FR-013 contract row 7).
+    const oddSel = decodeFwFile(
+      buildVersionBuffer(7, {
+        activeLayerRaw: '',
+        selectedIds: ['cue-x', 'ghost-cue'],
+        withCue: true,
+      })
+    );
+    expect(oddSel.view.selectedCueIds).toEqual(['cue-x', 'ghost-cue']);
+
+    // CRC + sentinel integrity for a v7 file (single-bit corruption rejected).
+    const corrupted = new Uint8Array(buf);
+    corrupted[24] ^= 0x01;
+    try {
+      decodeFwFile(corrupted.buffer);
+      expect.unreachable();
+    } catch (err) {
+      expect((err as FwFileError).code).toBe('CHECKSUM_MISMATCH');
+    }
   });
 });

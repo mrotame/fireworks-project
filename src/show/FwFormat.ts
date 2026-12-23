@@ -32,6 +32,7 @@ const FORMAT_VERSION_V3 = 3;
 const FORMAT_VERSION_V4 = 4;
 const FORMAT_VERSION_V5 = 5;
 const FORMAT_VERSION_V6 = 6;
+const FORMAT_VERSION_V7 = 7;
 const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
 const SENTINEL_SIZE = 4;
@@ -397,8 +398,18 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   payload.writeFloat64(project.view.playheadSec);
   payload.writeFloat64(project.view.zoomPxPerSec);
   payload.writeUint16(timelineHeightPx);
-  // T003 adapter (v6 wire unchanged until T023): v6 only stores one selected cue id.
-  payload.writeString(project.view.selectedCueIds[0] ?? '');
+  // v7 (feature 012 / T023): the single `selectedCueId` string is replaced IN
+  // PLACE (contracts/fw-format-v7.md) by `activeLayerId` ('' = undefined →
+  // runtime fallback: first canonical layer) + a uint16 count + N cue id
+  // strings (multi-selection, FR-013). Unknown selection ids are tolerated —
+  // they are filtered at render time, not here.
+  payload.writeString(project.view.activeLayerId ?? '');
+  const selectedCount = project.view.selectedCueIds.length;
+  assertData(selectedCount <= 0xffff);
+  payload.writeUint16(selectedCount);
+  for (const cueId of project.view.selectedCueIds) {
+    payload.writeString(cueId);
+  }
   payload.writeUint8(scenarioCode);
   if (customCamera !== undefined) {
     payload.writeFloat64(customCamera.x);
@@ -526,7 +537,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   out[3] = MAGIC[3];
 
   // Header metadata bytes 4..11
-  headerView.setUint16(4, FORMAT_VERSION_V6, true);
+  headerView.setUint16(4, FORMAT_VERSION_V7, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -682,11 +693,13 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V4
     | typeof FORMAT_VERSION_V5
     | typeof FORMAT_VERSION_V6
+    | typeof FORMAT_VERSION_V7
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
   const hasV4Fields = version >= FORMAT_VERSION_V4;
   const hasV5Fields = version >= FORMAT_VERSION_V5;
   const hasV6Fields = version >= FORMAT_VERSION_V6;
+  const hasV7Fields = version >= FORMAT_VERSION_V7;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -704,7 +717,21 @@ function decodePayloadV2OrHigher(
   const playheadSec = reader.readFloat64();
   const zoomPxPerSec = reader.readFloat64();
   const timelineHeightPx = reader.readUint16();
-  const selectedCueRaw = reader.readString();
+  // v7 replaces the single selection string IN PLACE (contracts/fw-format-v7.md):
+  // `activeLayerId` ('' = undefined) + uint16 count + N cue id strings.
+  // Versions 2–6 keep reading one legacy `selectedCueId` string at this slot.
+  let legacySelectedCueRaw = '';
+  let wireActiveLayerId: string | null = null;
+  const wireSelectedCueIds: string[] = [];
+  if (hasV7Fields) {
+    wireActiveLayerId = reader.readString();
+    const selectionCount = reader.readUint16();
+    for (let i = 0; i < selectionCount; i++) {
+      wireSelectedCueIds.push(reader.readString());
+    }
+  } else {
+    legacySelectedCueRaw = reader.readString();
+  }
 
   let scenario: ScenarioId = DEFAULT_SCENARIO_ID;
   let camera: CameraPose | undefined;
@@ -907,11 +934,28 @@ function decodePayloadV2OrHigher(
   // Must consume payload completely with zero trailing junk bytes
   assertData(reader.remaining() === 0);
 
-  // T003 adapter: v6 stores a single selected cue id → [raw] or [] (wire bytes unchanged).
-  const selectedCueIds: string[] = [];
-  if (selectedCueRaw.length > 0) {
-    assertData(cueIds.has(selectedCueRaw));
-    selectedCueIds.push(selectedCueRaw);
+  // Selection resolution (v7 wire read above): multi-selection ids are taken
+  // verbatim — unknown ids are tolerated and filtered at render time, never
+  // rejected here. Legacy versions 2–6 keep the single-id adapter: [raw] or
+  // [], with existence still asserted (unchanged semantics).
+  let selectedCueIds: string[];
+  if (hasV7Fields) {
+    selectedCueIds = wireSelectedCueIds;
+  } else {
+    selectedCueIds = [];
+    if (legacySelectedCueRaw.length > 0) {
+      assertData(cueIds.has(legacySelectedCueRaw));
+      selectedCueIds.push(legacySelectedCueRaw);
+    }
+  }
+
+  // v7 active tab: '' or an id that does not exist in the decoded layer set
+  // stays undefined — the runtime fallback (ShowStore.getActiveLayerId /
+  // TimelineView.resolveActiveLayer) resolves it to the FIRST canonical
+  // layer, exactly as the spec edge case requires.
+  let activeLayerId: string | undefined;
+  if (hasV7Fields && wireActiveLayerId !== null && wireActiveLayerId.length > 0) {
+    if (layerIds.has(wireActiveLayerId)) activeLayerId = wireActiveLayerId;
   }
 
   return {
@@ -937,6 +981,7 @@ function decodePayloadV2OrHigher(
       zoomPxPerSec,
       snapEnabled: (boolFlags & FLAG_SNAP) !== 0,
       selectedCueIds,
+      ...(activeLayerId !== undefined ? { activeLayerId } : {}),
       timelineHeightPx,
     },
   };
@@ -971,7 +1016,8 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
     version !== FORMAT_VERSION_V3 &&
     version !== FORMAT_VERSION_V4 &&
     version !== FORMAT_VERSION_V5 &&
-    version !== FORMAT_VERSION_V6
+    version !== FORMAT_VERSION_V6 &&
+    version !== FORMAT_VERSION_V7
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',

@@ -237,7 +237,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Abrir Show .fw',
       description:
-        'Lê um arquivo .fw (v1, v2, v3, v4, v5 ou v6) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera e profundidades de projeto/camadas) e retorna o resumo completo.',
+        'Lê um arquivo .fw (v1 a v7) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera, profundidades de projeto/camadas, aba ativa e seleção múltipla) e retorna o resumo completo.',
       inputSchema: {
         filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw existente'),
       },
@@ -269,7 +269,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Salvar Show em Arquivo .fw',
       description:
-        'Salva o rascunho ativo em um arquivo nativo .fw v6 (com cenário 3D, câmera, profundidade de disparo do projeto e por camada em cm 1:10, seeds, cores livres e trajetória/balanço). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
+        'Salva o rascunho ativo em um arquivo nativo .fw v7 (com cenário 3D, câmera, profundidade de disparo do projeto e por camada em cm 1:10, seeds, cores livres, trajetória/balanço, aba ativa e seleção múltipla). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
       inputSchema: {
         filePath: z
           .string()
