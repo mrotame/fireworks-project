@@ -33,7 +33,7 @@ import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
 import { CameraController3D } from './ui/CameraController3D';
 import { FileDropOverlay } from './ui/FileDropOverlay';
 import { CueContextMenu } from './ui/CueContextMenu';
-import { LaunchDepthOverlay } from './ui/LaunchDepthOverlay';
+import { DepthDragTarget, LaunchDepthOverlay } from './ui/LaunchDepthOverlay';
 import {
   McpBridgeClient,
   PreviewCommandAction,
@@ -82,6 +82,103 @@ const store = new ShowStore();
 const undoHistory = new UndoHistory();
 const toast = new ToastOverlay();
 const escGuard = new DoubleEscGuard();
+
+// ---------------------------------------------------------------------------
+// Feature 012 / T013 — Global undo capture wiring (FR-007..FR-009, R2).
+// Every planner edit entry point converges on the store mutators wired in
+// this file. Continuous streams (drags, sliders, color pickers) invoke their
+// callbacks per pointer movement; the flag below ensures only the FIRST
+// mutation of a gesture captures the pre-mutation state, and it re-arms on
+// pointerup/pointercancel/keyup so each new gesture captures exactly once.
+// Pure view state (playhead, zoom, snap, timeline height, active tab) is
+// never captured here (FR-009).
+let gestureCaptureDone = false;
+
+function resetGestureCapture(): void {
+  gestureCaptureDone = false;
+}
+
+window.addEventListener('pointerdown', resetGestureCapture);
+window.addEventListener('pointerup', resetGestureCapture);
+window.addEventListener('pointercancel', resetGestureCapture);
+window.addEventListener('keyup', resetGestureCapture);
+
+/** Captures the pre-mutation state once per UI edit gesture. */
+function captureGestureEdit(label: string): boolean {
+  if (gestureCaptureDone) return false;
+  undoHistory.capture(store.getProject(), label);
+  gestureCaptureDone = true;
+  return true;
+}
+
+/** Discards an orphaned capture when the mutation turned out to be a no-op,
+ * re-arming the flag so the next real change of the same gesture captures. */
+function discardGestureCapture(captured: boolean): void {
+  if (!captured) return;
+  undoHistory.undo();
+  gestureCaptureDone = false;
+}
+
+function findCueById(cueId: string): ShowCue | null {
+  return store.getProject().cues.find((c) => c.id === cueId) ?? null;
+}
+
+function editCueColor(
+  cueId: string,
+  colorPalette: ColorPaletteId,
+  customColorHex?: string
+): void {
+  const cue = findCueById(cueId);
+  if (!cue) return;
+  if (
+    cue.colorPalette === colorPalette &&
+    (colorPalette !== 'custom' || cue.customColorHex === customColorHex)
+  ) {
+    return; // Sem mudança real → nem captura nem muta.
+  }
+  const captured = captureGestureEdit('alterar cor');
+  if (!store.updateCue(cueId, { colorPalette, customColorHex })) {
+    discardGestureCapture(captured);
+  }
+}
+
+function editCueSeed(cueId: string, seed: number): void {
+  const cue = findCueById(cueId);
+  if (!cue || cue.seed === seed) return;
+  const captured = captureGestureEdit('alterar seed');
+  if (!store.updateCue(cueId, { seed })) discardGestureCapture(captured);
+}
+
+function editCueLaunchX(cueId: string, launchX: number | null): void {
+  const cue = findCueById(cueId);
+  if (!cue) return;
+  if ((cue.launchX ?? null) === (launchX ?? null)) return;
+  const captured = captureGestureEdit('definir ponto de partida');
+  if (!store.updateCue(cueId, { launchX })) discardGestureCapture(captured);
+}
+
+function editCueLaunchAngle(
+  cueId: string,
+  launchAngleDeg: number | null
+): void {
+  const cue = findCueById(cueId);
+  if (!cue) return;
+  if ((cue.launchAngleDeg ?? null) === (launchAngleDeg ?? null)) return;
+  const captured = captureGestureEdit('definir ângulo de disparo');
+  if (!store.updateCue(cueId, { launchAngleDeg })) {
+    discardGestureCapture(captured);
+  }
+}
+
+function editCueSway(cueId: string, swayIntensity: number | null): void {
+  const cue = findCueById(cueId);
+  if (!cue) return;
+  if ((cue.swayIntensity ?? null) === (swayIntensity ?? null)) return;
+  const captured = captureGestureEdit('definir balanço lateral');
+  if (!store.updateCue(cueId, { swayIntensity })) {
+    discardGestureCapture(captured);
+  }
+}
 
 new FileDropOverlay({
   isDropEnabled: () => appMode === 'builder',
@@ -263,17 +360,37 @@ const timeline = new TimelineView({
   },
   onDropNewCue: (type, colorPalette, target, startTime, cueDurationSec) => {
     const trackId = store.findTrackInLayerForDrop(target, startTime, cueDurationSec);
-    store.addCue({
-      trackId,
-      type,
-      colorPalette,
-      customColorHex: colorPalette === 'custom' ? activeCustomColorHex : undefined,
-      startTime,
-      cueDurationSec,
-    });
+    const captured = captureGestureEdit('adicionar elemento');
+    if (
+      !store.addCue({
+        trackId,
+        type,
+        colorPalette,
+        customColorHex: colorPalette === 'custom' ? activeCustomColorHex : undefined,
+        startTime,
+        cueDurationSec,
+      })
+    ) {
+      discardGestureCapture(captured);
+    }
   },
   onMoveCue: (cueId, trackId, startTime) => {
+    // Chamado pelo campo "Início" do inspetor (discreto) e pelo arraste do
+    // bloco (contínuo): a flag de gesto colapsa o arraste em UMA entrada (R2).
+    const before = findCueById(cueId);
+    if (!before) return;
+    const prevTrackId = before.trackId;
+    const prevStart = before.startTime;
+    const captured = captureGestureEdit('mover elemento');
     store.moveCueNonOverlapping(cueId, trackId, startTime);
+    const after = findCueById(cueId);
+    if (
+      captured &&
+      (!after ||
+        (after.trackId === prevTrackId && after.startTime === prevStart))
+    ) {
+      discardGestureCapture(true);
+    }
   },
   onMoveCues: (cueIds, deltaSec) => {
     store.moveCues(cueIds, deltaSec);
@@ -282,25 +399,53 @@ const timeline = new TimelineView({
     undoHistory.capture(store.getProject(), label);
   },
   onChangeCuePeak: (cueId, nextAscentSec) => {
+    const before = findCueById(cueId);
+    if (!before) return;
+    const prevAscent = before.customAscentSec;
+    const prevAfterglow = before.customAfterglowSec;
+    const captured = captureGestureEdit('ajustar pico de explosão');
     store.updateCuePeak(cueId, nextAscentSec);
+    const after = findCueById(cueId);
+    if (
+      captured &&
+      (!after ||
+        (after.customAscentSec === prevAscent &&
+          after.customAfterglowSec === prevAfterglow))
+    ) {
+      discardGestureCapture(true);
+    }
   },
   onResizeCueDuration: (cueId, nextTotalSec, peakRatio) => {
+    const before = findCueById(cueId);
+    if (!before) return;
+    const prevAscent = before.customAscentSec;
+    const prevAfterglow = before.customAfterglowSec;
+    const captured = captureGestureEdit('redimensionar elemento');
     store.resizeCueDuration(cueId, nextTotalSec, peakRatio);
+    const after = findCueById(cueId);
+    if (
+      captured &&
+      (!after ||
+        (after.customAscentSec === prevAscent &&
+          after.customAfterglowSec === prevAfterglow))
+    ) {
+      discardGestureCapture(true);
+    }
   },
   onCueStartRejected: () => {
     toast.showToast('Horário ocupado por outro bloco nesta faixa.');
   },
   onChangeCueColor: (cueId, colorPalette, customColorHex) => {
-    store.updateCue(cueId, { colorPalette, customColorHex });
+    editCueColor(cueId, colorPalette, customColorHex);
   },
   onChangeCueLaunchX: (cueId, launchX) => {
-    store.updateCue(cueId, { launchX });
+    editCueLaunchX(cueId, launchX);
   },
   onChangeCueLaunchAngle: (cueId, launchAngleDeg) => {
-    store.updateCue(cueId, { launchAngleDeg });
+    editCueLaunchAngle(cueId, launchAngleDeg);
   },
   onChangeCueSway: (cueId, swayIntensity) => {
-    store.updateCue(cueId, { swayIntensity });
+    editCueSway(cueId, swayIntensity);
   },
   onOpenCueContextMenu: (cueId, clientX, clientY) => {
     if (appMode !== 'builder') return;
@@ -317,10 +462,14 @@ const timeline = new TimelineView({
     syncBuilderSkyToPlayhead(true);
   },
   onDuplicateCue: (cueId, cueDurationSec) => {
-    store.duplicateCue(cueId, cueDurationSec);
+    const captured = captureGestureEdit('duplicar elemento');
+    if (!store.duplicateCue(cueId, cueDurationSec)) {
+      discardGestureCapture(captured);
+    }
   },
   onDeleteCue: (cueId) => {
-    store.removeCue(cueId);
+    const captured = captureGestureEdit('excluir elemento');
+    if (!store.removeCue(cueId)) discardGestureCapture(captured);
   },
   onScrubPlayhead: (timeSec) => {
     previewOverrideCueId = null;
@@ -345,19 +494,36 @@ const timeline = new TimelineView({
     store.updateView({ snapEnabled });
   },
   onAddLayer: () => {
-    store.addLayer();
+    const captured = captureGestureEdit('adicionar camada');
+    if (!store.addLayer()) discardGestureCapture(captured);
   },
   onRenameLayer: (layerId, name) => {
-    store.renameLayer(layerId, name);
+    const captured = captureGestureEdit('renomear camada');
+    if (!store.renameLayer(layerId, name)) discardGestureCapture(captured);
   },
   onToggleLayerCollapsed: (layerId) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer) return;
+    captureGestureEdit(layer.collapsed ? 'expandir camada' : 'recolher camada');
     store.toggleLayerCollapsed(layerId);
   },
   onToggleLayerVisible: (layerId) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer) return;
+    captureGestureEdit(layer.visible ? 'ocultar camada' : 'mostrar camada');
     store.toggleLayerVisible(layerId);
   },
   onChangeLayerLaunchDepth: (layerId, depthCm) => {
-    store.setLayerLaunchDepth(layerId, depthCm);
+    const layer = store.getLayerById(layerId);
+    if (!layer) return;
+    const captured = captureGestureEdit(
+      depthCm === null
+        ? 'herdar profundidade da camada'
+        : `definir profundidade de "${layer.name}"`
+    );
+    if (!store.setLayerLaunchDepth(layerId, depthCm)) {
+      discardGestureCapture(captured);
+    }
   },
   onStartVisualLayerDepthDrag: (layerId) => {
     const layer = store.getLayerById(layerId);
@@ -373,7 +539,8 @@ const timeline = new TimelineView({
     if (!layer) return;
     const cueCount = store.getLayerCueCount(layerId);
     if (cueCount === 0) {
-      store.removeLayer(layerId, false);
+      const captured = captureGestureEdit('excluir camada');
+      if (!store.removeLayer(layerId, false)) discardGestureCapture(captured);
       return;
     }
     const trackCount = store.getTracksInLayer(layerId).length;
@@ -385,21 +552,26 @@ const timeline = new TimelineView({
         'Cancelar'
       )
       .then((ok) => {
-        if (ok) store.removeLayer(layerId, true);
+        if (!ok) return;
+        const captured = captureGestureEdit('excluir camada');
+        if (!store.removeLayer(layerId, true)) discardGestureCapture(captured);
       });
   },
   onAddTrack: (layerId) => {
-    store.addTrack(layerId);
+    const captured = captureGestureEdit('adicionar faixa');
+    if (!store.addTrack(layerId)) discardGestureCapture(captured);
   },
   onRenameTrack: (trackId, name) => {
-    store.renameTrack(trackId, name);
+    const captured = captureGestureEdit('renomear faixa');
+    if (!store.renameTrack(trackId, name)) discardGestureCapture(captured);
   },
   onRemoveTrack: (trackId) => {
     const track = store.getTrackById(trackId);
     if (!track) return;
     const cueCount = store.getTrackCueCount(trackId);
     if (cueCount === 0) {
-      store.removeTrack(trackId, false);
+      const captured = captureGestureEdit('excluir faixa');
+      if (!store.removeTrack(trackId, false)) discardGestureCapture(captured);
       return;
     }
     void toast
@@ -410,11 +582,18 @@ const timeline = new TimelineView({
         'Cancelar'
       )
       .then((ok) => {
-        if (ok) store.removeTrack(trackId, true);
+        if (!ok) return;
+        const captured = captureGestureEdit('excluir faixa');
+        if (!store.removeTrack(trackId, true)) discardGestureCapture(captured);
       });
   },
   onChangeDuration: (durationSec) => {
+    const prev = store.getProject().durationSec;
+    const captured = captureGestureEdit('alterar duração do show');
     store.setDuration(durationSec);
+    if (captured && store.getProject().durationSec === prev) {
+      discardGestureCapture(true);
+    }
   },
   onResizeTimelineHeight: (heightPx, commit) => {
     currentTimelineHeightPx = heightPx;
@@ -430,38 +609,48 @@ const timeline = new TimelineView({
 const cueContextMenu = new CueContextMenu({
   getCue: (cueId) => store.getProject().cues.find((c) => c.id === cueId) ?? null,
   onChangeType: (cueId, nextType) => {
+    const captured = captureGestureEdit('alterar tipo de fogo');
     const res = store.updateCue(cueId, { type: nextType });
-    if (!res) {
-      toast.showToast(
-        'Sem espaço livre na faixa para este tipo de fogo. Mova o próximo bloco ou escolha outro tipo.',
-        'warning',
-        3600
-      );
+    if (!res || res.type !== nextType) {
+      // Mutação recusada (sem espaço na faixa) → descarta a captura órfã.
+      discardGestureCapture(captured);
+      if (!res) {
+        toast.showToast(
+          'Sem espaço livre na faixa para este tipo de fogo. Mova o próximo bloco ou escolha outro tipo.',
+          'warning',
+          3600
+        );
+      }
       return false;
     }
-    return res.type === nextType;
+    return true;
   },
   onChangeSeed: (cueId, seed) => {
-    store.updateCue(cueId, { seed });
+    editCueSeed(cueId, seed);
   },
   onChangeColor: (cueId, palette, customColorHex) => {
-    store.updateCue(cueId, { colorPalette: palette, customColorHex });
+    editCueColor(cueId, palette, customColorHex);
   },
   onChangeLaunchX: (cueId, launchX) => {
-    store.updateCue(cueId, { launchX });
+    editCueLaunchX(cueId, launchX);
   },
   onChangeLaunchAngle: (cueId, launchAngleDeg) => {
-    store.updateCue(cueId, { launchAngleDeg });
+    editCueLaunchAngle(cueId, launchAngleDeg);
   },
   onChangeSway: (cueId, swayIntensity) => {
-    store.updateCue(cueId, { swayIntensity });
+    editCueSway(cueId, swayIntensity);
   },
   onDuplicate: (cueId) => {
-    const cue = store.getProject().cues.find((c) => c.id === cueId);
-    if (cue) store.duplicateCue(cueId, resolveCueTiming(cue).totalDurationSec);
+    const cue = findCueById(cueId);
+    if (!cue) return;
+    const captured = captureGestureEdit('duplicar elemento');
+    if (!store.duplicateCue(cueId, resolveCueTiming(cue).totalDurationSec)) {
+      discardGestureCapture(captured);
+    }
   },
   onDelete: (cueId) => {
-    store.removeCue(cueId);
+    const captured = captureGestureEdit('excluir elemento');
+    if (!store.removeCue(cueId)) discardGestureCapture(captured);
   },
   onClose: () => {
     previewOverrideCueId = null;
@@ -474,13 +663,18 @@ const skyOverlay = new SkyStageOverlay({
     store.updateView({ selectedCueIds: cueId === null ? [] : [cueId] });
   },
   onMoveCueTarget: (cueId, nx, ny) => {
-    store.updateCue(cueId, { x: nx, y: ny });
+    const cue = findCueById(cueId);
+    if (!cue || (cue.x === nx && cue.y === ny)) return;
+    const captured = captureGestureEdit('mover elemento no céu');
+    if (!store.updateCue(cueId, { x: nx, y: ny })) {
+      discardGestureCapture(captured);
+    }
   },
   onChangeCueLaunchX: (cueId, launchX) => {
-    store.updateCue(cueId, { launchX });
+    editCueLaunchX(cueId, launchX);
   },
   onChangeCueLaunchAngle: (cueId, launchAngleDeg) => {
-    store.updateCue(cueId, { launchAngleDeg });
+    editCueLaunchAngle(cueId, launchAngleDeg);
   },
   resolveCueDepth: resolveCueDepthForProject,
   resolveSkyDropDepth: resolveSkyDropDepthForProject,
@@ -494,6 +688,13 @@ const skyOverlay = new SkyStageOverlay({
 
 const settingsModal = new SettingsModal({
   onChangeProjectDepth: (depthCm) => {
+    const current = store.getProject().settings.launchDepthCm ?? null;
+    if (current === (depthCm ?? null)) return; // Sem mudança real → no-op.
+    captureGestureEdit(
+      depthCm === null
+        ? 'usar profundidade padrão'
+        : 'definir profundidade do projeto'
+    );
     store.updateSettings({ launchDepthCm: depthCm });
   },
   onStartVisualProjectDepthDrag: () => {
@@ -502,6 +703,20 @@ const settingsModal = new SettingsModal({
   },
 });
 
+// Feature 012 / T013 (FR-008/R2): a visual depth session counts as ONE undo
+// action — the first real change of the session captures once, and a net-zero
+// session (e.g. Cancelar after dragging) discards its own orphan capture.
+let depthSessionTarget: DepthDragTarget | null = null;
+let depthSessionBaselineCm: number | undefined;
+let depthSessionCapturedEntry: ReturnType<UndoHistory['peek']> = null;
+
+function readStoredDepthCm(target: DepthDragTarget): number | undefined {
+  if (target.kind === 'layer') {
+    return store.getLayerById(target.layerId)?.launchDepthCm;
+  }
+  return store.getProject().settings.launchDepthCm;
+}
+
 const launchDepthOverlay = new LaunchDepthOverlay(appEl, {
   getProject: () => store.getProject(),
   projectSurfacePointToScreen: (nx, planeZ) =>
@@ -509,6 +724,17 @@ const launchDepthOverlay = new LaunchDepthOverlay(appEl, {
   screenToLaunchDepthCm: (clientX, clientY, fallbackDepthCm) =>
     sceneRenderer.screenToLaunchDepthCm(clientX, clientY, fallbackDepthCm),
   onLiveDepthChange: (target, depthCm) => {
+    // null ≡ "herdar" (undefined) no store; igual ao atual → no-op silencioso.
+    if (readStoredDepthCm(target) === (depthCm ?? undefined)) return;
+    if (!depthSessionCapturedEntry && depthSessionTarget) {
+      undoHistory.capture(
+        store.getProject(),
+        target.kind === 'layer'
+          ? `ajustar profundidade de "${target.layerName}"`
+          : 'ajustar profundidade do projeto'
+      );
+      depthSessionCapturedEntry = undoHistory.peek();
+    }
     if (target.kind === 'layer') {
       store.setLayerLaunchDepth(target.layerId, depthCm);
     } else {
@@ -521,6 +747,17 @@ const launchDepthOverlay = new LaunchDepthOverlay(appEl, {
     } else {
       skyOverlay.refreshLayout();
       syncBuilderSkyToPlayhead(false);
+      if (depthSessionTarget && depthSessionCapturedEntry) {
+        if (readStoredDepthCm(depthSessionTarget) === depthSessionBaselineCm) {
+          // Sessão net-zero (Cancelar/voltar ao valor inicial) → sem entrada.
+          if (undoHistory.peek() === depthSessionCapturedEntry) {
+            undoHistory.undo();
+          }
+        }
+      }
+      depthSessionTarget = null;
+      depthSessionBaselineCm = undefined;
+      depthSessionCapturedEntry = null;
     }
   },
 });
@@ -544,6 +781,9 @@ function startVisualDepthDrag(
   if (cameraController.isActive()) {
     cameraController.setActive(false);
   }
+  depthSessionTarget = target;
+  depthSessionBaselineCm = readStoredDepthCm(target);
+  depthSessionCapturedEntry = null;
   launchDepthOverlay.start(target);
 }
 
@@ -567,6 +807,11 @@ const cameraController = new CameraController3D(canvas, appEl, {
     }
   },
   onCommitPose: (pose) => {
+    const currentCamera = store.getProject().settings.camera;
+    if (pose === null && currentCamera === undefined) return; // Commit redundante → no-op.
+    captureGestureEdit(
+      pose === null ? 'redefinir câmera 3D' : 'mover câmera 3D'
+    );
     store.updateSettings({ camera: pose });
   },
   onModeChange: (active, isCustom) => {
@@ -651,11 +896,19 @@ const sidebar = new Sidebar({
   },
   onToggleMute: () => {
     const muted = audio.toggleMute();
-    store.updateSettings({ muted });
+    if (muted !== store.getProject().settings.muted) {
+      captureGestureEdit(muted ? 'ativar mudo' : 'desativar mudo');
+      store.updateSettings({ muted });
+    }
     topBar.setMuted(muted);
     return muted;
   },
   onToggleWater: (enabled) => {
+    if (enabled !== store.getProject().settings.waterEnabled) {
+      captureGestureEdit(
+        enabled ? 'ativar reflexos na água' : 'desativar reflexos na água'
+      );
+    }
     sceneRenderer.setWaterEnabled(enabled);
     store.updateSettings({ waterEnabled: enabled });
   },
@@ -705,17 +958,22 @@ const sidebar = new Sidebar({
       );
       const dur = estimateTotalDuration(payload.type, picked.ny);
       const alloc = store.findTrackForSkyDrop(startTime, dur);
-      store.addCue({
-        trackId: alloc.trackId,
-        type: payload.type,
-        colorPalette: payload.color,
-        customColorHex:
-          payload.color === 'custom' ? activeCustomColorHex : undefined,
-        startTime,
-        x: picked.nx,
-        y: picked.ny,
-        cueDurationSec: dur,
-      });
+      const captured = captureGestureEdit('adicionar elemento no céu');
+      if (
+        !store.addCue({
+          trackId: alloc.trackId,
+          type: payload.type,
+          colorPalette: payload.color,
+          customColorHex:
+            payload.color === 'custom' ? activeCustomColorHex : undefined,
+          startTime,
+          x: picked.nx,
+          y: picked.ny,
+          cueDurationSec: dur,
+        })
+      ) {
+        discardGestureCapture(captured);
+      }
       if (alloc.fellBackToHiddenLayer) {
         toast.showToast(
           'Todas as camadas estavam ocultas: fogo inserido na primeira camada.',
@@ -754,6 +1012,26 @@ function syncEngineAndSidebarFromProject(): void {
   currentTimelineHeightPx = timeline.applyTimelineHeight(view.timelineHeightPx);
   syncDebugOverlayOffset();
   skyOverlay.refreshLayout();
+}
+
+/**
+ * Feature 012 / T013: reapply the presentation state derived from settings
+ * after an undo restores them (water surface, mute, camera pose). Scenario is
+ * already resynced by the store subscriber; the free 3D camera is only pulled
+ * from the restored project while it is not actively driving the view.
+ */
+function resyncSettingsSurfaceAfterUndo(): void {
+  const { settings } = store.getProject();
+  sceneRenderer.setWaterEnabled(settings.waterEnabled);
+  sidebar.setWaterEnabled(settings.waterEnabled);
+  audio.setMuted(settings.muted);
+  sidebar.setMuted(settings.muted);
+  topBar.setMuted(settings.muted);
+  if (!cameraController.isActive()) {
+    cameraController.syncFromExternalPose(settings.camera);
+    topBar.syncCameraControls(false, cameraController.isCustomPose());
+    syncSandboxCameraButtons(false, cameraController.isCustomPose());
+  }
 }
 
 function setAppMode(next: AppMode): void {
@@ -1328,18 +1606,34 @@ const mcpBridge = new McpBridgeClient({
 });
 
 const topBar = new TopBar({
-  onTitleChange: (title) => store.setTitle(title),
+  onTitleChange: (title) => {
+    const prev = store.getProject().title;
+    const captured = captureGestureEdit('renomear show');
+    store.setTitle(title);
+    if (captured && store.getProject().title === prev) {
+      discardGestureCapture(true);
+    }
+  },
   onPlayPreviewToggle: handlePlayPreviewToggle,
   onStopPreview: handleStopPreview,
   onPlayShow: startPlayShow,
-  onToggleLoop: (loopShow) => store.updateSettings({ loopShow }),
+  onToggleLoop: (loopShow) => {
+    if (loopShow === store.getProject().settings.loopShow) return;
+    captureGestureEdit(loopShow ? 'ativar loop' : 'desativar loop');
+    store.updateSettings({ loopShow });
+  },
   onToggleMute: () => {
     const muted = audio.toggleMute();
-    store.updateSettings({ muted });
+    if (muted !== store.getProject().settings.muted) {
+      captureGestureEdit(muted ? 'ativar mudo' : 'desativar mudo');
+      store.updateSettings({ muted });
+    }
     sidebar.setMuted(muted);
     return muted;
   },
   onSelectScenario: (scenario) => {
+    if (scenario === store.getProject().settings.scenario) return;
+    captureGestureEdit('trocar cenário');
     store.updateSettings({ scenario });
     const nextSettings = store.getProject().settings;
     sceneRenderer.setScenario(nextSettings.scenario);
@@ -1821,6 +2115,9 @@ window.addEventListener('keydown', (e) => {
       if (!entry) return; // histórico vazio → no-op discreto, sem erro
       e.preventDefault();
       store.applyStructuralPatch(buildUndoRestorePatch(entry));
+      // T013: settings restaurados (água/mudo/câmera) precisam reaplicar a
+      // superfície de apresentação — o subscriber só resincroniza cenário/UI.
+      resyncSettingsSurfaceAfterUndo();
       toast.showToast(`Desfeito: ${entry.label}`, 'info', 2600);
       return;
     }
