@@ -1357,6 +1357,9 @@ async function handleOpenFile(file: File): Promise<void> {
     currentFileHandle = null;
     engine.reset();
     store.loadProject(loaded);
+    // T016 (FR-008): troca de show reinicia o histórico de undo. O mesmo
+    // handler serve ao drag-and-drop de .fw (FileDropOverlay → handleOpenFile).
+    undoHistory.clear();
     syncEngineAndSidebarFromProject();
     writeStoredTimelineHeight(loaded.view.timelineHeightPx);
     topBar.syncPlaybackState('stopped');
@@ -1388,6 +1391,8 @@ async function handleNewShow(): Promise<void> {
   engine.reset();
   const keptHeight = currentTimelineHeightPx;
   store.resetNew();
+  // T016 (FR-008): novo show reinicia o histórico de undo.
+  undoHistory.clear();
   store.updateView({ timelineHeightPx: keptHeight }, false);
   syncEngineAndSidebarFromProject();
   topBar.syncPlaybackState('stopped');
@@ -1402,6 +1407,8 @@ function handleUndoAiUpdate(): void {
   }
   engine.reset();
   store.loadProject(snapshot.previousProject);
+  // T016: o restore da ponte também é troca de estado — pilha local reinicia.
+  undoHistory.clear();
   if (snapshot.previousDirty) {
     // Re-mark dirty subtly without losing edits
     store.updateView({ playheadSec: snapshot.previousProject.view.playheadSec }, true);
@@ -1583,6 +1590,10 @@ const mcpBridge = new McpBridgeClient({
     }
     engine.reset();
     store.loadProject(nextProject);
+    // T016 + data-model §3: apply remoto da ponte usa loadProject, logo a
+    // pilha local de Ctrl+Z é reiniciada aqui (o "Desfazer" próprio da ponte
+    // permanece via McpBridgeClient, FR-021).
+    undoHistory.clear();
     syncEngineAndSidebarFromProject();
     topBar.syncPlaybackState('stopped');
     toast.showToast(`IA: ${summaryLabel}`, 'info', 6000, {
@@ -2113,7 +2124,9 @@ window.addEventListener('keydown', (e) => {
     }
 
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-      // Binding mínimo do undo global (FR-007..FR-009); UX completa em T015.
+      // Undo global (FR-007..FR-009): toast nomeia a ação desfeita; histórico
+      // vazio é no-op silencioso; a view (incl. aba ativa) nunca rebobina —
+      // applyStructuralPatch preserva o estado de visão (T015).
       const entry = undoHistory.undo();
       if (!entry) return; // histórico vazio → no-op discreto, sem erro
       e.preventDefault();
