@@ -1117,6 +1117,16 @@ export class TimelineView {
       return;
     }
 
+    // Multi-selection summary (FR-002 / T010): field edits below apply to the
+    // PRIMARY focus (last selected); the batch actions live in the keyboard.
+    const multiSummaryHtml =
+      selectedIds.length > 1
+        ? `<span class="tl-inspector-multi" title="As edições de campo abaixo se aplicam ao elemento em foco (último selecionado)">
+            <strong>${selectedIds.length} elementos selecionados</strong>
+            <button id="tl-clear-selection" class="tl-btn tl-btn-ghost tl-btn-xs" type="button" title="Limpar a seleção (Esc)">Limpar seleção</button>
+          </span>`
+        : '';
+
     const preset = PRESET_MAP.get(cue.type);
     const timing = resolveCueTiming(cue);
     const traj = resolveCueTrajectory(cue);
@@ -1178,6 +1188,7 @@ export class TimelineView {
       : `<span class="tl-traj-disabled" title="Mina de solo dispara direto da base sem fase de subida">Sem subida</span>`;
 
     this.inspectorEl.innerHTML = `
+      ${multiSummaryHtml}
       <span class="tl-insp-badge" style="--clip-color:${colorHex}">
         <span class="tl-insp-ico">${FIREWORK_ICONS[cue.type]}</span>
         <strong>${preset?.name ?? cue.type}</strong>
@@ -1289,6 +1300,12 @@ export class TimelineView {
     document.getElementById('tl-cue-del')!.addEventListener('click', () => {
       this.callbacks.onDeleteCue(cue.id);
     });
+
+    document
+      .getElementById('tl-clear-selection')
+      ?.addEventListener('click', () => {
+        this.callbacks.onSelectCue(null);
+      });
   }
 
   private startInlineRename(

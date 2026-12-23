@@ -1676,6 +1676,25 @@ select:focus-visible,
   white-space: nowrap;
 }
 
+/* Multi-selection summary in the inspector (FR-002 / T010). */
+.tl-inspector-multi {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-size: 11px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.tl-inspector-multi strong {
+  font-weight: 600;
+}
+
 .tl-btn {
   height: 25px;
   padding: 0 9px;
@@ -1728,6 +1747,26 @@ select:focus-visible,
 .tl-btn-danger:hover {
   background: rgba(248, 113, 113, 0.22);
   border-color: rgba(248, 113, 113, 0.65);
+}
+
+/* Ghost/compact button variants (must come after .tl-btn to win). */
+.tl-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.tl-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.tl-btn-xs {
+  height: 19px;
+  padding: 0 7px;
+  font-size: 10px;
+  border-radius: 5px;
 }
 
 .tl-field {
