@@ -4,9 +4,8 @@
  * Contract: specs/012-clipboard-layer-tabs/contracts/clipboard-envelope-v1.md
  * Data model: data-model.md §4 (`ShowClipboardEnvelope`).
  *
- * Scope of this revision (T005): `format: "cues"` (timeline selection copy/paste).
- * The `format: "layer"` variant (FR-019) arrives with T024/US3 and is rejected
- * with a dedicated reason until then.
+ * Scope of this revision: `format: "cues"` (timeline selection copy/paste)
+ * AND `format: "layer"` (full-layer copy/paste, FR-019 — T024/US3).
  *
  * Rules honored here:
  * - `app` must be the literal `"pyrolab"`; mismatch → atomic rejection.
@@ -32,7 +31,10 @@ import {
   FIREWORK_TYPE_ORDER,
   SHOW_LIMITS,
   ShowCue,
+  ShowLayer,
+  ShowTrack,
 } from './ShowTypes';
+import { isValidLaunchDepthCm, LAUNCH_DEPTH_LIMITS } from './LaunchDepth';
 import {
   normalizeCustomColorHex,
   normalizeCustomFireworkRgb,
@@ -67,8 +69,42 @@ export interface ShowClipboardCuesEnvelope {
   cues: ShowClipboardCuePayload[];
 }
 
-/** Union of supported envelope formats (the "layer" variant arrives with T024). */
-export type ShowClipboardEnvelope = ShowClipboardCuesEnvelope;
+/** Track entry of the "layer" payload — local ref + display name only. */
+export interface ShowClipboardLayerTrackPayload {
+  /** Local reference used by `cues[].trackRef` (e.g. "t0"); never a real id. */
+  ref: string;
+  name: string;
+}
+
+/** Cue entry of the "layer" payload — cue fields + local track reference. */
+export interface ShowClipboardLayerCuePayload extends ShowClipboardCuePayload {
+  trackRef: string;
+}
+
+/**
+ * Full-layer payload (FR-019 / Q2): faithful clone of ABSOLUTE times — no
+ * re-anchoring to the playhead. `collapsed` is intentionally NOT carried
+ * (pure view state); `launchDepthCm` omitted = inherit from the project.
+ */
+export interface ShowClipboardLayerPayload {
+  name: string;
+  visible: boolean;
+  launchDepthCm?: number;
+  tracks: ShowClipboardLayerTrackPayload[];
+  cues: ShowClipboardLayerCuePayload[];
+}
+
+export interface ShowClipboardLayerEnvelope {
+  app: typeof CLIPBOARD_APP_ID;
+  format: 'layer';
+  version: typeof CLIPBOARD_ENVELOPE_VERSION;
+  layer: ShowClipboardLayerPayload;
+}
+
+/** Union of supported envelope formats. */
+export type ShowClipboardEnvelope =
+  | ShowClipboardCuesEnvelope
+  | ShowClipboardLayerEnvelope;
 
 export type ClipboardRejectionReason =
   | 'INVALID_JSON'
@@ -110,35 +146,9 @@ export type ClipboardParseResult = ClipboardParseSuccess | ClipboardParseFailure
  * are intentionally dropped — they are regenerated at paste time.
  */
 export function serializeCuesToClipboard(cues: readonly ShowCue[]): string {
-  const payload: ShowClipboardCuePayload[] = cues.map((cue) => {
-    const item: ShowClipboardCuePayload = {
-      type: cue.type,
-      colorPalette: cue.colorPalette,
-      seed: cue.seed,
-      startTime: cue.startTime,
-      x: cue.x,
-      y: cue.y,
-    };
-    if (cue.colorPalette === 'custom' && cue.customColorHex) {
-      item.customColorHex = cue.customColorHex;
-    }
-    if (cue.customAscentSec !== undefined) {
-      item.customAscentSec = cue.customAscentSec;
-    }
-    if (cue.customAfterglowSec !== undefined) {
-      item.customAfterglowSec = cue.customAfterglowSec;
-    }
-    if (cue.launchX !== undefined) {
-      item.launchX = cue.launchX;
-    }
-    if (cue.launchAngleDeg !== undefined) {
-      item.launchAngleDeg = cue.launchAngleDeg;
-    }
-    if (cue.swayIntensity !== undefined) {
-      item.swayIntensity = cue.swayIntensity;
-    }
-    return item;
-  });
+  const payload: ShowClipboardCuePayload[] = cues.map((cue) =>
+    serializeCueFields(cue)
+  );
 
   const envelope: ShowClipboardCuesEnvelope = {
     app: CLIPBOARD_APP_ID,
@@ -147,6 +157,86 @@ export function serializeCuesToClipboard(cues: readonly ShowCue[]): string {
     cues: payload,
   };
   return JSON.stringify(envelope);
+}
+
+/**
+ * Serialize a full layer into the v1 `text/plain` envelope (FR-019 / T024).
+ * Inputs come from the store (layer + its tracks + its cues); track ids are
+ * replaced by local refs ("t0", "t1", …) in array order — real ids NEVER
+ * cross the wire, they are regenerated at paste time. Absolute `startTime`
+ * values are preserved verbatim (Q2 — no playhead re-anchoring). `collapsed`
+ * is pure view state and intentionally not carried.
+ */
+export function serializeLayerToClipboard(
+  layer: ShowLayer,
+  tracks: readonly ShowTrack[],
+  cues: readonly ShowCue[]
+): string {
+  const trackRefById = new Map<string, string>();
+  const trackPayloads: ShowClipboardLayerTrackPayload[] = tracks.map((track, i) => {
+    const ref = `t${i}`;
+    trackRefById.set(track.id, ref);
+    return { ref, name: track.name };
+  });
+
+  const cuePayloads: ShowClipboardLayerCuePayload[] = [];
+  for (const cue of cues) {
+    const trackRef = trackRefById.get(cue.trackId);
+    // Defensive: a cue whose track is not part of the layer cannot be
+    // expressed in the payload — skip it rather than emit an orphan ref.
+    if (trackRef === undefined) continue;
+    cuePayloads.push({ ...serializeCueFields(cue), trackRef });
+  }
+
+  const payload: ShowClipboardLayerPayload = {
+    name: layer.name.slice(0, SHOW_LIMITS.MAX_LAYER_NAME_LEN),
+    visible: layer.visible,
+    ...(layer.launchDepthCm !== undefined &&
+    isValidLaunchDepthCm(layer.launchDepthCm)
+      ? { launchDepthCm: layer.launchDepthCm }
+      : {}),
+    tracks: trackPayloads,
+    cues: cuePayloads,
+  };
+
+  const envelope: ShowClipboardLayerEnvelope = {
+    app: CLIPBOARD_APP_ID,
+    format: 'layer',
+    version: CLIPBOARD_ENVELOPE_VERSION,
+    layer: payload,
+  };
+  return JSON.stringify(envelope);
+}
+
+/** Shared cue-field extraction (id/trackId intentionally dropped). */
+function serializeCueFields(cue: ShowCue): ShowClipboardCuePayload {
+  const item: ShowClipboardCuePayload = {
+    type: cue.type,
+    colorPalette: cue.colorPalette,
+    seed: cue.seed,
+    startTime: cue.startTime,
+    x: cue.x,
+    y: cue.y,
+  };
+  if (cue.colorPalette === 'custom' && cue.customColorHex) {
+    item.customColorHex = cue.customColorHex;
+  }
+  if (cue.customAscentSec !== undefined) {
+    item.customAscentSec = cue.customAscentSec;
+  }
+  if (cue.customAfterglowSec !== undefined) {
+    item.customAfterglowSec = cue.customAfterglowSec;
+  }
+  if (cue.launchX !== undefined) {
+    item.launchX = cue.launchX;
+  }
+  if (cue.launchAngleDeg !== undefined) {
+    item.launchAngleDeg = cue.launchAngleDeg;
+  }
+  if (cue.swayIntensity !== undefined) {
+    item.swayIntensity = cue.swayIntensity;
+  }
+  return item;
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +275,110 @@ function cueFail(index: number, field: string, message: string): ClipboardParseF
     cueIndex: index,
     field,
   });
+}
+
+/**
+ * Parse the `layer` payload (FR-019 / T024) atomically. Structural problems
+ * reject with INVALID_ENVELOPE; a cue whose `trackRef` does not point to a
+ * declared track rejects as INVALID_CUE (field "trackRef"); every other cue
+ * field goes through the SAME validation as the "cues" format.
+ */
+function parseLayerPayload(raw: unknown):
+  | { ok: true; layer: ShowClipboardLayerPayload }
+  | ClipboardParseFailure {
+  if (!isPlainObject(raw)) {
+    return fail('INVALID_ENVELOPE', 'o envelope de camada não contém um objeto "layer".');
+  }
+
+  // Name: required string, truncated to the project limit (never rejected —
+  // a too-long name from an older/newer writer stays pasteable).
+  if (typeof raw.name !== 'string' || raw.name.trim() === '') {
+    return fail('INVALID_ENVELOPE', 'camada colada sem "name" válido.');
+  }
+  const name = raw.name.trim().slice(0, SHOW_LIMITS.MAX_LAYER_NAME_LEN);
+
+  // Visibility: required boolean (pure authorial state — unlike `collapsed`).
+  if (typeof raw.visible !== 'boolean') {
+    return fail('INVALID_ENVELOPE', 'camada colada sem "visible" booleano.');
+  }
+
+  // Own launch depth: optional; when present must be a valid cm value.
+  let launchDepthCm: number | undefined;
+  if (raw.launchDepthCm !== undefined) {
+    if (!isValidLaunchDepthCm(raw.launchDepthCm)) {
+      return fail(
+        'INVALID_ENVELOPE',
+        `launchDepthCm da camada colada fora do intervalo ${LAUNCH_DEPTH_LIMITS.MIN_CM}..${LAUNCH_DEPTH_LIMITS.MAX_CM} cm.`
+      );
+    }
+    launchDepthCm = raw.launchDepthCm;
+  }
+
+  // Tracks: non-empty array of { ref, name } with unique local refs.
+  if (!Array.isArray(raw.tracks) || raw.tracks.length === 0) {
+    return fail(
+      'INVALID_ENVELOPE',
+      'a camada colada não contém faixas ("tracks" vazio ou ausente).'
+    );
+  }
+  const trackRefs = new Set<string>();
+  const tracks: ShowClipboardLayerTrackPayload[] = [];
+  for (let i = 0; i < raw.tracks.length; i += 1) {
+    const t = raw.tracks[i];
+    if (!isPlainObject(t)) {
+      return fail('INVALID_ENVELOPE', `faixa ${i + 1} da camada colada deve ser um objeto.`);
+    }
+    if (typeof t.ref !== 'string' || t.ref === '') {
+      return fail('INVALID_ENVELOPE', `faixa ${i + 1} da camada colada sem "ref" de referência.`);
+    }
+    if (trackRefs.has(t.ref)) {
+      return fail(
+        'INVALID_ENVELOPE',
+        `reference duplicada "${t.ref}" na camada colada.`
+      );
+    }
+    if (typeof t.name !== 'string') {
+      return fail('INVALID_ENVELOPE', `faixa ${i + 1} da camada colada sem "name".`);
+    }
+    trackRefs.add(t.ref);
+    tracks.push({ ref: t.ref, name: t.name.slice(0, SHOW_LIMITS.MAX_TRACK_NAME_LEN) });
+  }
+
+  // Cues: array (possibly empty — an empty layer is pasteable); every cue
+  // shares the "cues"-format field validation plus a valid trackRef.
+  if (!Array.isArray(raw.cues)) {
+    return fail('INVALID_ENVELOPE', 'a camada colada não contém a lista "cues".');
+  }
+  const cues: ShowClipboardLayerCuePayload[] = [];
+  for (let i = 0; i < raw.cues.length; i += 1) {
+    const cueRaw = raw.cues[i];
+    if (!isPlainObject(cueRaw)) {
+      return fail('INVALID_CUE', `fogo ${i + 1}: cada item de "cues" deve ser um objeto.`, {
+        cueIndex: i,
+        field: '',
+      });
+    }
+    const trackRef = cueRaw.trackRef;
+    if (typeof trackRef !== 'string' || !trackRefs.has(trackRef)) {
+      return fail(
+        'INVALID_CUE',
+        `fogo ${i + 1}: "trackRef" aponta para uma faixa inexistente da camada.`,
+        { cueIndex: i, field: 'trackRef' }
+      );
+    }
+    const parsed = parseCuePayload(cueRaw, i);
+    if (!parsed.ok) return parsed; // Atomic: first violation rejects everything.
+    cues.push({ ...parsed.cue, trackRef });
+  }
+
+  const layer: ShowClipboardLayerPayload = {
+    name,
+    visible: raw.visible,
+    tracks,
+    cues,
+  };
+  if (launchDepthCm !== undefined) layer.launchDepthCm = launchDepthCm;
+  return { ok: true, layer };
 }
 
 type CueParseOutcome =
@@ -408,11 +602,22 @@ export function parseClipboardText(text: string): ClipboardParseResult {
 
   const format = raw.format;
   if (format === 'layer') {
-    // Full-layer paste (FR-019) is implemented by T024/US3.
-    return fail(
-      'UNSUPPORTED_FORMAT',
-      'colagem de camada inteira ainda não é suportada nesta revisão.'
-    );
+    // Full-layer paste (FR-019 / T024): the whole payload validates or rejects
+    // atomically — layer structure first, then each cue through the shared
+    // "cues" field rules plus its trackRef.
+    const parsed = parseLayerPayload(raw.layer);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    return {
+      ok: true,
+      envelope: {
+        app: CLIPBOARD_APP_ID,
+        format: 'layer',
+        version: CLIPBOARD_ENVELOPE_VERSION,
+        layer: parsed.layer,
+      },
+    };
   }
   if (format !== 'cues') {
     return fail('INVALID_ENVELOPE', 'envelope sem "format" válido (use "cues").');

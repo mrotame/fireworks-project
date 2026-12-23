@@ -4,9 +4,15 @@ import {
   CLIPBOARD_ENVELOPE_VERSION,
   parseClipboardText,
   serializeCuesToClipboard,
+  serializeLayerToClipboard,
 } from '../../src/show/ShowClipboard';
 import { hexToRgb } from '../../src/show/SeededRandom';
-import { SHOW_LIMITS, ShowCue } from '../../src/show/ShowTypes';
+import {
+  SHOW_LIMITS,
+  ShowCue,
+  ShowLayer,
+  ShowTrack,
+} from '../../src/show/ShowTypes';
 
 function makeCue(overrides: Partial<ShowCue> = {}): ShowCue {
   return {
@@ -170,15 +176,6 @@ describe('ShowClipboard — envelope-level rejections (atômicas)', () => {
       if (result.ok) continue;
       expect(result.reason).toBe('INVALID_ENVELOPE');
     }
-  });
-
-  it('rejects the layer format until T024 lands, with a dedicated reason', () => {
-    const result = parseClipboardText(
-      JSON.stringify({ app: CLIPBOARD_APP_ID, format: 'layer', version: 1 })
-    );
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.reason).toBe('UNSUPPORTED_FORMAT');
   });
 
   it('rejects missing/unknown format and non-array or empty cues', () => {
@@ -392,5 +389,236 @@ describe('ShowClipboard — cue-level validation (uma rejeição atômica por re
     expect(Object.keys(result.envelope.cues[0]).sort()).toEqual(
       ['colorPalette', 'seed', 'startTime', 'type', 'x', 'y'].sort()
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T024 — format "layer" (FR-019): full-layer copy/paste payload
+// ---------------------------------------------------------------------------
+
+function makeLayer(overrides: Partial<ShowLayer> = {}): ShowLayer {
+  return {
+    id: 'layer-1',
+    name: 'Camada Teste',
+    collapsed: false,
+    visible: true,
+    ...overrides,
+  };
+}
+
+function makeTrack(overrides: Partial<ShowTrack> = {}): ShowTrack {
+  return {
+    id: 'track-1',
+    layerId: 'layer-1',
+    name: 'Faixa 1',
+    ...overrides,
+  };
+}
+
+describe('ShowClipboard — formato "layer" (T024/FR-019)', () => {
+  it('roundtrips a full layer with semantic equality and preserved absolute times', () => {
+    const layer = makeLayer({ launchDepthCm: 1500 });
+    const tracks = [makeTrack(), makeTrack({ id: 'track-2', name: 'Faixa 2' })];
+    const cues = [
+      makeCue({ id: 'cue-a', trackId: 'track-1', startTime: 3.75 }),
+      makeCue({
+        id: 'cue-b',
+        trackId: 'track-2',
+        type: 'willow',
+        colorPalette: 'custom',
+        customColorHex: '#ff8800',
+        seed: 999999,
+        startTime: 12.5,
+        swayIntensity: 0.4,
+      }),
+    ];
+
+    const text = serializeLayerToClipboard(layer, tracks, cues);
+    const result = parseClipboardText(text);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope.format).toBe('layer');
+    expect(result.envelope.format === 'layer' && result.envelope.layer.name).toBe(
+      'Camada Teste'
+    );
+    if (result.envelope.format !== 'layer') return;
+    const { layer: parsed } = result.envelope;
+    // Q2: absolute times preserved verbatim — no playhead re-anchoring.
+    expect(parsed.cues.map((c) => c.startTime)).toEqual([3.75, 12.5]);
+    expect(parsed.launchDepthCm).toBe(1500);
+    expect(parsed.visible).toBe(true);
+    expect(parsed.tracks).toHaveLength(2);
+    expect(parsed.tracks[0].ref).toBeTruthy();
+    expect(parsed.cues[0].trackRef).toBe(parsed.tracks[0].ref);
+    expect(parsed.cues[1].trackRef).toBe(parsed.tracks[1].ref);
+    // Real ids never cross the wire.
+    expect(text).not.toContain('"layer-1"');
+    expect(text).not.toContain('"track-1"');
+    expect(text).not.toContain('"cue-a"');
+    // `collapsed` is pure view state — never carried.
+    expect(text).not.toContain('"collapsed"');
+  });
+
+  it('roundtrips a layer without own launch depth (inherit from project)', () => {
+    const text = serializeLayerToClipboard(makeLayer(), [makeTrack()], []);
+    expect(text).not.toContain('launchDepthCm');
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'layer') return;
+    expect(result.envelope.layer.launchDepthCm).toBeUndefined();
+  });
+
+  it('rejects an orphan trackRef atomically (INVALID_CUE, field trackRef)', () => {
+    const text = JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+      layer: {
+        name: 'Camada X',
+        visible: true,
+        tracks: [{ ref: 't0', name: 'Faixa 1' }],
+        cues: [
+          { ...validCueRaw(), trackRef: 't0' },
+          { ...validCueRaw(), trackRef: 't9' }, // orphan — no such track
+        ],
+      },
+    });
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('INVALID_CUE');
+    expect(result.detail?.cueIndex).toBe(1);
+    expect(result.detail?.field).toBe('trackRef');
+  });
+
+  it('rejects future versions and duplicate track refs', () => {
+    const future = parseClipboardText(
+      JSON.stringify({
+        app: CLIPBOARD_APP_ID,
+        format: 'layer',
+        version: 2,
+        layer: { name: 'X', visible: true, tracks: [], cues: [] },
+      })
+    );
+    expect(future.ok).toBe(false);
+    if (future.ok) return;
+    expect(future.reason).toBe('FUTURE_VERSION');
+
+    const dupRefs = parseClipboardText(
+      JSON.stringify({
+        app: CLIPBOARD_APP_ID,
+        format: 'layer',
+        version: CLIPBOARD_ENVELOPE_VERSION,
+        layer: {
+          name: 'X',
+          visible: true,
+          tracks: [
+            { ref: 't0', name: 'A' },
+            { ref: 't0', name: 'B' },
+          ],
+          cues: [],
+        },
+      })
+    );
+    expect(dupRefs.ok).toBe(false);
+    if (dupRefs.ok) return;
+    expect(dupRefs.reason).toBe('INVALID_ENVELOPE');
+  });
+
+  it('ignores unknown extra fields inside the layer payload', () => {
+    const text = JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+      futureTopLevel: 1,
+      layer: {
+        name: 'Camada Y',
+        visible: false,
+        futureLayerField: true,
+        tracks: [{ ref: 't0', name: 'Faixa', futureTrackField: 2 }],
+        cues: [{ ...validCueRaw(), trackRef: 't0', futureCueField: 'x' }],
+      },
+    });
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'layer') return;
+    const { layer } = result.envelope;
+    expect(layer.visible).toBe(false);
+    expect(Object.keys(layer.tracks[0]).sort()).toEqual(['name', 'ref']);
+    expect(Object.keys(layer.cues[0]).sort()).toEqual(
+      ['colorPalette', 'seed', 'startTime', 'trackRef', 'type', 'x', 'y'].sort()
+    );
+  });
+
+  it('truncates oversized layer/track names to MAX_LAYER_NAME_LEN instead of rejecting', () => {
+    const longName = 'Z'.repeat(SHOW_LIMITS.MAX_LAYER_NAME_LEN + 25);
+    const text = JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+      layer: {
+        name: longName,
+        visible: true,
+        tracks: [{ ref: 't0', name: longName }],
+        cues: [],
+      },
+    });
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'layer') return;
+    expect(result.envelope.layer.name).toHaveLength(SHOW_LIMITS.MAX_LAYER_NAME_LEN);
+    expect(result.envelope.layer.tracks[0].name).toHaveLength(
+      SHOW_LIMITS.MAX_TRACK_NAME_LEN
+    );
+  });
+
+  it('rejects structurally invalid layer payloads (name/visible/tracks/launchDepthCm)', () => {
+    const base = {
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+    };
+    const cases: unknown[] = [
+      { ...base, layer: undefined }, // missing layer object
+      { ...base, layer: { visible: true, tracks: [{ ref: 't0', name: 'A' }], cues: [] } }, // no name
+      { ...base, layer: { name: 'X', tracks: [{ ref: 't0', name: 'A' }], cues: [] } }, // no visible
+      { ...base, layer: { name: 'X', visible: true, tracks: [], cues: [] } }, // no tracks
+      {
+        ...base,
+        layer: {
+          name: 'X',
+          visible: true,
+          launchDepthCm: 10, // below MIN_CM (250)
+          tracks: [{ ref: 't0', name: 'A' }],
+          cues: [],
+        },
+      },
+    ];
+    for (const payload of cases) {
+      const result = parseClipboardText(JSON.stringify(payload));
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('INVALID_ENVELOPE');
+    }
+  });
+
+  it('shares cue-field validation with the "cues" format inside a layer', () => {
+    const text = JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+      layer: {
+        name: 'X',
+        visible: true,
+        tracks: [{ ref: 't0', name: 'A' }],
+        cues: [{ ...validCueRaw(), trackRef: 't0', seed: 0 }], // invalid seed
+      },
+    });
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('INVALID_CUE');
+    expect(result.detail?.field).toBe('seed');
   });
 });
