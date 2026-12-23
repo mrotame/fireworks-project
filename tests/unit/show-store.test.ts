@@ -973,3 +973,159 @@ describe('ShowStore moveLayer — canonical reordering (T017 / FR-026, R8)', () 
     expect(store.getProject().view.activeLayerId).toBe('layer-2');
   });
 });
+
+describe('ShowStore duplicateLayer — full layer clone (T027 / R11, FR-022)', () => {
+  function seedRichLayer(): { store: ShowStore; layerId: string } {
+    const store = new ShowStore();
+    // addLayer já cria a primeira faixa da camada automaticamente (track-2);
+    // mais um addTrack deixa "Final" com exatamente 2 faixas (track-2/3).
+    store.addLayer('Final'); // layer-2 + track-2
+    store.addTrack('layer-2'); // track-3
+    const t1 = 'track-2';
+    const t2 = 'track-3';
+    store.addCue({
+      trackId: t1,
+      type: 'peony',
+      colorPalette: 'custom',
+      customColorHex: '#ff8800',
+      seed: 42,
+      startTime: 1,
+      x: 0.3,
+      y: 0.4,
+      customAscentSec: 1.5,
+      customAfterglowSec: 2.5,
+      launchX: 0.5,
+      launchAngleDeg: 12,
+      swayIntensity: 0.4,
+    });
+    store.addCue({ trackId: t2, type: 'willow', colorPalette: 'silver', seed: 7, startTime: 3 });
+    return { store, layerId: 'layer-2' };
+  }
+
+  it('clones layer+tracks+cues verbatim with regenerated ids, right after the source', () => {
+    const { store, layerId } = seedRichLayer();
+    // getProject() devolve a referência VIVA do projeto: capture os totais
+    // ANTES de duplicar (o splice muta os mesmos arrays).
+    const cuesBefore = store.getProject().cues.length;
+    const orderBefore = store.getProject().layers.map((l) => l.id);
+
+    const created = store.duplicateLayer(layerId)!;
+    expect(created).not.toBeNull();
+
+    const after = store.getProject();
+    // Position: immediately after the source layer in canonical order.
+    const orderAfter = after.layers.map((l) => l.id);
+    expect(orderAfter).toEqual([
+      ...orderBefore.slice(0, orderBefore.indexOf(layerId) + 1),
+      created.id,
+      ...orderBefore.slice(orderBefore.indexOf(layerId) + 1),
+    ]);
+    // Name: "<original> cópia".
+    expect(created.name).toBe('Final cópia');
+    // Tracks cloned with new ids belonging to the new layer.
+    const srcTracks = after.tracks.filter((t) => t.layerId === layerId);
+    const dupTracks = after.tracks.filter((t) => t.layerId === created.id);
+    expect(dupTracks).toHaveLength(srcTracks.length);
+    for (const t of dupTracks) {
+      expect(t.id).not.toBe(srcTracks.find((s) => s.name === t.name)?.id ?? t.id);
+    }
+    // Cues cloned verbatim (authorial fields), with new ids + remapped tracks.
+    const srcCues = after.cues.filter((c) => srcTracks.some((t) => t.id === c.trackId));
+    const dupCues = after.cues.filter((c) => dupTracks.some((t) => t.id === c.trackId));
+    expect(dupCues).toHaveLength(2);
+    const rich = dupCues.find((c) => c.type === 'peony')!;
+    expect(rich.colorPalette).toBe('custom');
+    expect(rich.customColorHex).toBe('#ff8800');
+    expect(rich.seed).toBe(42);
+    expect(rich.startTime).toBe(1);
+    expect(rich.x).toBeCloseTo(0.3);
+    expect(rich.y).toBeCloseTo(0.4);
+    expect(rich.customAscentSec).toBe(1.5);
+    expect(rich.customAfterglowSec).toBe(2.5);
+    expect(rich.launchX).toBe(0.5);
+    expect(rich.launchAngleDeg).toBe(12);
+    expect(rich.swayIntensity).toBe(0.4);
+    // Absolute times preserved (clone fiel — Q2): source cues untouched.
+    const srcRich = srcCues.find((c) => c.type === 'peony')!;
+    expect(srcRich.seed).toBe(42);
+    expect(after.cues).toHaveLength(cuesBefore + 2);
+  });
+
+  it('is fully independent: editing the copy never changes the source (cenário 2)', () => {
+    const { store, layerId } = seedRichLayer();
+    const created = store.duplicateLayer(layerId)!;
+    const dupTrack = store.getProject().tracks.find((t) => t.layerId === created.id)!;
+
+    store.renameLayer(created.id, 'Editada');
+    store.addCue({ trackId: dupTrack.id, type: 'ring', colorPalette: 'gold', startTime: 9 });
+    store.removeCue(store.getProject().cues.find((c) => c.trackId === dupTrack.id && c.type === 'peony')!.id);
+
+    const src = store.getLayerById(layerId)!;
+    expect(src.name).toBe('Final');
+    const srcCues = store
+      .getProject()
+      .cues.filter((c) => store.getTrackById(c.trackId)?.layerId === layerId);
+    expect(srcCues).toHaveLength(2);
+    expect(srcCues.find((c) => c.type === 'peony')!.seed).toBe(42);
+  });
+
+  it('inherits hidden visibility and own launch depth (cenário 4 + edge case)', () => {
+    const store = new ShowStore();
+    store.addLayer('Oculta', { launchDepthCm: 1200 });
+    const l2 = store.getProject().layers[1];
+    store.updateView({}); // no-op
+    store.toggleLayerVisible(l2.id); // hide it
+
+    const created = store.duplicateLayer(l2.id)!;
+    expect(created.visible).toBe(false);
+    expect(created.launchDepthCm).toBe(1200);
+
+    // Empty layer (0 cues) is allowed — edge case da spec.
+    const empty = store.duplicateLayer('layer-1')!;
+    expect(empty.name).toBe('Camada 1 cópia');
+    const emptyCues = store
+      .getProject()
+      .cues.filter((c) => store.getTrackById(c.trackId)?.layerId === empty.id);
+    expect(emptyCues).toHaveLength(0);
+  });
+
+  it('name collision gets a unique numeric suffix, truncated to MAX_LAYER_NAME_LEN', () => {
+    const store = new ShowStore();
+    store.addLayer('Final'); // layer-2 = "Final"
+    // Source "Camada 1" → first clone takes "Camada 1 cópia".
+    const first = store.duplicateLayer('layer-1')!;
+    expect(first.name).toBe('Camada 1 cópia');
+    // Second clone of the SAME source collides → numeric suffix.
+    const second = store.duplicateLayer('layer-1')!;
+    expect(second.name).toMatch(/^Camada 1 cópia( 2)?$/);
+    expect(second.name.length).toBeLessThanOrEqual(SHOW_LIMITS.MAX_LAYER_NAME_LEN);
+    // Third clone → next suffix.
+    const third = store.duplicateLayer('layer-1')!;
+    expect(third.name).not.toBe(first.name);
+    expect(third.name).not.toBe(second.name);
+  });
+
+  it('returns null for unknown ids and emits exactly once on success', () => {
+    const { store } = seedRichLayer();
+    expect(store.duplicateLayer('layer-ghost')).toBeNull();
+    const ev = { n: 0 };
+    store.subscribe(() => {
+      ev.n += 1;
+    });
+    store.duplicateLayer('layer-2');
+    expect(ev.n).toBe(1);
+    expect(store.isDirty()).toBe(true);
+  });
+
+  it('duplicate tracks of one layer never collide ids (regression)', () => {
+    const { store, layerId } = seedRichLayer(); // Final has track-2 + track-3
+    const created = store.duplicateLayer(layerId)!;
+    const dupTracks = store.getProject().tracks.filter((t) => t.layerId === created.id);
+    expect(dupTracks).toHaveLength(2);
+    const ids = new Set(dupTracks.map((t) => t.id));
+    expect(ids.size).toBe(2);
+    // All track ids in the project remain unique.
+    const allIds = store.getProject().tracks.map((t) => t.id);
+    expect(new Set(allIds).size).toBe(allIds.length);
+  });
+});

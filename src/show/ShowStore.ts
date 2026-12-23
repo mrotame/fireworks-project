@@ -957,6 +957,142 @@ export class ShowStore {
     return true;
   }
 
+  /**
+   * Unique layer name within MAX_LAYER_NAME_LEN: `base` when free, otherwise
+   * an incrementing numeric suffix ("X cópia 2", "X cópia 3"…). Shared by
+   * `duplicateLayer` and the future "layer" envelope paste (FR-019/R11).
+   */
+  private uniqueLayerName(base: string): string {
+    const existing = new Set(this.project.layers.map((l) => l.name));
+    if (!existing.has(base)) return base;
+    for (let n = 2; ; n += 1) {
+      const suffix = ` ${n}`;
+      const candidate = `${base.slice(
+        0,
+        SHOW_LIMITS.MAX_LAYER_NAME_LEN - suffix.length
+      )}${suffix}`;
+      if (!existing.has(candidate)) return candidate;
+    }
+  }
+
+  /**
+   * Full immediate clone of a layer (R11/T027): new layer + tracks + cues with
+   * regenerated ids, placed immediately AFTER the source layer in the canonical
+   * order. Every authorial field is copied verbatim (visibility, collapsed,
+   * own launch depth, seeds, custom timings, trajectory overrides); editing the
+   * copy never touches the source. One mutation session → one undo entry.
+   * Returns null for unknown ids or when the binary layer limit is reached.
+   */
+  public duplicateLayer(layerId: string): ShowLayer | null {
+    const src = this.getLayerById(layerId);
+    if (!src) return null;
+    if (this.project.layers.length >= SHOW_LIMITS.MAX_LAYERS_BINARY) {
+      return null;
+    }
+
+    const existingLayerIds = new Set(this.project.layers.map((l) => l.id));
+    const nextLayerNum = this.project.layers.length + 1;
+    const newLayerId = existingLayerIds.has(`layer-${nextLayerNum}`)
+      ? this.generateUniqueId('layer', existingLayerIds)
+      : `layer-${nextLayerNum}`;
+
+    const newLayer: ShowLayer = {
+      id: newLayerId,
+      name: this.uniqueLayerName(
+        sanitizeLayerName(`${src.name} cópia`, src.name)
+      ),
+      collapsed: src.collapsed,
+      visible: src.visible,
+      ...(src.launchDepthCm !== undefined &&
+      Number.isFinite(src.launchDepthCm)
+        ? { launchDepthCm: src.launchDepthCm }
+        : {}),
+    };
+
+    // Insert immediately after the source layer (canonical order = tab order).
+    const srcLayerIdx = this.project.layers.findIndex((l) => l.id === layerId);
+    this.project.layers.splice(srcLayerIdx + 1, 0, newLayer);
+
+    // Clone the source layer's tracks right after the source's own tracks so
+    // per-layer grouping stays neat in the timeline order.
+    const srcTracks = this.getTracksInLayer(layerId);
+    const existingTrackIds = new Set(this.project.tracks.map((t) => t.id));
+    const trackIdMap = new Map<string, string>();
+    const clonedTracks: ShowTrack[] = [];
+    for (const t of srcTracks) {
+      // Generate one id per track, registering each candidate so the
+      // `track-N` shortcut can never collide within the same clone.
+      let newTrackId = '';
+      do {
+        const nextNum = this.project.tracks.length + clonedTracks.length + 1;
+        newTrackId = existingTrackIds.has(`track-${nextNum}`)
+          ? this.generateUniqueId('track', existingTrackIds)
+          : `track-${nextNum}`;
+      } while (existingTrackIds.has(newTrackId));
+      existingTrackIds.add(newTrackId);
+      trackIdMap.set(t.id, newTrackId);
+      clonedTracks.push({ id: newTrackId, layerId: newLayer.id, name: t.name });
+    }
+    let lastSrcTrackIdx = -1;
+    for (let i = this.project.tracks.length - 1; i >= 0; i -= 1) {
+      if (srcTracks.some((t) => t.id === this.project.tracks[i].id)) {
+        lastSrcTrackIdx = i;
+        break;
+      }
+    }
+    const insertAt =
+      lastSrcTrackIdx >= 0 ? lastSrcTrackIdx + 1 : this.project.tracks.length;
+    this.project.tracks.splice(insertAt, 0, ...clonedTracks);
+
+    // Clone every cue of the cloned tracks verbatim (new ids, remapped track).
+    const existingCueIds = new Set(this.project.cues.map((c) => c.id));
+    const srcTrackIdSet = new Set(trackIdMap.keys());
+    const clonedCues: ShowCue[] = [];
+    for (const cue of this.project.cues) {
+      if (!srcTrackIdSet.has(cue.trackId)) continue;
+      const copy: ShowCue = {
+        id: this.generateUniqueId('cue', existingCueIds),
+        trackId: trackIdMap.get(cue.trackId)!,
+        type: cue.type,
+        colorPalette: cue.colorPalette,
+        seed: cue.seed,
+        startTime: cue.startTime,
+        x: cue.x,
+        y: cue.y,
+      };
+      if (cue.colorPalette === 'custom' && cue.customColorHex !== undefined) {
+        copy.customColorHex = cue.customColorHex;
+      }
+      if (cue.customAscentSec !== undefined) {
+        copy.customAscentSec = cue.customAscentSec;
+      }
+      if (cue.customAfterglowSec !== undefined) {
+        copy.customAfterglowSec = cue.customAfterglowSec;
+      }
+      if (cue.launchX !== undefined) copy.launchX = cue.launchX;
+      if (cue.launchAngleDeg !== undefined) {
+        copy.launchAngleDeg = cue.launchAngleDeg;
+      }
+      if (cue.swayIntensity !== undefined) {
+        copy.swayIntensity = cue.swayIntensity;
+      }
+      clonedCues.push(copy);
+    }
+    // Append cloned cues after the last source cue to keep canonical order.
+    let insertAfter = this.project.cues.length - 1;
+    for (let i = this.project.cues.length - 1; i >= 0; i -= 1) {
+      if (srcTrackIdSet.has(this.project.cues[i].trackId)) {
+        insertAfter = i;
+        break;
+      }
+    }
+    this.project.cues.splice(insertAfter + 1, 0, ...clonedCues);
+
+    this.touch();
+    this.emit();
+    return newLayer;
+  }
+
   public removeTrack(trackId: string, force = false): boolean {
     const idx = this.project.tracks.findIndex((t) => t.id === trackId);
     if (idx < 0) return false;
