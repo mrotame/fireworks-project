@@ -27,7 +27,7 @@ description: "Task list for feature 015 — Profundidade de Explosão Independen
 
 **Purpose**: Baseline verificado e vendorização do script de smoke MCP antes de qualquer edição.
 
-- [ ] T001 Cortar a branch `015-burst-depth-explosion-scale` de `main`, confirmar baseline verde (`PATH="$HOME/.local/node/bin:$PATH" npm run build` e `npm test` — passos 1–2 de specs/015-burst-depth-explosion-scale/quickstart.md) e vendorizar `scripts/mcp-stdio-smoke.py` no repo (cópia de `~/.hermes/skills/software-development/pyrolab-spec-workflow/scripts/mcp-stdio-smoke.py`, ajustando caminhos para o bundle local), commitando-o — o script é referenciado por quickstart/T026/T030/contrato MCP mas está ausente do repo. A coordenação de versão `.fw` já está resolvida (014 mesclada em `main`; v9 natural, sem gap)
+- [X] T001 Cortar a branch `015-burst-depth-explosion-scale` de `main`, confirmar baseline verde (`PATH="$HOME/.local/node/bin:$PATH" npm run build` e `npm test` — passos 1–2 de specs/015-burst-depth-explosion-scale/quickstart.md) e vendorizar `scripts/mcp-stdio-smoke.py` no repo (cópia de `~/.hermes/skills/software-development/pyrolab-spec-workflow/scripts/mcp-stdio-smoke.py`, ajustando caminhos para o bundle local), commitando-o — o script é referenciado por quickstart/T026/T030/contrato MCP mas está ausente do repo. A coordenação de versão `.fw` já está resolvida (014 mesclada em `main`; v9 natural, sem gap)
 
 ---
 
