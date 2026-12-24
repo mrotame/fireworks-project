@@ -1349,6 +1349,37 @@ export class SceneRenderer {
     return this.worldToScreen(world);
   }
 
+  /**
+   * Feature 015 (T018): screen pixels per world meter on the canonical stage
+   * plane — used by the transient explosion-scale guide circle. Measures the
+   * projected span of two world points 1/2 stage-widths apart; falls back to
+   * the viewport height ÷ vertical frustum span when the projection degenerates.
+   */
+  public stagePixelsPerMeter(planeZ = 0): number {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const h = Math.max(rect.height, window.innerHeight, 1);
+    const a = this.normalizedStageToWorld(0.25, 0.5, planeZ);
+    const b = this.normalizedStageToWorld(0.75, 0.5, planeZ);
+    const worldSpanMeters = Math.abs(b.x - a.x);
+    if (Number.isFinite(worldSpanMeters) && worldSpanMeters > 1e-6) {
+      const sa = this.worldToScreen(a);
+      const sb = this.worldToScreen(b);
+      if (sa.visible && sb.visible) {
+        const pxSpan = Math.hypot(sb.x - sa.x, sb.y - sa.y);
+        if (pxSpan > 1e-6) return pxSpan / worldSpanMeters;
+      }
+    }
+    // Fallback: full viewport height vs the vertical frustum span at planeZ.
+    const invFocal =
+      2.0 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const zDist = Math.max(
+      Math.abs(this.stageRefCamera.position.z - planeZ),
+      1
+    );
+    const worldHeightMeters = Math.max(invFocal * zDist, 1e-6);
+    return h / worldHeightMeters;
+  }
+
   /** Raycasts from active viewing camera onto the canonical z=planeZ firework stage */
   public screenToStageNormalized(
     clientX: number,

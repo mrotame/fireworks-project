@@ -1,4 +1,5 @@
 import { FIREWORK_PRESETS } from '../engine/presets';
+import { BURST_GUIDE_RATIO, estimateBurstExtentM } from '../show/BurstExtent';
 import {
   hasRocketAscent,
   isCueMarkerVisible,
@@ -31,6 +32,10 @@ export interface SkyStageOverlayCallbacks {
   onMoveCueTarget(cueId: string, nx: number, ny: number): void;
   onChangeCueLaunchX?(cueId: string, launchX: number): void;
   onChangeCueLaunchAngle?(cueId: string, launchAngleDeg: number): void;
+  /** Feature 015 (T018): single commit of the explosion scale (%) on pointerup — never during the move. */
+  onChangeExplosionScale?(cueId: string, scalePct: number): void;
+  /** Feature 015 (T018): screen pixels per world meter on the given stage plane (guide circle radius). */
+  stagePxPerMeter?(planeZ: number, ny?: number): number;
   resolveCueDepth?(cue: ShowCue): ResolvedLayerLaunchDepth;
   /** Feature 015 (FR-011): effective burst (detonation) plane per cue — markers/targets/guides project on it */
   resolveCueBurstDepth?(cue: ShowCue): ResolvedLayerBurstDepth;
@@ -58,7 +63,14 @@ interface VisibleCueEntry {
   layerVisible: boolean;
 }
 
-type DragHandleKind = 'target' | 'launchX' | 'angle';
+type DragHandleKind = 'target' | 'launchX' | 'angle' | 'scale';
+
+// Feature 015 (T018): transient scale-drag tuning — radial mapping from the
+// cursor→marker screen distance to the explosion scale percentage.
+const SCALE_DRAG_PCT_PER_PX = 0.5;
+// Fallback viewport-width→meters approximation for the guide circle when the
+// renderer callback is unavailable (~180 world meters across a 16:9 viewport).
+const FALLBACK_STAGE_METERS_WIDTH = 180;
 
 const PRESET_NAMES = new Map(FIREWORK_PRESETS.map((p) => [p.id, p.name]));
 
@@ -93,6 +105,15 @@ export class SkyStageOverlay {
 
   private draggingCueId: string | null = null;
   private draggingKind: DragHandleKind | null = null;
+  // Feature 015 (T018) — transient scale drag state (data-model.md §4): lives
+  // ONLY in the overlay, never in the store/undo until the single pointerup commit.
+  private scaleDragPct: number | null = null;
+  private scaleDragStartDist = 0;
+  private scaleDragStartPct: number = SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
+  private scaleDragCenterX = 0;
+  private scaleDragCenterY = 0;
+  private scaleGuideEl: HTMLDivElement | null = null;
+  private scalePillEl: HTMLDivElement | null = null;
   private lastProject: ShowProject | null = null;
   private currentPlayheadSec = 0;
   private lastSignature = '';
@@ -136,6 +157,26 @@ export class SkyStageOverlay {
     window.addEventListener('pointermove', (e) => {
       if (!this.draggingCueId || !this.draggingKind) return;
       const cue = this.lastProject?.cues.find((c) => c.id === this.draggingCueId);
+      // Feature 015 (T018): scale drag NEVER touches the store during the move —
+      // it only updates the transient guide circle + live % pill; the single
+      // commit happens on pointerup (data-model.md §4, FR-017).
+      if (this.draggingKind === 'scale') {
+        if (!cue) return;
+        const dx = e.clientX - this.scaleDragCenterX;
+        const dy = e.clientY - this.scaleDragCenterY;
+        const dist = Math.hypot(dx, dy);
+        // Radial mapping anchored at grab position: farther from the firework
+        // center ⇒ bigger scale (linear, clamped 25..400 — Edge Case safe).
+        const next = clamp(
+          this.scaleDragStartPct +
+            (dist - this.scaleDragStartDist) * SCALE_DRAG_PCT_PER_PX,
+          SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT,
+          SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT
+        );
+        this.scaleDragPct = Math.round(next);
+        this.updateScaleDragVisuals(cue);
+        return;
+      }
       const cueDepth = cue ? this.getCueDepth(cue) : null;
       // Feature 015 (FR-011): the TARGET drag picks on the BURST plane; launch-plane
       // handles (launchX/angle) keep picking on the launch plane. Automatic mode has
@@ -189,14 +230,111 @@ export class SkyStageOverlay {
       }
     });
 
-    const stopDrag = (): void => {
+    const stopDrag = (commitScale: boolean): void => {
+      // Feature 015 (T018): pointerup commits the scale ONCE through the
+      // callback (captureGestureEdit + net-zero discard live in main.ts);
+      // pointercancel discards without touching the store.
+      if (
+        commitScale &&
+        this.draggingKind === 'scale' &&
+        this.draggingCueId !== null &&
+        this.scaleDragPct !== null
+      ) {
+        this.callbacks.onChangeExplosionScale?.(
+          this.draggingCueId,
+          this.scaleDragPct
+        );
+      }
+      this.clearScaleDragUi();
       this.draggingCueId = null;
       this.draggingKind = null;
       this.container.classList.remove('dragging-marker');
     };
 
-    window.addEventListener('pointerup', stopDrag);
-    window.addEventListener('pointercancel', stopDrag);
+    window.addEventListener('pointerup', () => stopDrag(true));
+    window.addEventListener('pointercancel', () => stopDrag(false));
+  }
+
+  // -------------------------------------------------------------------------
+  // Feature 015 (T018) — transient explosion-scale drag UI (guide circle + pill).
+  // -------------------------------------------------------------------------
+
+  private beginScaleDrag(
+    cue: ShowCue,
+    e: PointerEvent,
+    centerClientX: number,
+    centerClientY: number
+  ): void {
+    this.scaleDragStartPct =
+      cue.explosionScalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
+    this.scaleDragPct = this.scaleDragStartPct;
+    this.scaleDragCenterX = centerClientX;
+    this.scaleDragCenterY = centerClientY;
+    this.scaleDragStartDist = Math.hypot(
+      e.clientX - centerClientX,
+      e.clientY - centerClientY
+    );
+    if (!this.scaleGuideEl) {
+      this.scaleGuideEl = document.createElement('div');
+      this.scaleGuideEl.className = 'sky-scale-guide';
+      this.scaleGuideEl.setAttribute('aria-hidden', 'true');
+      this.container.appendChild(this.scaleGuideEl);
+    }
+    if (!this.scalePillEl) {
+      this.scalePillEl = document.createElement('div');
+      this.scalePillEl.className = 'sky-scale-pill';
+      this.scalePillEl.setAttribute('aria-hidden', 'true');
+      this.container.appendChild(this.scalePillEl);
+    }
+    this.updateScaleDragVisuals(cue);
+  }
+
+  private updateScaleDragVisuals(cue: ShowCue): void {
+    if (!this.scaleGuideEl || !this.scalePillEl || this.scaleDragPct === null) {
+      return;
+    }
+    const { rect, w } = this.getStageDimensions();
+    const burst = this.getCueBurstDepth(cue);
+    const projected = this.projectStagePoint(
+      cue.x,
+      cue.y,
+      burst.worldZ,
+      rect,
+      w,
+      Math.max(rect.height, window.innerHeight, 1)
+    );
+    const centerX = projected.x;
+    const centerY = projected.y;
+    // Radius (px) = extent × guide ratio × current scale, projected on the burst plane.
+    const pxPerMeter =
+      this.callbacks.stagePxPerMeter?.(burst.worldZ) ??
+      w / FALLBACK_STAGE_METERS_WIDTH;
+    const radiusPx =
+      estimateBurstExtentM(cue.type) *
+      BURST_GUIDE_RATIO *
+      (this.scaleDragPct / 100) *
+      pxPerMeter;
+    const color = resolveCueColorHex(
+      cue.type,
+      cue.colorPalette,
+      cue.customColorHex
+    );
+    this.scaleGuideEl.style.setProperty('--marker-color', color);
+    this.scaleGuideEl.style.left = `${centerX}px`;
+    this.scaleGuideEl.style.top = `${centerY}px`;
+    this.scaleGuideEl.style.width = `${radiusPx * 2}px`;
+    this.scaleGuideEl.style.height = `${radiusPx * 2}px`;
+    this.scalePillEl.textContent = `Explosão: ${this.scaleDragPct}%`;
+    this.scalePillEl.style.left = `${centerX}px`;
+    this.scalePillEl.style.top = `${centerY - radiusPx - 14}px`;
+  }
+
+  private clearScaleDragUi(): void {
+    this.scaleDragPct = null;
+    this.scaleGuideEl?.remove();
+    this.scaleGuideEl = null;
+    this.scalePillEl?.remove();
+    this.scalePillEl = null;
   }
 
   /** Returns true if client point is over open sky (outside HUD panels and timeline dock) */
@@ -236,6 +374,10 @@ export class SkyStageOverlay {
     this.cameraModeActive = active;
     this.container.classList.toggle('camera-mode-active', active);
     if (active) {
+      // Feature 015 (T018): an in-flight scale drag is cancelled without commit.
+      if (this.draggingKind === 'scale') {
+        this.clearScaleDragUi();
+      }
       this.draggingCueId = null;
       this.draggingKind = null;
       this.container.classList.remove('dragging-marker');
@@ -849,6 +991,47 @@ export class SkyStageOverlay {
       el.title = layerVisible
         ? 'Arraste para posicionar onde o fogo explode no céu'
         : 'Camada oculta (não dispara na reprodução) — arraste para ajustar a posição';
+
+      // Feature 015 (T018): radial scale handle ↗↙ at the marker's top-right —
+      // builder only (the overlay itself is CSS-suppressed in sandbox/play-show,
+      // camera mode and depth-drag sessions). Drag commits ONCE on pointerup;
+      // double-click restores 100%.
+      const scaleHandle = document.createElement('span');
+      scaleHandle.className = 'sky-scale-handle';
+      scaleHandle.title =
+        'Arraste radialmente para escalar a explosão (25%–400%) · duplo clique restaura 100%';
+      scaleHandle.innerHTML = `
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path d="M7 17 L17 7 M17 7 H10.5 M17 7 V13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M17 17 L7 7 M7 17 H13.5 M7 17 V10.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+        </svg>
+      `;
+      scaleHandle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        this.callbacks.onSelectCue(cue.id);
+        // Multi-selection: the handle acts ONLY on the manipulated cue.
+        this.draggingCueId = cue.id;
+        this.draggingKind = 'scale';
+        this.container.classList.add('dragging-marker');
+        const markerRect = el.getBoundingClientRect();
+        this.beginScaleDrag(
+          cue,
+          e,
+          markerRect.left + markerRect.width / 2,
+          markerRect.top + markerRect.height / 2
+        );
+      });
+      scaleHandle.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        // Restore to the 100% default with a single undo entry.
+        this.callbacks.onChangeExplosionScale?.(
+          cue.id,
+          SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT
+        );
+      });
+      el.appendChild(scaleHandle);
     } else {
       const name = PRESET_NAMES.get(cue.type) ?? cue.type;
       el.innerHTML = `<span class="sky-dot" aria-hidden="true"></span>`;

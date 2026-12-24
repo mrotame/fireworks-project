@@ -1122,6 +1122,13 @@ const skyOverlay = new SkyStageOverlay({
   onChangeCueLaunchAngle: (cueId, launchAngleDeg) => {
     editCueLaunchAngle(cueId, launchAngleDeg);
   },
+  // Feature 015 (T018): single commit of the radial scale drag — one undo
+  // entry per gesture via captureGestureEdit, net-zero discards itself.
+  onChangeExplosionScale: (cueId, scalePct) => {
+    editCueExplosionScale(cueId, scalePct);
+  },
+  // Feature 015 (T018): px-per-meter on a stage plane for the guide circle.
+  stagePxPerMeter: (planeZ) => sceneRenderer.stagePixelsPerMeter(planeZ),
   resolveCueDepth: resolveCueDepthForProject,
   resolveCueBurstDepth: resolveCueBurstDepthForProject,
   resolveSkyDropDepth: resolveSkyDropDepthForProject,
