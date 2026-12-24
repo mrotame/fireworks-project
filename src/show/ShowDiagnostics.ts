@@ -1,4 +1,10 @@
 import { FireworkTypeId } from '../types';
+import {
+  ResolvedLayerBurstDepth,
+  ResolvedProjectBurstDepth,
+  resolveLayerBurstDepth,
+  resolveProjectBurstDepth,
+} from './BurstDepth';
 import { ResolvedCameraView, resolveCameraView } from './CameraState';
 import { resolveCueTiming } from './FireworkTiming';
 import {
@@ -8,7 +14,7 @@ import {
   resolveProjectLaunchDepth,
 } from './LaunchDepth';
 import { TrajectoryParamMode, resolveCueTrajectory } from './RocketTrajectory';
-import { ShowCue, ShowProject, ShowSettings } from './ShowTypes';
+import { SHOW_LIMITS, ShowCue, ShowProject, ShowSettings } from './ShowTypes';
 
 export type DiagnosticSeverity = 'info' | 'warning';
 
@@ -89,6 +95,8 @@ export interface InspectedLayerSummary {
   visible: boolean;
   collapsed: boolean;
   launchDepth: ResolvedLayerLaunchDepth;
+  /** Feature 015 — resolved burst (detonation) depth for this layer. */
+  burstDepth: ResolvedLayerBurstDepth;
   trackCount: number;
   cueCount: number;
   tracks: InspectedTrackSummary[];
@@ -129,6 +137,8 @@ export interface InspectedCueDetail {
   launchXMode: TrajectoryParamMode;
   launchAngleMode: TrajectoryParamMode;
   swayMode: TrajectoryParamMode;
+  /** Feature 015 — effective manual explosion scale (100 when absent). */
+  explosionScalePct: number;
 }
 
 export interface ShowInspectionSummary {
@@ -138,6 +148,8 @@ export interface ShowInspectionSummary {
   settings: ShowSettings;
   cameraView: ResolvedCameraView;
   launchDepth: ResolvedProjectLaunchDepth;
+  /** Feature 015 — resolved project burst (detonation) depth. */
+  burstDepth: ResolvedProjectBurstDepth;
   sourceFilePath?: string | null;
   isDirty: boolean;
   totalCues: number;
@@ -220,6 +232,7 @@ export function inspectShow(
       visible: layer.visible,
       collapsed: layer.collapsed,
       launchDepth: resolveLayerLaunchDepth(project, layer),
+      burstDepth: resolveLayerBurstDepth(project, layer),
       trackCount: layerTracks.length,
       cueCount,
       tracks: layerTracks,
@@ -298,6 +311,7 @@ export function inspectShow(
       project.settings.scenario
     ),
     launchDepth: resolveProjectLaunchDepth(project.settings),
+    burstDepth: resolveProjectBurstDepth(project.settings),
     ...(options.sourceFilePath !== undefined
       ? { sourceFilePath: options.sourceFilePath }
       : {}),
@@ -364,6 +378,8 @@ export function inspectShow(
         launchXMode: traj.launchXMode,
         launchAngleMode: traj.launchAngleMode,
         swayMode: traj.swayMode,
+        explosionScalePct:
+          e.cue.explosionScalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT,
       };
     });
   }

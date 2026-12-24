@@ -111,6 +111,19 @@ export interface PyroLabCatalog {
       defaultsByScenario: Record<'black' | 'night-beach', number>;
       landmarks: readonly LaunchDepthLandmark[];
     };
+    /** Feature 015 — project/layer burst (detonation) depth range, same cm scale as launch. */
+    burstDepthRange: {
+      min: number;
+      max: number;
+      step: number;
+      note: string;
+    };
+    /** Feature 015 — per-firework manual explosion scale (percent). */
+    explosionScaleRange: {
+      min: number;
+      max: number;
+      default: number;
+    };
   };
   coordinateGuide: {
     x: string;
@@ -679,6 +692,17 @@ export function getPyroLabCatalog(): PyroLabCatalog {
         },
         landmarks: LAUNCH_DEPTH_LANDMARKS.map((lm) => ({ ...lm })),
       },
+      burstDepthRange: {
+        min: LAUNCH_DEPTH_LIMITS.MIN_CM,
+        max: LAUNCH_DEPTH_LIMITS.MAX_CM,
+        step: LAUNCH_DEPTH_LIMITS.STEP_CM,
+        note: 'Escala 1:10 em cm; modo automático = explosão no plano de partida efetivo',
+      },
+      explosionScaleRange: {
+        min: SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT,
+        max: SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT,
+        default: SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT,
+      },
     },
     coordinateGuide: {
       x: '0.04 (extrema esquerda) → 0.50 (centro do céu) → 0.96 (extrema direita)',
@@ -702,6 +726,8 @@ export function getPyroLabCatalog(): PyroLabCatalog {
       'Para trajetórias coreografadas em foguetes (leques, arcos curvos, disparos retos), informe launchX (0.04..0.96), launchAngleDeg (-60..60, onde 0 = vertical para cima) e swayIntensity (0 = totalmente reto até 1 = balanço máximo). Omitir mantém automático pela seed; em update_cues use null para voltar à seed.',
       'Use update_show_settings ou create_show com scenario ("black" ou "night-beach") e camera ({ x, y, z, yawDeg, pitchDeg } ou null para redefinir) para escolher o cenário 3D e o enquadramento do palco.',
       'Defina a profundidade da linha de disparo em centímetros na escala 1:10 (250..100000 cm, onde 1 cm = 10 cm no cenário 3D): use launchDepthCm em create_show/update_show_settings para o projeto (null volta ao automático: 660 cm em "black", 1500 cm sobre o mar em "night-beach") e manage_layer (action="set_launch_depth") ou layerLaunchDepthCm em compose_choreography para camadas em planos distintos (ex.: minas a 920 cm na beira-mar, atos principais a 5000 cm ou finale a 35000–60000 cm surgindo de trás da curvatura do horizonte).',
+      'Separe partida e explosão: burstDepthCm em create_show/update_show_settings (projeto; null volta ao automático = explosão no plano de partida efetivo) e manage_layer action="set_burst_depth" definem a profundidade de detonação por projeto/camada na mesma escala 1:10 (250..100000 cm); o foguete voa em 3D entre os dois planos dentro do tempo de subida já definido.',
+      'Ajuste o tamanho da explosão por fogo com explosionScalePct em add_cues/update_cues (inteiro 25..400, padrão 100; null volta ao automático) — afeta apenas a detonação, nunca a subida ou o áudio.',
     ],
   };
 

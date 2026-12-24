@@ -26,6 +26,11 @@ import {
   sanitizeLaunchDepthCm,
 } from '../show/LaunchDepth';
 import {
+  ResolvedLayerBurstDepth,
+  resolveLayerBurstDepth,
+  sanitizeExplosionScalePct,
+} from '../show/BurstDepth';
+import {
   SCENARIO_ORDER,
   ScenarioId,
   isValidScenarioId,
@@ -70,6 +75,8 @@ export interface CreateShowInput {
     scenario?: string;
     camera?: McpCameraPatchInput;
     launchDepthCm?: number;
+    /** Feature 015 — project burst depth override (cm, 250..100000); absent = auto. */
+    burstDepthCm?: number;
   };
   initialLayers?: string[];
 }
@@ -83,6 +90,8 @@ export interface UpdateShowSettingsInput {
   scenario?: string;
   camera?: McpCameraPatchInput | null;
   launchDepthCm?: number | null;
+  /** Feature 015 — number sets the project burst override; null restores automatic. */
+  burstDepthCm?: number | null;
 }
 
 export type ManageLayerInput =
@@ -93,11 +102,19 @@ export type ManageLayerInput =
       visible?: boolean;
       collapsed?: boolean;
       launchDepthCm?: number | null;
+      /** Feature 015 — burst depth override on creation (fireworks layers only). */
+      burstDepthCm?: number | null;
     }
   | { action: 'rename'; layerId: string; name: string }
   | { action: 'set_visibility'; layerId: string; visible: boolean }
   | { action: 'set_collapsed'; layerId: string; collapsed: boolean }
   | { action: 'set_launch_depth'; layerId: string; launchDepthCm: number | null }
+  | {
+      action: 'set_burst_depth';
+      layerId: string;
+      /** Feature 015 — number sets the override; null inherits from the project. */
+      burstDepthCm: number | null;
+    }
   | { action: 'remove'; layerId: string; force?: boolean };
 
 export type ManageTrackInput =
@@ -119,6 +136,8 @@ export interface McpAddCueItem {
   launchX?: number;
   launchAngleDeg?: number;
   swayIntensity?: number;
+  /** Feature 015 — manual explosion scale in percent (25..400); absent = 100. */
+  explosionScalePct?: number;
   trackId?: string;
 }
 
@@ -151,6 +170,8 @@ export interface McpUpdateCuePatch {
   launchX?: number | null;
   launchAngleDeg?: number | null;
   swayIntensity?: number | null;
+  /** Feature 015 — number sets the scale (25..400); null restores automatic (100%). */
+  explosionScalePct?: number | null;
   targetLayerId?: string;
 }
 
@@ -181,6 +202,8 @@ export interface AddedCueSummary {
   launchXMode: TrajectoryParamMode;
   launchAngleMode: TrajectoryParamMode;
   swayMode: TrajectoryParamMode;
+  /** Feature 015 — effective explosion scale after add (100 when absent). */
+  explosionScalePct: number;
 }
 
 function round3(v: number): number {
@@ -368,6 +391,41 @@ export function validateSwayIntensityOrThrow(value: number): number {
     );
   }
   return sanitizeSwayIntensity(value);
+}
+
+/**
+ * Feature 015 — burst depth validator mirroring `validateLaunchDepthCmOrThrow`
+ * (same cm scale/limits, pt-BR actionable message naming the burst field).
+ */
+export function validateBurstDepthCmOrThrow(value: number): number {
+  if (!isValidLaunchDepthCm(value)) {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `burstDepthCm inválido (${String(value)} cm).`,
+      `Informe burstDepthCm entre ${LAUNCH_DEPTH_LIMITS.MIN_CM} e ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm (escala 1:10), ou null para o modo automático (explosão no plano de partida efetivo).`
+    );
+  }
+  return sanitizeLaunchDepthCm(value);
+}
+
+/**
+ * Feature 015 — explosion scale validator. The MCP edge REFUSES out-of-range
+ * values with an actionable error citing the catalog range; clamping is a UI
+ * drag behavior, never an API one. In-range values are rounded to integer.
+ */
+export function validateExplosionScalePctOrThrow(value: number): number {
+  if (
+    !Number.isFinite(value) ||
+    value < SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT ||
+    value > SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT
+  ) {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `explosionScalePct fora da faixa segura (${value}%).`,
+      `Informe explosionScalePct inteiro entre ${SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT}% e ${SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT}% (padrão 100%; use null para restaurar o automático).`
+    );
+  }
+  return sanitizeExplosionScalePct(value);
 }
 
 export function validateCustomTimingOrThrow(
@@ -559,6 +617,7 @@ export class McpShowSession {
     let validatedScenario: ScenarioId | undefined;
     let validatedCamera: CameraPose | undefined;
     let validatedLaunchDepthCm: number | undefined;
+    let validatedBurstDepthCm: number | undefined;
     if (input.settings?.scenario !== undefined) {
       validatedScenario = validateScenarioOrThrow(input.settings.scenario);
     }
@@ -572,6 +631,12 @@ export class McpShowSession {
     if (input.settings?.launchDepthCm !== undefined) {
       validatedLaunchDepthCm = validateLaunchDepthCmOrThrow(
         input.settings.launchDepthCm
+      );
+    }
+    // Feature 015 — project burst depth (fireworks presentation setting).
+    if (input.settings?.burstDepthCm !== undefined) {
+      validatedBurstDepthCm = validateBurstDepthCmOrThrow(
+        input.settings.burstDepthCm
       );
     }
 
@@ -603,6 +668,9 @@ export class McpShowSession {
       }
       if (validatedLaunchDepthCm !== undefined) {
         settingsPatch.launchDepthCm = validatedLaunchDepthCm;
+      }
+      if (validatedBurstDepthCm !== undefined) {
+        settingsPatch.burstDepthCm = validatedBurstDepthCm;
       }
       if (Object.keys(settingsPatch).length > 0) {
         this.store.updateSettings(settingsPatch);
@@ -690,6 +758,13 @@ export class McpShowSession {
           ? null
           : validateLaunchDepthCmOrThrow(input.launchDepthCm);
     }
+    // Feature 015 — project burst depth: number sets, null restores automatic.
+    if (input.burstDepthCm !== undefined) {
+      settingsPatch.burstDepthCm =
+        input.burstDepthCm === null
+          ? null
+          : validateBurstDepthCmOrThrow(input.burstDepthCm);
+    }
 
     if (Object.keys(settingsPatch).length > 0) {
       this.store.updateSettings(settingsPatch);
@@ -712,6 +787,7 @@ export class McpShowSession {
     revision: number;
     layer?: ShowLayer;
     launchDepth?: ResolvedLayerLaunchDepth;
+    burstDepth?: ResolvedLayerBurstDepth;
     layers: ShowLayer[];
   } {
     switch (input.action) {
@@ -739,17 +815,37 @@ export class McpShowSession {
             'Profundidade de disparo é exclusiva de camadas de fogos e não se aplica a camadas de áudio.'
           );
         }
+        // Feature 015 — burst depth guard mirroring the launch-depth rule above.
+        if (
+          kind === 'audio' &&
+          input.burstDepthCm !== undefined &&
+          input.burstDepthCm !== null
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'Profundidade de explosão é exclusiva de camadas de fogos e não se aplica a camadas de áudio.'
+          );
+        }
         const validatedDepth =
           kind !== 'audio' &&
           input.launchDepthCm !== undefined &&
           input.launchDepthCm !== null
             ? validateLaunchDepthCmOrThrow(input.launchDepthCm)
             : undefined;
+        const validatedBurstDepth =
+          kind !== 'audio' &&
+          input.burstDepthCm !== undefined &&
+          input.burstDepthCm !== null
+            ? validateBurstDepthCmOrThrow(input.burstDepthCm)
+            : undefined;
         const created = this.store.addLayer(
           input.name?.trim(),
           {
             kind,
             ...(validatedDepth !== undefined ? { launchDepthCm: validatedDepth } : {}),
+            ...(validatedBurstDepth !== undefined
+              ? { burstDepthCm: validatedBurstDepth }
+              : {}),
           }
         );
         if (!created) {
@@ -770,6 +866,7 @@ export class McpShowSession {
           revision,
           layer: { ...layer },
           launchDepth: resolveLayerLaunchDepth(this.store.getProject(), layer),
+          burstDepth: resolveLayerBurstDepth(this.store.getProject(), layer),
           layers: this.store.getProject().layers.map((l) => ({ ...l })),
         };
       }
@@ -868,6 +965,38 @@ export class McpShowSession {
           revision,
           layer: { ...updated },
           launchDepth: resolveLayerLaunchDepth(this.store.getProject(), updated),
+          burstDepth: resolveLayerBurstDepth(this.store.getProject(), updated),
+          layers: this.store.getProject().layers.map((l) => ({ ...l })),
+        };
+      }
+
+      case 'set_burst_depth': {
+        const layer = this.store.getLayerById(input.layerId);
+        if (!layer) {
+          throw new McpDomainError(
+            'LAYER_NOT_FOUND',
+            `Camada "${input.layerId}" não encontrada.`,
+            'Use inspect_show para listar os IDs de camadas existentes.'
+          );
+        }
+        if (layer.kind === 'audio') {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'Profundidade de explosão é exclusiva de camadas de fogos e não se aplica a camadas de áudio.'
+          );
+        }
+        const nextBurstCm =
+          input.burstDepthCm === null
+            ? null
+            : validateBurstDepthCmOrThrow(input.burstDepthCm);
+        this.store.setLayerBurstDepth(input.layerId, nextBurstCm);
+        const revision = this.bumpRevision('mcp');
+        const updated = this.store.getLayerById(input.layerId)!;
+        return {
+          revision,
+          layer: { ...updated },
+          launchDepth: resolveLayerLaunchDepth(this.store.getProject(), updated),
+          burstDepth: resolveLayerBurstDepth(this.store.getProject(), updated),
           layers: this.store.getProject().layers.map((l) => ({ ...l })),
         };
       }
@@ -1207,6 +1336,13 @@ export class McpShowSession {
         else ignoredAscentFields.push('swayIntensity');
       }
 
+      // Feature 015 — explosion scale applies to ALL types (incl. mine, whose
+      // instant jet detonates at the base); refused out-of-range at the edge.
+      const explosionScalePct =
+        item.explosionScalePct !== undefined
+          ? validateExplosionScalePctOrThrow(item.explosionScalePct)
+          : undefined;
+
       return {
         index: idx + 1,
         type,
@@ -1224,6 +1360,7 @@ export class McpShowSession {
         launchX,
         launchAngleDeg,
         swayIntensity,
+        explosionScalePct,
         ignoredAscentFields,
         trackId: item.trackId,
         totalDurationSec: resolvedPreview.totalDurationSec,
@@ -1284,6 +1421,7 @@ export class McpShowSession {
         launchX: item.launchX,
         launchAngleDeg: item.launchAngleDeg,
         swayIntensity: item.swayIntensity,
+        explosionScalePct: item.explosionScalePct,
       });
 
       if (!added) {
@@ -1317,6 +1455,8 @@ export class McpShowSession {
         launchXMode: traj.launchXMode,
         launchAngleMode: traj.launchAngleMode,
         swayMode: traj.swayMode,
+        explosionScalePct:
+          added.explosionScalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT,
       });
     }
 
@@ -1430,6 +1570,14 @@ export class McpShowSession {
         ? null
         : patch.swayIntensity !== undefined
           ? validateSwayIntensityOrThrow(patch.swayIntensity)
+          : undefined;
+    // Feature 015 — explosion scale: number validates (no silent clamp at the
+    // MCP edge), null removes the field (restores automatic 100%).
+    const patchExplosionScalePct =
+      patch.explosionScalePct === null
+        ? null
+        : patch.explosionScalePct !== undefined
+          ? validateExplosionScalePctOrThrow(patch.explosionScalePct)
           : undefined;
 
     if (
@@ -1559,6 +1707,14 @@ export class McpShowSession {
         else ignoredAscentFields.push('swayIntensity');
       }
 
+      // Feature 015 — explosion scale is NOT ascent-gated (mine included).
+      let nextExplosionScalePct: number | undefined = cue.explosionScalePct;
+      if (patchExplosionScalePct === null) {
+        nextExplosionScalePct = undefined;
+      } else if (patchExplosionScalePct !== undefined) {
+        nextExplosionScalePct = patchExplosionScalePct;
+      }
+
       return {
         cueId: cue.id,
         originalTrackId: cue.trackId,
@@ -1572,6 +1728,7 @@ export class McpShowSession {
         nextLaunchX,
         nextLaunchAngleDeg,
         nextSwayIntensity,
+        nextExplosionScalePct,
         ignoredAscentFields,
         totalDurationSec: resolved.totalDurationSec,
       };
@@ -1636,6 +1793,12 @@ export class McpShowSession {
         cue.swayIntensity = plan.nextSwayIntensity;
       } else {
         delete cue.swayIntensity;
+      }
+      // Feature 015 — apply explosion scale (delete restores automatic).
+      if (plan.nextExplosionScalePct !== undefined) {
+        cue.explosionScalePct = plan.nextExplosionScalePct;
+      } else {
+        delete cue.explosionScalePct;
       }
 
       // Ensure non-overlapping track occupancy in destLayerId

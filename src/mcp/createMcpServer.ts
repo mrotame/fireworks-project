@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { resolveCameraView } from '../show/CameraState';
 import { getPyroLabCatalog } from '../show/FireworkCatalog';
+import { resolveProjectBurstDepth } from '../show/BurstDepth';
 import {
   resolveLayerLaunchDepth,
   resolveProjectLaunchDepth,
@@ -164,7 +165,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Consultar Catálogo do PyroLab',
       description:
-        'Retorna todos os 17 tipos de fogos, 11 paletas de cor, cenários 3D disponíveis (black, night-beach), limites da câmera 3D (x, y, z, yawDeg, pitchDeg), limites e marcos de profundidade de disparo em cm na escala 1:10 (250..100000 cm, incluindo horizonte e curvatura da Terra), perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites de trajetória/balanço (launchX, launchAngleDeg -60..60, swayIntensity 0..1) e recomendações coreográficas.',
+        'Retorna todos os 17 tipos de fogos, 11 paletas de cor, cenários 3D disponíveis (black, night-beach), limites da câmera 3D (x, y, z, yawDeg, pitchDeg), limites e marcos de profundidade de disparo em cm na escala 1:10 (250..100000 cm, incluindo horizonte e curvatura da Terra), limites de profundidade de explosão (burstDepthRange: 250..100000 cm na mesma escala 1:10; automático = explosão no plano de partida efetivo) e de escala manual de explosão por fogo (explosionScaleRange: 25..400%, padrão 100%), perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites de trajetória/balanço (launchX, launchAngleDeg -60..60, swayIntensity 0..1) e recomendações coreográficas.',
       inputSchema: {},
     },
     async () => formatMcpJsonResult(getPyroLabCatalog())
@@ -209,9 +210,15 @@ export function createPyroLabMcpServer(
               .describe(
                 'Profundidade padrão de disparo do projeto em cm na escala 1:10 (250..100000; 1 cm = 10 cm no cenário 3D; omitir = automático do cenário)'
               ),
+            burstDepthCm: z
+              .number()
+              .optional()
+              .describe(
+                'Profundidade padrão de explosão do projeto em cm na escala 1:10 (250..100000); omitir = automático (explosão no plano de partida efetivo)'
+              ),
           })
           .optional()
-          .describe('Configurações de apresentação (cenário, câmera 3D, profundidade de disparo, água/reflexo, loop, mudo)'),
+          .describe('Configurações de apresentação (cenário, câmera 3D, profundidade de disparo/explosão, água/reflexo, loop, mudo)'),
         initialLayers: z
           .array(z.string())
           .optional()
@@ -330,6 +337,13 @@ export function createPyroLabMcpServer(
           .describe(
             'Profundidade padrão de disparo do projeto em cm na escala 1:10 (250..100000); informe null para voltar ao padrão automático do cenário'
           ),
+        burstDepthCm: z
+          .number()
+          .nullable()
+          .optional()
+          .describe(
+            'Profundidade padrão de explosão do projeto em cm na escala 1:10 (250..100000); informe null para voltar ao automático (explosão no plano de partida efetivo)'
+          ),
       },
     },
     async (args) => {
@@ -351,6 +365,7 @@ export function createPyroLabMcpServer(
             project.settings.scenario
           ),
           launchDepth: resolveProjectLaunchDepth(project.settings),
+          burstDepth: resolveProjectBurstDepth(project.settings),
           ...(warnings.length > 0 ? { warnings } : {}),
         });
       } catch (err) {
@@ -368,7 +383,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Gerenciar Camadas',
       description:
-        'Cria, renomeia, alterna visibilidade/recolhimento, define profundidade própria de disparo em cm (escala 1:10, ou null para herdar do projeto) ou remove camadas mantendo sempre no mínimo 1 camada no show.',
+        'Cria, renomeia, alterna visibilidade/recolhimento, define profundidade própria de disparo (set_launch_depth) ou de explosão (set_burst_depth) em cm na escala 1:10 (ou null para herdar do projeto) ou remove camadas mantendo sempre no mínimo 1 camada no show.',
       inputSchema: {
         action: z
           .enum([
@@ -377,13 +392,14 @@ export function createPyroLabMcpServer(
             'set_visibility',
             'set_collapsed',
             'set_launch_depth',
+            'set_burst_depth',
             'remove',
           ])
           .describe('Operação a executar na camada'),
         layerId: z
           .string()
           .optional()
-          .describe('ID da camada (obrigatório para rename, set_visibility, set_collapsed, set_launch_depth e remove)'),
+          .describe('ID da camada (obrigatório para rename, set_visibility, set_collapsed, set_launch_depth, set_burst_depth e remove)'),
         name: z
           .string()
           .optional()
@@ -407,6 +423,13 @@ export function createPyroLabMcpServer(
           .describe(
             'Profundidade própria da camada em cm na escala 1:10 (250..100000), ou null para herdar do projeto (obrigatório em set_launch_depth, opcional em create)'
           ),
+        burstDepthCm: z
+          .number()
+          .nullable()
+          .optional()
+          .describe(
+            'Profundidade própria de explosão da camada em cm na escala 1:10 (250..100000), ou null para herdar do projeto (obrigatório em set_burst_depth, opcional em create; exclusivo de camadas de fogos)'
+          ),
         force: z
           .boolean()
           .optional()
@@ -423,6 +446,7 @@ export function createPyroLabMcpServer(
             visible: args.visible,
             collapsed: args.collapsed,
             launchDepthCm: args.launchDepthCm,
+            burstDepthCm: args.burstDepthCm,
           });
           return formatMcpJsonResult(result);
         }
@@ -494,6 +518,22 @@ export function createPyroLabMcpServer(
               action: 'set_launch_depth',
               layerId: args.layerId,
               launchDepthCm: args.launchDepthCm,
+            })
+          );
+        }
+
+        if (args.action === 'set_burst_depth') {
+          if (args.burstDepthCm === undefined) {
+            throw new McpDomainError(
+              'INVALID_INPUT',
+              'burstDepthCm (number em 250..100000 ou null para herdar) é obrigatório para action "set_burst_depth".'
+            );
+          }
+          return formatMcpJsonResult(
+            session.manageLayer({
+              action: 'set_burst_depth',
+              layerId: args.layerId,
+              burstDepthCm: args.burstDepthCm,
             })
           );
         }
@@ -683,6 +723,10 @@ export function createPyroLabMcpServer(
                 .number()
                 .optional()
                 .describe('Intensidade do balanço lateral na subida em [0..1] (0 = totalmente reto, 1 = máximo; fixo, ignora seed); omitir = automático pela seed. Ignorado com aviso em mine.'),
+              explosionScalePct: z
+                .number()
+                .optional()
+                .describe('Escala manual da explosão em % (inteiro 25..400, padrão 100; afeta apenas a detonação — subida e áudio inalterados); fora da faixa é recusado com erro acionável'),
               trackId: z.string().optional().describe('Preferência opcional de faixa na camada (se omitido junto com layerId/layerName, usa automaticamente a primeira faixa livre da primeira camada visível)'),
             })
           )
@@ -744,9 +788,14 @@ export function createPyroLabMcpServer(
               .nullable()
               .optional()
               .describe('Balanço lateral [0..1] (0 = reto; fixo) ou null para voltar ao automático pela seed'),
+            explosionScalePct: z
+              .number()
+              .nullable()
+              .optional()
+              .describe('Escala manual da explosão em % (inteiro 25..400) ou null para restaurar o automático (100%); fora da faixa é recusado com erro acionável'),
             targetLayerId: z.string().optional(),
           })
-          .describe('Campos a modificar nos fogos selecionados (use null em customAscentSec/customAfterglowSec/launchX/launchAngleDeg/swayIntensity para restaurar automático)'),
+          .describe('Campos a modificar nos fogos selecionados (use null em customAscentSec/customAfterglowSec/launchX/launchAngleDeg/swayIntensity/explosionScalePct para restaurar automático)'),
       },
     },
     async (args) => {

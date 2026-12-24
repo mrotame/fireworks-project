@@ -6,8 +6,9 @@ Usage: python3 mcp-stdio-smoke.py [--mjs PATH] [--node PATH] [--expect-tools N]
                   from cwd or /home/otame/dev/fireworks-project)
   --expect-tools  assert tools/list length (e.g. 18)
 
-Verifies: handshake, tool count + names, and one live duplicate_layer call against
-the default session (exercises the strict guard path). Exits non-zero on failure.
+Verifies: handshake, tool count + names, one live duplicate_layer call against
+the default session (exercises the strict guard path) and feature 015 burst-depth
+live calls (set → refuse out-of-range → reset to automatic). Exits non-zero on failure.
 """
 import argparse
 import json
@@ -83,6 +84,35 @@ def main() -> int:
         payload = json.loads(res['content'][0]['text'])
         assert payload.get('position') == 1, f'unexpected position: {payload}'
         print('duplicate_layer live call OK:', payload.get('name'), '@', payload.get('position'))
+
+        # Feature 015 — live call with burstDepthCm through update_show_settings.
+        send({'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
+              'params': {'name': 'update_show_settings',
+                         'arguments': {'burstDepthCm': 1500}}})
+        res4 = recv(4)['result']
+        payload4 = json.loads(res4['content'][0]['text'])
+        burst = payload4.get('burstDepth') or {}
+        assert burst.get('mode') == 'fixed' and burst.get('effectiveCm') == 1500, \
+            f'unexpected burstDepth: {burst}'
+        print('update_show_settings burstDepthCm live call OK:', burst)
+
+        # Out-of-range burst depth must be refused (no silent clamp at the edge).
+        send({'jsonrpc': '2.0', 'id': 5, 'method': 'tools/call',
+              'params': {'name': 'update_show_settings',
+                         'arguments': {'burstDepthCm': 100}}})
+        res5 = recv(5)['result']
+        assert res5.get('isError') is True, f'expected isError for out-of-range burstDepthCm: {res5}'
+        print('out-of-range burstDepthCm refused OK')
+
+        # Restore automatic mode (net-zero state for the session).
+        send({'jsonrpc': '2.0', 'id': 6, 'method': 'tools/call',
+              'params': {'name': 'update_show_settings',
+                         'arguments': {'burstDepthCm': None}}})
+        res6 = recv(6)['result']
+        payload6 = json.loads(res6['content'][0]['text'])
+        burst6 = payload6.get('burstDepth') or {}
+        assert burst6.get('mode') == 'auto', f'unexpected burstDepth after reset: {burst6}'
+        print('burstDepthCm null reset OK:', burst6)
     finally:
         proc.terminate()
 

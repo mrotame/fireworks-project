@@ -897,7 +897,7 @@ export class ShowStore {
 
   public addLayer(
     name?: string,
-    options?: { launchDepthCm?: number; kind?: LayerKind }
+    options?: { launchDepthCm?: number; burstDepthCm?: number; kind?: LayerKind }
   ): { layer: ShowLayer; track: ShowTrack } | null {
     if (
       this.project.layers.length >= SHOW_LIMITS.MAX_LAYERS_BINARY ||
@@ -922,6 +922,13 @@ export class ShowStore {
       ...(options?.launchDepthCm !== undefined &&
       Number.isFinite(options.launchDepthCm)
         ? { launchDepthCm: sanitizeLaunchDepthCm(options.launchDepthCm) }
+        : {}),
+      // Feature 015: burst depth override rides the same path (fireworks only —
+      // callers guard kind === 'audio' before passing it, mirroring launch depth).
+      ...(options?.kind !== 'audio' &&
+      options?.burstDepthCm !== undefined &&
+      Number.isFinite(options.burstDepthCm)
+        ? { burstDepthCm: sanitizeLaunchDepthCm(options.burstDepthCm) }
         : {}),
     };
 
