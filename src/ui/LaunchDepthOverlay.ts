@@ -27,12 +27,17 @@ export interface LaunchDepthOverlayCallbacks {
     nx: number,
     planeZ: number
   ): { x: number; y: number; visible: boolean; behindHorizon?: boolean };
-  /** Feature 015: stage projection used by the 'burst' plane guide (mid-air line). */
-  projectStagePointToScreen?(
+  /** Feature 015: sky-plane projection (mirrored above the horizon from the sea surface) for the burst bar. */
+  projectBurstSkyPointToScreen?(
     nx: number,
-    ny: number,
     planeZ: number
-  ): { x: number; y: number; visible: boolean };
+  ): { x: number; y: number; visible: boolean; behindHorizon?: boolean };
+  /** Feature 015: sky-plane raycast counterpart to screenToLaunchDepthCm (up = closer, down = farther). */
+  screenToBurstSkyDepthCm?(
+    clientX: number,
+    clientY: number,
+    fallbackDepthCm: number
+  ): number | null;
   screenToLaunchDepthCm(
     clientX: number,
     clientY: number,
@@ -80,6 +85,7 @@ export class LaunchDepthOverlay {
   private handleTextEl!: HTMLSpanElement;
   private hudTargetEl!: HTMLSpanElement;
   private hudValueEl!: HTMLSpanElement;
+  private hudHintsEl!: HTMLSpanElement;
   private hudResetBtn!: HTMLButtonElement;
 
   constructor(appEl: HTMLElement, callbacks: LaunchDepthOverlayCallbacks) {
@@ -121,6 +127,7 @@ export class LaunchDepthOverlay {
     this.dragging = false;
     this.dragPointerId = null;
     this.appEl.classList.add('depth-drag-active');
+    this.container.classList.toggle('burst-plane', this.isBurstPlane());
     this.container.hidden = false;
     this.callbacks.onModeChange(true);
     this.refresh();
@@ -132,6 +139,7 @@ export class LaunchDepthOverlay {
     this.active = false;
     this.target = null;
     this.appEl.classList.remove('depth-drag-active');
+    this.container.classList.remove('burst-plane', 'behind-horizon');
     this.container.hidden = true;
     this.callbacks.onModeChange(false);
   }
@@ -144,6 +152,7 @@ export class LaunchDepthOverlay {
     this.active = false;
     this.target = null;
     this.appEl.classList.remove('depth-drag-active');
+    this.container.classList.remove('burst-plane', 'behind-horizon');
     this.container.hidden = true;
     this.callbacks.onLiveDepthChange(
       prevTarget,
@@ -159,36 +168,47 @@ export class LaunchDepthOverlay {
   private getActiveEffectiveCm(): {
     effectiveCm: number;
     isFixed: boolean;
-    projectEffectiveCm: number;
+    refCm: number;
   } {
     const project = this.callbacks.getProject();
-    // Feature 015 (T013): burst sessions resolve the explosion cascade instead of launch.
+    const projLaunch = resolveProjectLaunchDepth(project.settings);
+
+    // Feature 015: burst sessions mirror the launch cascade and fall back to the
+    // effective launch plane when in automatic mode (never 0 cm).
     if (this.isBurstPlane()) {
-      const proj = resolveProjectBurstDepth(project.settings);
+      const projBurst = resolveProjectBurstDepth(project.settings);
       if (this.target?.kind === 'layer') {
         const targetLayerId = this.target.layerId;
         const layer = project.layers.find((l) => l.id === targetLayerId);
         if (!layer) {
           return {
-            effectiveCm: proj.effectiveCm ?? 0,
-            isFixed: proj.mode === 'fixed',
-            projectEffectiveCm: proj.effectiveCm ?? 0,
+            effectiveCm: projBurst.effectiveCm ?? projLaunch.effectiveCm,
+            isFixed: projBurst.mode === 'fixed',
+            refCm: projLaunch.effectiveCm,
           };
         }
-        const layerResolved = resolveLayerBurstDepth(project, layer);
+        const layerLaunch = resolveLayerLaunchDepth(project, layer);
+        const layerBurst = resolveLayerBurstDepth(project, layer);
+        // Prefer showing the layer's launch plane as reference; if they match,
+        // fall back to the project's burst plane when different.
+        const refCm =
+          Math.abs(layerLaunch.effectiveCm - layerBurst.effectiveCm) >= 1
+            ? layerLaunch.effectiveCm
+            : (projBurst.effectiveCm ?? layerLaunch.effectiveCm);
         return {
-          effectiveCm: layerResolved.effectiveCm,
-          isFixed: layerResolved.source !== 'launch-plane',
-          projectEffectiveCm: proj.effectiveCm ?? layerResolved.effectiveCm,
+          effectiveCm: layerBurst.effectiveCm,
+          // Only the layer's own override enables "Herdar do projeto".
+          isFixed: layerBurst.source === 'layer',
+          refCm,
         };
       }
       return {
-        effectiveCm: proj.effectiveCm ?? 0,
-        isFixed: proj.mode === 'fixed',
-        projectEffectiveCm: proj.effectiveCm ?? 0,
+        effectiveCm: projBurst.effectiveCm ?? projLaunch.effectiveCm,
+        isFixed: projBurst.mode === 'fixed',
+        refCm: projLaunch.effectiveCm,
       };
     }
-    const projResolved = resolveProjectLaunchDepth(project.settings);
+
     if (this.target?.kind === 'layer') {
       const targetLayerId = this.target.layerId;
       const layer = project.layers.find((l) => l.id === targetLayerId);
@@ -196,35 +216,37 @@ export class LaunchDepthOverlay {
       return {
         effectiveCm: layerResolved.effectiveCm,
         isFixed: layerResolved.mode === 'fixed',
-        projectEffectiveCm: projResolved.effectiveCm,
+        refCm: projLaunch.effectiveCm,
       };
     }
     return {
-      effectiveCm: projResolved.effectiveCm,
-      isFixed: projResolved.mode === 'fixed',
-      projectEffectiveCm: projResolved.effectiveCm,
+      effectiveCm: projLaunch.effectiveCm,
+      isFixed: projLaunch.mode === 'fixed',
+      refCm: projLaunch.effectiveCm,
     };
   }
 
   private buildProjectedLinePath(
     planeZ: number,
     w: number,
-    h: number
+    h: number,
+    plane: DepthDragPlane
   ): {
     pathD: string;
     centerPt: { x: number; y: number; visible: boolean; behindHorizon: boolean };
   } {
+    // Launch bar projects onto the real 3D surface (sand → sea → curved horizon).
+    // Burst bar mirrors it in the SKY plane above the horizon (top = closer, horizon = farther).
+    const projectPt = (nx: number) =>
+      plane === 'burst' && this.callbacks.projectBurstSkyPointToScreen
+        ? this.callbacks.projectBurstSkyPointToScreen(nx, planeZ)
+        : this.callbacks.projectSurfacePointToScreen(nx, planeZ);
+
     const parts: string[] = [];
     let drawing = false;
-    // Feature 015 (T013): the burst plane guide is a MID-AIR line — project stage points
-    // at a fixed normalized height instead of the scenario surface.
-    const burst = this.isBurstPlane();
-    const ny = 0.42;
     for (let i = 0; i <= SEGMENTS; i++) {
       const nx = 0.04 + (0.92 * i) / SEGMENTS;
-      const pt = burst
-        ? this.projectBurstGuidePoint(nx, ny, planeZ)
-        : this.callbacks.projectSurfacePointToScreen(nx, planeZ);
+      const pt = projectPt(nx);
       if (!pt.visible || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
         drawing = false;
         continue;
@@ -233,39 +255,20 @@ export class LaunchDepthOverlay {
       drawing = true;
     }
 
-    const center = burst
-      ? this.projectBurstGuidePoint(0.5, ny, planeZ)
-      : this.callbacks.projectSurfacePointToScreen(0.5, planeZ);
+    const center = projectPt(0.5);
     return {
       pathD: parts.join(' '),
       centerPt: {
         x: center.visible ? clamp(center.x, 72, w - 72) : w * 0.5,
         y: center.visible
           ? clamp(center.y, 82, h - 42)
-          : burst
-            ? h * 0.42
+          : plane === 'burst'
+            ? clamp(h * 0.14, 72, h * 0.3)
             : h * 0.78,
         visible: center.visible,
-        behindHorizon: Boolean(
-          !burst &&
-            (center as { behindHorizon?: boolean }).behindHorizon
-        ),
+        behindHorizon: Boolean(center.behindHorizon),
       },
     };
-  }
-
-  private projectBurstGuidePoint(
-    nx: number,
-    ny: number,
-    planeZ: number
-  ): { x: number; y: number; visible: boolean } {
-    if (this.callbacks.projectStagePointToScreen) {
-      return this.callbacks.projectStagePointToScreen(nx, ny, planeZ);
-    }
-    // Fallback: flat screen-space line when the stage projection callback is unavailable.
-    const w = Math.max(window.innerWidth, 1);
-    const h = Math.max(window.innerHeight, 1);
-    return { x: nx * w, y: ny * h, visible: true };
   }
 
   public refresh(): void {
@@ -273,8 +276,8 @@ export class LaunchDepthOverlay {
 
     const project = this.callbacks.getProject();
     const scenario = project.settings.scenario;
-    const { effectiveCm, isFixed, projectEffectiveCm } =
-      this.getActiveEffectiveCm();
+    const isBurst = this.isBurstPlane();
+    const { effectiveCm, isFixed, refCm } = this.getActiveEffectiveCm();
     const zone = describeLaunchDepthZone(effectiveCm, scenario);
     const w = Math.max(window.innerWidth, 1);
     const h = Math.max(window.innerHeight, 1);
@@ -283,13 +286,16 @@ export class LaunchDepthOverlay {
     this.svgEl.setAttribute('width', String(w));
     this.svgEl.setAttribute('height', String(h));
 
-    // Faint reference dashed line for the Project depth when positioning an individual Layer
-    if (
-      this.target.kind === 'layer' &&
-      Math.abs(projectEffectiveCm - effectiveCm) >= 1
-    ) {
-      const refZ = launchDepthCmToWorldZ(projectEffectiveCm);
-      const refProj = this.buildProjectedLinePath(refZ, w, h);
+    // Faint reference dashed line:
+    // - Launch layer: project's launch depth (on surface)
+    // - Burst project/layer: corresponding launch depth (on surface) so start vs burst
+    //   are visible simultaneously in 3D.
+    const showRef =
+      (this.target.kind === 'layer' || isBurst) &&
+      Math.abs(refCm - effectiveCm) >= 1;
+    if (showRef) {
+      const refZ = launchDepthCmToWorldZ(refCm);
+      const refProj = this.buildProjectedLinePath(refZ, w, h, 'launch');
       this.refPathEl.setAttribute('d', refProj.pathD);
       this.refPathEl.style.display = refProj.pathD ? '' : 'none';
     } else {
@@ -298,7 +304,12 @@ export class LaunchDepthOverlay {
     }
 
     const activeZ = launchDepthCmToWorldZ(effectiveCm);
-    const activeProj = this.buildProjectedLinePath(activeZ, w, h);
+    const activeProj = this.buildProjectedLinePath(
+      activeZ,
+      w,
+      h,
+      isBurst ? 'burst' : 'launch'
+    );
     this.container.classList.toggle(
       'behind-horizon',
       activeProj.centerPt.behindHorizon
@@ -308,8 +319,10 @@ export class LaunchDepthOverlay {
       this.activePathEl.setAttribute('d', activeProj.pathD);
       this.hitPathEl.setAttribute('d', activeProj.pathD);
     } else {
-      // Fallback horizontal dashed line near bottom when depth sits below camera bottom edge
-      const fallbackY = clamp(h * 0.88, 96, h - 42);
+      // Fallback horizontal dashed line near top (burst/sky) or bottom (launch/sea)
+      const fallbackY = isBurst
+        ? clamp(h * 0.14, 72, h * 0.3)
+        : clamp(h * 0.88, 96, h - 42);
       const fallbackD = `M ${(w * 0.04).toFixed(1)} ${fallbackY.toFixed(1)} L ${(w * 0.96).toFixed(1)} ${fallbackY.toFixed(1)}`;
       this.activePathEl.setAttribute('d', fallbackD);
       this.hitPathEl.setAttribute('d', fallbackD);
@@ -317,7 +330,15 @@ export class LaunchDepthOverlay {
 
     this.handleEl.style.left = `${activeProj.centerPt.x}px`;
     this.handleEl.style.top = `${activeProj.centerPt.y}px`;
-    this.handleTextEl.textContent = `⇅ ${formatLaunchDepthCm(effectiveCm)} · ${zone}`;
+    this.handleEl.title = isBurst
+      ? 'Arraste para cima (mais perto) ou para baixo (mais longe)'
+      : 'Arraste para cima (mais longe) ou para baixo (mais perto)';
+    this.handleTextEl.textContent = isBurst
+      ? `⇅ Explosão · ${formatLaunchDepthCm(effectiveCm)} · ${zone}`
+      : `⇅ ${formatLaunchDepthCm(effectiveCm)} · ${zone}`;
+    this.hudHintsEl.textContent = isBurst
+      ? 'Arraste ⇅ (cima: perto · baixo: longe) · Roda/Setas: ajuste fino'
+      : 'Arraste ⇅ · Roda/Setas: ajuste fino';
 
     if (this.target.kind === 'layer') {
       this.hudTargetEl.innerHTML = this.isBurstPlane()
@@ -371,6 +392,7 @@ export class LaunchDepthOverlay {
     this.handleTextEl = this.container.querySelector<HTMLSpanElement>('.launch-depth-handle-pill')!;
     this.hudTargetEl = this.container.querySelector<HTMLSpanElement>('#depth-hud-target')!;
     this.hudValueEl = this.container.querySelector<HTMLSpanElement>('#depth-hud-value')!;
+    this.hudHintsEl = this.container.querySelector<HTMLSpanElement>('.depth-hud-hints')!;
     this.hudResetBtn = this.container.querySelector<HTMLButtonElement>('#depth-hud-reset')!;
 
     this.hudResetBtn.addEventListener('click', (e) => {
@@ -416,11 +438,18 @@ export class LaunchDepthOverlay {
     if (!this.target) return;
     const { effectiveCm } = this.getActiveEffectiveCm();
     const project = this.callbacks.getProject();
+    const isBurst = this.isBurstPlane();
 
-    // Feature 015 (T013): burst plane has no water/surface raycast — smooth vertical
-    // drag only (up = farther, down = closer).
-    if (this.isBurstPlane()) {
-      const nextCm = sanitizeLaunchDepthCm(effectiveCm - dy * 8);
+    // Burst plane mirrors the launch bar in the SKY: moving UP brings it closer,
+    // moving DOWN toward the horizon pushes it farther (and past the horizon).
+    if (isBurst && this.callbacks.screenToBurstSkyDepthCm) {
+      const rayCm = this.callbacks.screenToBurstSkyDepthCm(
+        clientX,
+        clientY,
+        effectiveCm
+      );
+      const nextCm =
+        rayCm !== null ? rayCm : sanitizeLaunchDepthCm(effectiveCm + dy * 6);
       if (Math.abs(nextCm - effectiveCm) >= 0.5) {
         this.callbacks.onLiveDepthChange(this.target, nextCm);
         this.refresh();
@@ -526,7 +555,15 @@ export class LaunchDepthOverlay {
         e.preventDefault();
         const { effectiveCm } = this.getActiveEffectiveCm();
         const step = this.getAdaptiveStep(effectiveCm, 'wheel', e.shiftKey);
-        this.nudgeDepth(e.deltaY < 0 ? step : -step);
+        // Mirror direction on the sky burst bar: scrolling up moves closer (-step).
+        const dir = this.isBurstPlane()
+          ? e.deltaY < 0
+            ? -step
+            : step
+          : e.deltaY < 0
+            ? step
+            : -step;
+        this.nudgeDepth(dir);
       },
       { passive: false }
     );
@@ -544,11 +581,13 @@ export class LaunchDepthOverlay {
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         const { effectiveCm } = this.getActiveEffectiveCm();
-        this.nudgeDepth(this.getAdaptiveStep(effectiveCm, 'arrow', e.shiftKey));
+        const step = this.getAdaptiveStep(effectiveCm, 'arrow', e.shiftKey);
+        this.nudgeDepth(this.isBurstPlane() ? -step : step);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         const { effectiveCm } = this.getActiveEffectiveCm();
-        this.nudgeDepth(-this.getAdaptiveStep(effectiveCm, 'arrow', e.shiftKey));
+        const step = this.getAdaptiveStep(effectiveCm, 'arrow', e.shiftKey);
+        this.nudgeDepth(this.isBurstPlane() ? step : -step);
       }
     });
 

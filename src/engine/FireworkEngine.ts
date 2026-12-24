@@ -407,9 +407,11 @@ export class FireworkEngine {
     // Feature 015 (T017/R4): composed detonation-only scale factor relative to the launch-plane
     // visualScale — computeDepthVisualScale(burst plane) × explosionScalePct/100 ÷ launch base.
     // Auto mode (burst==launch plane) ⇒ factor = pct/100 only; Mine never changes origin (FR-010).
+    const burstPlaneCm = burstFixed ? options!.burstDepthCm! : depthCm;
+    const burstVisualScale = computeDepthVisualScale(burstPlaneCm);
     const explosionScaleFactor = this.computeExplosionScaleFactor(
       options?.explosionScalePct,
-      burstFixed ? options!.burstDepthCm! : depthCm,
+      burstPlaneCm,
       visualScale
     );
 
@@ -435,6 +437,7 @@ export class FireworkEngine {
         usesSurfaceOrigin: !usesClassicScreenBase,
         visibleFloorY,
         visualScale,
+        burstVisualScale,
         explosionScaleFactor,
         launchDist3D,
         // Fixed burst plane: the rocket departs from the launch plane Z and interpolates
@@ -559,9 +562,11 @@ export class FireworkEngine {
       bottomY
     );
     // Feature 015 (T017/R4): composed detonation-only scale factor (see launchAtScreenPoint).
+    const burstPlaneCm = burstFixed ? options!.burstDepthCm! : depthCm;
+    const burstVisualScale = computeDepthVisualScale(burstPlaneCm);
     const explosionScaleFactor = this.computeExplosionScaleFactor(
       options?.explosionScalePct,
-      burstFixed ? options!.burstDepthCm! : depthCm,
+      burstPlaneCm,
       visualScale
     );
 
@@ -593,6 +598,7 @@ export class FireworkEngine {
             usesSurfaceOrigin: !usesClassicScreenBase,
             visibleFloorY,
             visualScale,
+            burstVisualScale,
             explosionScaleFactor,
             launchDist3D,
             // Fixed burst plane: depart from the launch plane Z, interpolate to targetZ

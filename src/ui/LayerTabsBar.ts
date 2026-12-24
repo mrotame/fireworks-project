@@ -43,6 +43,8 @@ export interface LayerTabsBarCallbacks {
   /** Power icon: toggles ShowLayer.visible (preview AND play-show, .fw v7). */
   onToggleLayerVisible(layerId: string): void;
   onDuplicateLayer(layerId: string): void;
+  /** Opens the per-layer settings dialog (launch depth & burst depth). */
+  onOpenLayerSettings(layerId: string): void;
   /** Red trash icon / menu Delete: always routed through confirmation in main.ts. */
   onRemoveLayer(layerId: string): void;
   /** Drop of a dragged card: final-index semantics, same as store.moveLayer. */
@@ -510,12 +512,18 @@ export class LayerTabsBar {
     if (!layer) return;
     const canDelete = project!.layers.length > SHOW_LIMITS.MIN_LAYERS;
     const isPreviewHidden = this.previewHiddenIds.has(layer.id);
+    const isAudio = layer.kind === 'audio';
 
     const menu = document.createElement('div');
     menu.className = 'ltb-menu';
     menu.setAttribute('role', 'menu');
     menu.innerHTML = `
       <button type="button" role="menuitem" data-act="rename">Renomear…</button>
+      ${
+        isAudio
+          ? ''
+          : '<button type="button" role="menuitem" data-act="settings">Configurações da camada…</button>'
+      }
       <button type="button" role="menuitem" data-act="preview-hide">${
         isPreviewHidden ? 'Mostrar no preview' : 'Ocultar no preview'
       }</button>
@@ -541,6 +549,7 @@ export class LayerTabsBar {
       const act = item.dataset.act!;
       this.closeMenu();
       if (act === 'rename') this.startInlineRename(layerId);
+      else if (act === 'settings') this.callbacks.onOpenLayerSettings(layerId);
       else if (act === 'preview-hide') this.callbacks.onTogglePreviewHidden(layerId);
       else if (act === 'visibility') this.callbacks.onToggleLayerVisible(layerId);
       else if (act === 'duplicate') this.callbacks.onDuplicateLayer(layerId);

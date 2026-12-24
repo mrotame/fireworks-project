@@ -55,6 +55,12 @@ export interface RocketTrajectoryOptions {
   /** Soft compensated visual scale factor (1.0 at classic 660 cm) */
   visualScale?: number;
   /**
+   * Feature 015: depth visual scale of the BURST plane (separate from launch plane).
+   * Keeps minBurstY anchored to the detonation plane rather than inflating the burst
+   * height when launching far behind the burst plane.
+   */
+  burstVisualScale?: number;
+  /**
    * Feature 015 (T017): composed detonation scale multiplier over the launch-plane visualScale —
    * `computeDepthVisualScale(burst plane) × explosionScalePct/100` factored by the launch base.
    * Default 1.0 = legacy behavior. NEVER affects ascent/trail/muzzle flash (FR-009/SC-004).
@@ -230,7 +236,13 @@ export class RocketSystem {
       Number.isFinite(trajectory.visibleFloorY)
         ? Math.max(bottomY, trajectory.visibleFloorY)
         : bottomY;
-    const minBurstY = visibleFloorY + Math.max(10, 10 * visualScale);
+    const burstVisualScale =
+      trajectory?.burstVisualScale !== undefined &&
+      Number.isFinite(trajectory.burstVisualScale) &&
+      trajectory.burstVisualScale > 0
+        ? trajectory.burstVisualScale
+        : visualScale;
+    const minBurstY = visibleFloorY + Math.max(10, 10 * burstVisualScale);
     const finalTargetY = targetY < minBurstY ? minBurstY : targetY;
 
     const initialRngState =

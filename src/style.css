@@ -1543,12 +1543,12 @@ select:focus-visible,
 }
 
 /* =========================================================================
-   Feature 015 (T018) — Radial explosion-scale handle + transient guide UI
+   Feature 015 (T018) — Directional explosion-scale handle + transient guide UI
    ========================================================================= */
 .sky-scale-handle {
   position: absolute;
-  top: -15px;
-  right: -15px;
+  top: -26px;
+  right: -26px;
   width: 26px;
   height: 26px;
   display: flex;
@@ -1556,24 +1556,19 @@ select:focus-visible,
   justify-content: center;
   cursor: nesw-resize;
   color: var(--marker-color, var(--accent-amber));
-  background: rgba(10, 12, 17, 0.72);
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  transition: transform 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.85));
+  transition: transform 0.12s ease, filter 0.12s ease, color 0.12s ease;
   z-index: 12;
 }
 
 .sky-scale-handle:hover {
-  transform: scale(1.14);
+  transform: scale(1.18);
   color: #ffffff;
-  border-color: color-mix(
-    in srgb,
-    var(--marker-color, var(--accent-amber)) 65%,
-    transparent
-  );
+  filter: drop-shadow(0 0 6px var(--marker-color, var(--accent-amber)))
+    drop-shadow(0 1px 4px rgba(0, 0, 0, 0.85));
 }
 
 .sky-scale-guide {
@@ -4053,6 +4048,7 @@ select:focus-visible,
 
 .settings-card {
   width: min(520px, 100%);
+  max-height: calc(100vh - 40px);
   border-radius: 14px;
   background: var(--surface-glass-heavy);
   border: 1px solid var(--border-strong);
@@ -4060,7 +4056,7 @@ select:focus-visible,
   backdrop-filter: var(--glass-blur-heavy);
   -webkit-backdrop-filter: var(--glass-blur-heavy);
   color: var(--text-primary);
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 .settings-header {
@@ -4470,6 +4466,29 @@ select:focus-visible,
   border-color: rgba(114, 194, 255, 0.8);
   color: #e4f4ff;
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.55), 0 0 14px rgba(96, 180, 255, 0.28);
+}
+
+/* Burst-plane visual drag mirrors the launch bar with a distinct rose accent
+   (still turning light blue when pushed beyond the curved horizon). */
+.launch-depth-overlay.burst-plane:not(.behind-horizon) .launch-depth-line {
+  stroke: rgba(255, 132, 154, 0.94);
+  filter: drop-shadow(0 0 8px rgba(255, 100, 128, 0.72));
+}
+
+.launch-depth-overlay.burst-plane:not(.behind-horizon) .launch-depth-handle-pill {
+  border-color: rgba(255, 120, 144, 0.82);
+  color: #ffe8ec;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.55), 0 0 14px rgba(255, 100, 128, 0.26);
+}
+
+.launch-depth-overlay.burst-plane .launch-depth-hud-pill {
+  border-color: rgba(255, 120, 144, 0.48);
+  border-top-color: rgba(255, 132, 154, 0.7);
+}
+
+.launch-depth-overlay.burst-plane .depth-hud-dot {
+  background: rgb(255, 120, 144);
+  box-shadow: 0 0 8px rgba(255, 100, 128, 0.85);
 }
 
 .launch-depth-ref-line {

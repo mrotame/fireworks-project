@@ -11,6 +11,7 @@ import {
 } from '../show/BurstDepth';
 import {
   ResolvedLayerLaunchDepth,
+  computeDepthVisualScale,
   resolveCueLaunchDepth,
   resolveProjectLaunchDepth,
 } from '../show/LaunchDepth';
@@ -35,7 +36,7 @@ export interface SkyStageOverlayCallbacks {
   /** Feature 015 (T018): single commit of the explosion scale (%) on pointerup — never during the move. */
   onChangeExplosionScale?(cueId: string, scalePct: number): void;
   /** Feature 015 (T018): screen pixels per world meter on the given stage plane (guide circle radius). */
-  stagePxPerMeter?(planeZ: number, ny?: number): number;
+  stagePxPerMeter?(planeZ: number, ny?: number, nx?: number): number;
   resolveCueDepth?(cue: ShowCue): ResolvedLayerLaunchDepth;
   /** Feature 015 (FR-011): effective burst (detonation) plane per cue — markers/targets/guides project on it */
   resolveCueBurstDepth?(cue: ShowCue): ResolvedLayerBurstDepth;
@@ -65,9 +66,32 @@ interface VisibleCueEntry {
 
 type DragHandleKind = 'target' | 'launchX' | 'angle' | 'scale';
 
-// Feature 015 (T018): transient scale-drag tuning — radial mapping from the
-// cursor→marker screen distance to the explosion scale percentage.
-const SCALE_DRAG_PCT_PER_PX = 0.5;
+// Feature 015 (T018): transient scale-drag tuning — directional mapping
+// (right/up increases, left/down decreases, aligned with the ↗↙ diagonal axis).
+const SCALE_DRAG_PCT_PER_PX = 0.55;
+
+/**
+ * Pure directional scale calculation used by the ↗↙ expand handle:
+ * moving right (+dx) or up (-dy) strictly increases the scale;
+ * moving left (-dx) or down (+dy) strictly decreases it.
+ */
+export function computeDirectionalExplosionScalePct(
+  startPct: number,
+  startClientX: number,
+  startClientY: number,
+  clientX: number,
+  clientY: number
+): number {
+  const deltaX = clientX - startClientX;
+  const deltaY = startClientY - clientY;
+  const directionalDelta = (deltaX + deltaY) * Math.SQRT1_2;
+  const next = clamp(
+    startPct + directionalDelta * SCALE_DRAG_PCT_PER_PX,
+    SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT,
+    SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT
+  );
+  return Math.round(next);
+}
 // Fallback viewport-width→meters approximation for the guide circle when the
 // renderer callback is unavailable (~180 world meters across a 16:9 viewport).
 const FALLBACK_STAGE_METERS_WIDTH = 180;
@@ -108,10 +132,9 @@ export class SkyStageOverlay {
   // Feature 015 (T018) — transient scale drag state (data-model.md §4): lives
   // ONLY in the overlay, never in the store/undo until the single pointerup commit.
   private scaleDragPct: number | null = null;
-  private scaleDragStartDist = 0;
   private scaleDragStartPct: number = SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
-  private scaleDragCenterX = 0;
-  private scaleDragCenterY = 0;
+  private scaleDragStartX = 0;
+  private scaleDragStartY = 0;
   private scaleGuideEl: HTMLDivElement | null = null;
   private scalePillEl: HTMLDivElement | null = null;
   private lastProject: ShowProject | null = null;
@@ -162,18 +185,13 @@ export class SkyStageOverlay {
       // commit happens on pointerup (data-model.md §4, FR-017).
       if (this.draggingKind === 'scale') {
         if (!cue) return;
-        const dx = e.clientX - this.scaleDragCenterX;
-        const dy = e.clientY - this.scaleDragCenterY;
-        const dist = Math.hypot(dx, dy);
-        // Radial mapping anchored at grab position: farther from the firework
-        // center ⇒ bigger scale (linear, clamped 25..400 — Edge Case safe).
-        const next = clamp(
-          this.scaleDragStartPct +
-            (dist - this.scaleDragStartDist) * SCALE_DRAG_PCT_PER_PX,
-          SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT,
-          SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT
+        this.scaleDragPct = computeDirectionalExplosionScalePct(
+          this.scaleDragStartPct,
+          this.scaleDragStartX,
+          this.scaleDragStartY,
+          e.clientX,
+          e.clientY
         );
-        this.scaleDragPct = Math.round(next);
         this.updateScaleDragVisuals(cue);
         return;
       }
@@ -259,21 +277,12 @@ export class SkyStageOverlay {
   // Feature 015 (T018) — transient explosion-scale drag UI (guide circle + pill).
   // -------------------------------------------------------------------------
 
-  private beginScaleDrag(
-    cue: ShowCue,
-    e: PointerEvent,
-    centerClientX: number,
-    centerClientY: number
-  ): void {
+  private beginScaleDrag(cue: ShowCue, e: PointerEvent): void {
     this.scaleDragStartPct =
       cue.explosionScalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
     this.scaleDragPct = this.scaleDragStartPct;
-    this.scaleDragCenterX = centerClientX;
-    this.scaleDragCenterY = centerClientY;
-    this.scaleDragStartDist = Math.hypot(
-      e.clientX - centerClientX,
-      e.clientY - centerClientY
-    );
+    this.scaleDragStartX = e.clientX;
+    this.scaleDragStartY = e.clientY;
     if (!this.scaleGuideEl) {
       this.scaleGuideEl = document.createElement('div');
       this.scaleGuideEl.className = 'sky-scale-guide';
@@ -305,13 +314,16 @@ export class SkyStageOverlay {
     );
     const centerX = projected.x;
     const centerY = projected.y;
-    // Radius (px) = extent × guide ratio × current scale, projected on the burst plane.
+    // Radius (px) = extent × guide ratio × depth visual scale × current scale,
+    // projected onto the active burst plane (matching FireworkEngine's handleDetonate).
+    const depthScale = computeDepthVisualScale(burst.effectiveCm);
     const pxPerMeter =
-      this.callbacks.stagePxPerMeter?.(burst.worldZ) ??
+      this.callbacks.stagePxPerMeter?.(burst.worldZ, cue.y, cue.x) ??
       w / FALLBACK_STAGE_METERS_WIDTH;
     const radiusPx =
       estimateBurstExtentM(cue.type) *
       BURST_GUIDE_RATIO *
+      depthScale *
       (this.scaleDragPct / 100) *
       pxPerMeter;
     const color = resolveCueColorHex(
@@ -326,7 +338,7 @@ export class SkyStageOverlay {
     this.scaleGuideEl.style.height = `${radiusPx * 2}px`;
     this.scalePillEl.textContent = `Explosão: ${this.scaleDragPct}%`;
     this.scalePillEl.style.left = `${centerX}px`;
-    this.scalePillEl.style.top = `${centerY - radiusPx - 14}px`;
+    this.scalePillEl.style.top = `${Math.max(56, centerY - radiusPx - 14)}px`;
   }
 
   private clearScaleDragUi(): void {
@@ -407,8 +419,20 @@ export class SkyStageOverlay {
     };
   }
 
-  /** Feature 015 (FR-011): effective burst (detonation) plane of the cue's layer. */
+  /** Feature 015 (FR-010/FR-011): effective burst (detonation) plane of the cue's layer.
+   * Effects without ascent (`mine`) ignore burstDepthCm and always use the launch plane. */
   private getCueBurstDepth(cue: ShowCue): ResolvedLayerBurstDepth {
+    if (!hasRocketAscent(cue.type)) {
+      const launch = this.getCueDepth(cue);
+      return {
+        mode: 'auto',
+        source: 'launch-plane',
+        configuredCm: null,
+        effectiveCm: launch.effectiveCm,
+        worldZ: launch.worldZ,
+        isBehindHorizon: false,
+      };
+    }
     if (this.callbacks.resolveCueBurstDepth) {
       return this.callbacks.resolveCueBurstDepth(cue);
     }
@@ -992,18 +1016,20 @@ export class SkyStageOverlay {
         ? 'Arraste para posicionar onde o fogo explode no céu'
         : 'Camada oculta (não dispara na reprodução) — arraste para ajustar a posição';
 
-      // Feature 015 (T018): radial scale handle ↗↙ at the marker's top-right —
+      // Feature 015 (T018): expand/scale handle ↗↙ at the marker's top-right —
       // builder only (the overlay itself is CSS-suppressed in sandbox/play-show,
       // camera mode and depth-drag sessions). Drag commits ONCE on pointerup;
       // double-click restores 100%.
       const scaleHandle = document.createElement('span');
       scaleHandle.className = 'sky-scale-handle';
       scaleHandle.title =
-        'Arraste radialmente para escalar a explosão (25%–400%) · duplo clique restaura 100%';
+        'Arraste para cima/direita para aumentar ou baixo/esquerda para diminuir a explosão (25%–400%) · duplo clique restaura 100%';
       scaleHandle.innerHTML = `
-        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
-          <path d="M7 17 L17 7 M17 7 H10.5 M17 7 V13.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          <path d="M17 17 L7 7 M7 17 H13.5 M7 17 V10.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M15 3h6v6"/>
+          <path d="M9 21H3v-6"/>
+          <path d="M21 3l-7 7"/>
+          <path d="M3 21l7-7"/>
         </svg>
       `;
       scaleHandle.addEventListener('pointerdown', (e) => {
@@ -1014,13 +1040,7 @@ export class SkyStageOverlay {
         this.draggingCueId = cue.id;
         this.draggingKind = 'scale';
         this.container.classList.add('dragging-marker');
-        const markerRect = el.getBoundingClientRect();
-        this.beginScaleDrag(
-          cue,
-          e,
-          markerRect.left + markerRect.width / 2,
-          markerRect.top + markerRect.height / 2
-        );
+        this.beginScaleDrag(cue, e);
       });
       scaleHandle.addEventListener('dblclick', (e) => {
         e.preventDefault();

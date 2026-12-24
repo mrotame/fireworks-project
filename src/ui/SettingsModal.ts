@@ -3,12 +3,29 @@ import {
   LAUNCH_DEPTH_LIMITS,
   describeLaunchDepthZone,
   formatLaunchDepthCm,
+  resolveLayerLaunchDepth,
   resolveProjectLaunchDepth,
   sanitizeLaunchDepthCm,
 } from '../show/LaunchDepth';
-import { resolveProjectBurstDepth } from '../show/BurstDepth';
+import {
+  resolveLayerBurstDepth,
+  resolveProjectBurstDepth,
+} from '../show/BurstDepth';
 import { getScenarioDefinition } from '../show/ScenarioCatalog';
 import { ShowProject } from '../show/ShowTypes';
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+type SettingsModalTarget =
+  | { kind: 'project' }
+  | { kind: 'layer'; layerId: string };
 
 export interface SettingsModalCallbacks {
   onChangeProjectDepth(depthCm: number | null): void;
@@ -17,6 +34,14 @@ export interface SettingsModalCallbacks {
   onChangeProjectBurstDepth(depthCm: number | null): void;
   /** Feature 015 (T011): starts the visual drag session targeting { kind:'project', plane:'burst' }. */
   onStartVisualProjectBurstDrag(): void;
+  /** Per-layer launch depth (start plane); null ⇒ inherit from project. */
+  onChangeLayerDepth(layerId: string, depthCm: number | null): void;
+  /** Starts visual drag session targeting { kind:'layer', plane:'launch' }. */
+  onStartVisualLayerDepthDrag(layerId: string): void;
+  /** Per-layer burst depth (detonation plane); null ⇒ inherit from project. */
+  onChangeLayerBurstDepth(layerId: string, depthCm: number | null): void;
+  /** Starts visual drag session targeting { kind:'layer', plane:'burst' }. */
+  onStartVisualLayerBurstDrag(layerId: string): void;
   onClose?(): void;
 }
 
@@ -24,6 +49,7 @@ export class SettingsModal {
   private readonly root: HTMLElement;
   private readonly callbacks: SettingsModalCallbacks;
   private currentProject: ShowProject | null = null;
+  private target: SettingsModalTarget = { kind: 'project' };
   private openState = false;
 
   constructor(callbacks: SettingsModalCallbacks) {
@@ -46,6 +72,22 @@ export class SettingsModal {
 
   public open(project: ShowProject): void {
     this.currentProject = project;
+    this.target = { kind: 'project' };
+    this.openState = true;
+    this.root.hidden = false;
+    this.render();
+    requestAnimationFrame(() => {
+      const input = this.root.querySelector<HTMLInputElement>('#settings-depth-cm');
+      input?.focus();
+      input?.select();
+    });
+  }
+
+  public openLayer(project: ShowProject, layerId: string): void {
+    const layer = project.layers.find((l) => l.id === layerId);
+    if (!layer || layer.kind === 'audio') return;
+    this.currentProject = project;
+    this.target = { kind: 'layer', layerId };
     this.openState = true;
     this.root.hidden = false;
     this.render();
@@ -67,6 +109,14 @@ export class SettingsModal {
   public syncProject(project: ShowProject): void {
     this.currentProject = project;
     if (this.openState) {
+      if (this.target.kind === 'layer') {
+        const layerId = this.target.layerId;
+        const layer = project.layers.find((l) => l.id === layerId);
+        if (!layer || layer.kind === 'audio') {
+          this.close();
+          return;
+        }
+      }
       this.render();
     }
   }
@@ -75,53 +125,119 @@ export class SettingsModal {
     const project = this.currentProject;
     if (!project) return;
 
+    if (this.target.kind === 'layer') {
+      const layerId = this.target.layerId;
+      const layer = project.layers.find((l) => l.id === layerId);
+      if (!layer || layer.kind === 'audio') {
+        this.close();
+        return;
+      }
+      this.renderModal(project, layer);
+      return;
+    }
+
+    this.renderModal(project, null);
+  }
+
+  private renderModal(
+    project: ShowProject,
+    layer: ShowProject['layers'][number] | null
+  ): void {
+    const isLayer = layer !== null;
     const scenario = project.settings.scenario;
     const scenarioDef = getScenarioDefinition(scenario);
-    const resolved = resolveProjectLaunchDepth(project.settings);
-    const zoneLabel = describeLaunchDepthZone(resolved.effectiveCm, scenario);
-    const isFixed = resolved.mode === 'fixed';
 
-    // Feature 015 (T011): project burst depth cascade — auto means "detonates on the
+    const layerLaunch = layer ? resolveLayerLaunchDepth(project, layer) : null;
+    const projectLaunch = layer ? null : resolveProjectLaunchDepth(project.settings);
+    const launchEffectiveCm = layerLaunch
+      ? layerLaunch.effectiveCm
+      : projectLaunch!.effectiveCm;
+    const zoneLabel = describeLaunchDepthZone(launchEffectiveCm, scenario);
+    const isFixed = layerLaunch
+      ? layerLaunch.mode === 'fixed'
+      : projectLaunch!.mode === 'fixed';
+
+    // Feature 015 (T011): burst depth cascade — auto means "detonates on the
     // effective launch plane", preserving the legacy behavior exactly.
-    const burstResolved = resolveProjectBurstDepth(project.settings);
-    const burstIsFixed = burstResolved.mode === 'fixed';
-    const burstDisplayCm =
-      burstResolved.effectiveCm ?? resolved.effectiveCm;
+    const layerBurst = layer ? resolveLayerBurstDepth(project, layer) : null;
+    const projectBurst = layer ? null : resolveProjectBurstDepth(project.settings);
+    const burstIsFixed = layerBurst
+      ? layerBurst.source === 'layer'
+      : projectBurst!.mode === 'fixed';
+    const burstDisplayCm = layerBurst
+      ? layerBurst.effectiveCm
+      : (projectBurst!.effectiveCm ?? launchEffectiveCm);
     const burstZoneLabel = describeLaunchDepthZone(burstDisplayCm, scenario);
     const burstStatusText = burstIsFixed
       ? `Personalizada · ${formatLaunchDepthCm(burstDisplayCm)} (${burstZoneLabel})`
-      : `Automática · no plano de partida · ${formatLaunchDepthCm(burstDisplayCm)}`;
+      : layerBurst?.source === 'project'
+        ? `Herdando do projeto · ${formatLaunchDepthCm(burstDisplayCm)} (${burstZoneLabel})`
+        : `Automática · no plano de partida · ${formatLaunchDepthCm(burstDisplayCm)}`;
 
     const landmarks = LAUNCH_DEPTH_LANDMARKS.filter(
       (lm) => !lm.scenarios || lm.scenarios.includes(scenario)
     );
 
     const statusText = isFixed
-      ? `Personalizada · ${formatLaunchDepthCm(resolved.effectiveCm)} (${zoneLabel})`
-      : `Padrão automático · ${formatLaunchDepthCm(resolved.effectiveCm)} (${scenarioDef.name} · ${zoneLabel})`;
+      ? `Personalizada · ${formatLaunchDepthCm(launchEffectiveCm)} (${zoneLabel})`
+      : layerLaunch?.source === 'project'
+        ? `Herdando do projeto · ${formatLaunchDepthCm(launchEffectiveCm)} (${zoneLabel})`
+        : `Padrão automático · ${formatLaunchDepthCm(launchEffectiveCm)} (${scenarioDef.name} · ${zoneLabel})`;
+    const resolved = { effectiveCm: launchEffectiveCm };
+
+    const titleText = isLayer
+      ? 'Configurações da Camada'
+      : 'Configurações do Projeto';
+    const subtitleHtml = isLayer
+      ? `Camada: <strong>${escapeHtml(layer.name)}</strong> · Cenário ativo: <strong>${scenarioDef.name}</strong>`
+      : `Cenário ativo: <strong>${scenarioDef.name}</strong>`;
+    const launchSectionTitle = isLayer
+      ? 'Profundidade de disparo (ponto de partida)'
+      : 'Profundidade de disparo padrão';
+    const launchHelpHtml = isLayer
+      ? `Define a distância da linha de partida <strong>desta camada</strong> (sobrescreve o padrão do projeto quando definida).
+              <br />
+              <strong>Escala 1:10:</strong> cada <code>1 cm</code> equivale a <code>10 cm</code> no cenário 3D (limites: ${LAUNCH_DEPTH_LIMITS.MIN_CM} a ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm).`
+      : `Define a distância da linha de disparo para todas as camadas que herdam do projeto (cada camada também pode ter sua própria profundidade no menu da camada ou na timeline).
+              <br />
+              <strong>Escala 1:10:</strong> cada <code>1 cm</code> equivale a <code>10 cm</code> no cenário 3D (limites: ${LAUNCH_DEPTH_LIMITS.MIN_CM} a ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm).`;
+    const burstHelpHtml = isLayer
+      ? `Define onde os fogos <strong>desta camada</strong> detonam, separada do ponto de partida (sobrescreve o padrão do projeto quando definida).
+              <br />
+              No modo automático, a detonação acontece no plano de partida efetivo da camada.
+              <br />
+              <strong>Escala 1:10:</strong> cada <code>1 cm</code> equivale a <code>10 cm</code> no cenário 3D (limites: ${LAUNCH_DEPTH_LIMITS.MIN_CM} a ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm).`
+      : `Define onde os fogos detonam, separada da linha de disparo (cada camada também pode ter sua própria explosão no menu da camada ou na timeline).
+              <br />
+              No modo automático, a detonação acontece no plano de partida efetivo — comportamento clássico preservado.
+              <br />
+              <strong>Escala 1:10:</strong> cada <code>1 cm</code> equivale a <code>10 cm</code> no cenário 3D (limites: ${LAUNCH_DEPTH_LIMITS.MIN_CM} a ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm).`;
+    const resetLabel = isLayer ? 'Herdar do projeto' : 'Usar padrão';
+    const launchResetTitle = isLayer
+      ? 'Voltar a herdar a profundidade de disparo do projeto'
+      : 'Voltar à profundidade automática recomendada para cada cenário';
+    const burstResetTitle = isLayer
+      ? 'Voltar a herdar a profundidade de explosão do projeto'
+      : 'Voltar ao modo automático (detonação no plano de partida)';
 
     this.root.innerHTML = `
       <div class="settings-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
         <div class="settings-card">
           <div class="settings-header">
             <div>
-              <h2 id="settings-modal-title" class="settings-title">Configurações do Projeto</h2>
-              <p class="settings-subtitle">Cenário ativo: <strong>${scenarioDef.name}</strong></p>
+              <h2 id="settings-modal-title" class="settings-title">${titleText}</h2>
+              <p class="settings-subtitle">${subtitleHtml}</p>
             </div>
             <button id="settings-close-btn" class="settings-close-btn" type="button" aria-label="Fechar configurações" title="Fechar (Esc)">×</button>
           </div>
 
           <section class="settings-section">
             <div class="settings-section-head">
-              <span class="settings-section-title">Profundidade de disparo padrão</span>
+              <span class="settings-section-title">${launchSectionTitle}</span>
               <span class="depth-status-pill ${isFixed ? 'is-fixed' : 'is-auto'}">${statusText}</span>
             </div>
 
-            <p class="settings-help">
-              Define a distância da linha de disparo para todas as camadas que herdam do projeto (cada camada também pode ter sua própria profundidade na timeline).
-              <br />
-              <strong>Escala 1:10:</strong> cada <code>1 cm</code> equivale a <code>10 cm</code> no cenário 3D (limites: ${LAUNCH_DEPTH_LIMITS.MIN_CM} a ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm).
-            </p>
+            <p class="settings-help">${launchHelpHtml}</p>
 
             <div class="depth-input-row">
               <label class="depth-num-field" for="settings-depth-cm">
@@ -147,9 +263,9 @@ export class SettingsModal {
                 class="tb-btn tb-btn-ghost"
                 type="button"
                 ${isFixed ? '' : 'disabled'}
-                title="Voltar à profundidade automática recomendada para cada cenário"
+                title="${launchResetTitle}"
               >
-                Usar padrão
+                ${resetLabel}
               </button>
             </div>
 
@@ -191,13 +307,7 @@ export class SettingsModal {
               <span class="depth-status-pill ${burstIsFixed ? 'is-fixed' : 'is-auto'}">${burstStatusText}</span>
             </div>
 
-            <p class="settings-help">
-              Define onde os fogos detonam, separada da linha de disparo (cada camada também pode ter sua própria explosão na timeline).
-              <br />
-              No modo automático, a detonação acontece no plano de partida efetivo — comportamento clássico preservado.
-              <br />
-              <strong>Escala 1:10:</strong> cada <code>1 cm</code> equivale a <code>10 cm</code> no cenário 3D (limites: ${LAUNCH_DEPTH_LIMITS.MIN_CM} a ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm).
-            </p>
+            <p class="settings-help">${burstHelpHtml}</p>
 
             <div class="depth-input-row">
               <label class="depth-num-field" for="settings-burst-depth-cm">
@@ -223,9 +333,9 @@ export class SettingsModal {
                 class="tb-btn tb-btn-ghost"
                 type="button"
                 ${burstIsFixed ? '' : 'disabled'}
-                title="Voltar ao modo automático (detonação no plano de partida)"
+                title="${burstResetTitle}"
               >
-                Usar padrão
+                ${resetLabel}
               </button>
             </div>
 
@@ -282,6 +392,22 @@ export class SettingsModal {
     closeBtn.addEventListener('click', () => this.close());
     doneBtn.addEventListener('click', () => this.close());
 
+    const applyLaunchDepth = (value: number | null): void => {
+      if (isLayer) {
+        this.callbacks.onChangeLayerDepth(layer.id, value);
+      } else {
+        this.callbacks.onChangeProjectDepth(value);
+      }
+    };
+
+    const applyBurstDepth = (value: number | null): void => {
+      if (isLayer) {
+        this.callbacks.onChangeLayerBurstDepth(layer.id, value);
+      } else {
+        this.callbacks.onChangeProjectBurstDepth(value);
+      }
+    };
+
     const commitInput = (): void => {
       const parsed = Number(input.value);
       if (!Number.isFinite(parsed)) {
@@ -290,7 +416,7 @@ export class SettingsModal {
       }
       const clamped = sanitizeLaunchDepthCm(parsed);
       input.value = String(clamped);
-      this.callbacks.onChangeProjectDepth(clamped);
+      applyLaunchDepth(clamped);
     };
 
     applyBtn.addEventListener('click', commitInput);
@@ -302,7 +428,7 @@ export class SettingsModal {
     });
 
     resetBtn.addEventListener('click', () => {
-      this.callbacks.onChangeProjectDepth(null);
+      applyLaunchDepth(null);
     });
 
     this.root
@@ -311,14 +437,19 @@ export class SettingsModal {
         btn.addEventListener('click', () => {
           const val = Number(btn.dataset.depthCm);
           if (Number.isFinite(val)) {
-            this.callbacks.onChangeProjectDepth(sanitizeLaunchDepthCm(val));
+            applyLaunchDepth(sanitizeLaunchDepthCm(val));
           }
         });
       });
 
     visualBtn.addEventListener('click', () => {
+      const layerId = isLayer ? layer.id : null;
       this.close();
-      this.callbacks.onStartVisualProjectDepthDrag();
+      if (layerId !== null) {
+        this.callbacks.onStartVisualLayerDepthDrag(layerId);
+      } else {
+        this.callbacks.onStartVisualProjectDepthDrag();
+      }
     });
 
     // Feature 015 (T011): burst depth section wiring.
@@ -343,7 +474,7 @@ export class SettingsModal {
       }
       const clamped = sanitizeLaunchDepthCm(parsed);
       burstInput.value = String(clamped);
-      this.callbacks.onChangeProjectBurstDepth(clamped);
+      applyBurstDepth(clamped);
     };
 
     burstApplyBtn.addEventListener('click', commitBurstInput);
@@ -355,7 +486,7 @@ export class SettingsModal {
     });
 
     burstResetBtn.addEventListener('click', () => {
-      this.callbacks.onChangeProjectBurstDepth(null);
+      applyBurstDepth(null);
     });
 
     this.root
@@ -366,16 +497,19 @@ export class SettingsModal {
         btn.addEventListener('click', () => {
           const val = Number(btn.dataset.burstDepthCm);
           if (Number.isFinite(val)) {
-            this.callbacks.onChangeProjectBurstDepth(
-              sanitizeLaunchDepthCm(val)
-            );
+            applyBurstDepth(sanitizeLaunchDepthCm(val));
           }
         });
       });
 
     burstVisualBtn.addEventListener('click', () => {
+      const layerId = isLayer ? layer.id : null;
       this.close();
-      this.callbacks.onStartVisualProjectBurstDrag();
+      if (layerId !== null) {
+        this.callbacks.onStartVisualLayerBurstDrag(layerId);
+      } else {
+        this.callbacks.onStartVisualProjectBurstDrag();
+      }
     });
   }
 }

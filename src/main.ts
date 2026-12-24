@@ -1098,6 +1098,19 @@ const layerTabs = new LayerTabsBar(timeline.getLayersPanelMount(), {
     store.updateView({ activeLayerId: created.id, selectedCueIds: [] });
     setLayerSelection(created.id);
   },
+  onOpenLayerSettings: (layerId) => {
+    if (appMode !== 'builder') return;
+    const layer = store.getLayerById(layerId);
+    if (!layer || layer.kind === 'audio') return;
+    if (cameraController.isActive()) {
+      cameraController.setActive(false);
+    }
+    if (launchDepthOverlay.isActive()) {
+      launchDepthOverlay.cancelAndClose();
+    }
+    timeline.closePopovers();
+    settingsModal.openLayer(store.getProject(), layerId);
+  },
   onRemoveLayer: (layerId) => {
     requestRemoveLayer(layerId);
   },
@@ -1132,7 +1145,8 @@ const skyOverlay = new SkyStageOverlay({
     editCueExplosionScale(cueId, scalePct);
   },
   // Feature 015 (T018): px-per-meter on a stage plane for the guide circle.
-  stagePxPerMeter: (planeZ) => sceneRenderer.stagePixelsPerMeter(planeZ),
+  stagePxPerMeter: (planeZ, ny, nx) =>
+    sceneRenderer.stagePixelsPerMeter(planeZ, nx, ny),
   resolveCueDepth: resolveCueDepthForProject,
   resolveCueBurstDepth: resolveCueBurstDepthForProject,
   resolveSkyDropDepth: resolveSkyDropDepthForProject,
@@ -1175,6 +1189,53 @@ const settingsModal = new SettingsModal({
     if (appMode !== 'builder') return;
     startVisualDepthDrag({ kind: 'project', plane: 'burst' });
   },
+  onChangeLayerDepth: (layerId, depthCm) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer) return;
+    const current = layer.launchDepthCm ?? null;
+    if (current === (depthCm ?? null)) return;
+    const captured = captureGestureEdit(
+      depthCm === null
+        ? 'herdar profundidade da camada'
+        : `definir profundidade de "${layer.name}"`
+    );
+    if (!store.setLayerLaunchDepth(layerId, depthCm)) {
+      discardGestureCapture(captured);
+    }
+  },
+  onStartVisualLayerDepthDrag: (layerId) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer || appMode !== 'builder') return;
+    startVisualDepthDrag({
+      kind: 'layer',
+      layerId: layer.id,
+      layerName: layer.name,
+    });
+  },
+  onChangeLayerBurstDepth: (layerId, depthCm) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer) return;
+    const current = layer.burstDepthCm ?? null;
+    if (current === (depthCm ?? null)) return;
+    const captured = captureGestureEdit(
+      depthCm === null
+        ? 'herdar explosão da camada'
+        : `definir explosão de "${layer.name}"`
+    );
+    if (!store.setLayerBurstDepth(layerId, depthCm)) {
+      discardGestureCapture(captured);
+    }
+  },
+  onStartVisualLayerBurstDrag: (layerId) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer || appMode !== 'builder') return;
+    startVisualDepthDrag({
+      kind: 'layer',
+      layerId: layer.id,
+      layerName: layer.name,
+      plane: 'burst',
+    });
+  },
 });
 
 // Feature 012 / T013 (FR-008/R2): a visual depth session counts as ONE undo
@@ -1214,10 +1275,12 @@ const launchDepthOverlay = new LaunchDepthOverlay(appEl, {
   getProject: () => store.getProject(),
   projectSurfacePointToScreen: (nx, planeZ) =>
     sceneRenderer.projectSurfacePointToScreen(nx, planeZ),
-  projectStagePointToScreen: (nx, ny, planeZ) =>
-    sceneRenderer.projectStageNormalizedToScreen(nx, ny, planeZ),
+  projectBurstSkyPointToScreen: (nx, planeZ) =>
+    sceneRenderer.projectBurstSkyPointToScreen(nx, planeZ),
   screenToLaunchDepthCm: (clientX, clientY, fallbackDepthCm) =>
     sceneRenderer.screenToLaunchDepthCm(clientX, clientY, fallbackDepthCm),
+  screenToBurstSkyDepthCm: (clientX, clientY, fallbackDepthCm) =>
+    sceneRenderer.screenToBurstSkyDepthCm(clientX, clientY, fallbackDepthCm),
   onLiveDepthChange: (target, depthCm) => {
     // null ≡ "herdar" (undefined) no store; igual ao atual → no-op silencioso.
     if (readStoredDepthCm(target) === (depthCm ?? undefined)) return;

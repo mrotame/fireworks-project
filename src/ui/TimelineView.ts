@@ -326,6 +326,7 @@ export class TimelineView {
 
   private activeLayerDepthPopover: HTMLDivElement | null = null;
   private activeLayerDepthId: string | null = null;
+  private activeLayerDepthPlane: 'launch' | 'burst' | null = null;
 
   public getLayersPanelMount(): HTMLElement {
     return this.bodyEl;
@@ -336,6 +337,7 @@ export class TimelineView {
       this.activeLayerDepthPopover.remove();
       this.activeLayerDepthPopover = null;
       this.activeLayerDepthId = null;
+      this.activeLayerDepthPlane = null;
     }
   }
 
@@ -347,7 +349,11 @@ export class TimelineView {
     const project = this.currentProject;
     if (!project) return;
 
-    if (this.activeLayerDepthId === layer.id && this.activeLayerDepthPopover) {
+    if (
+      this.activeLayerDepthId === layer.id &&
+      this.activeLayerDepthPlane === plane &&
+      this.activeLayerDepthPopover
+    ) {
       this.closePopovers();
       return;
     }
@@ -452,6 +458,7 @@ export class TimelineView {
 
     this.activeLayerDepthPopover = pop;
     this.activeLayerDepthId = layer.id;
+    this.activeLayerDepthPlane = plane;
 
     const commitDepth = (val: number): void => {
       if (isBurst) {

@@ -33,6 +33,7 @@ import {
   CameraPose,
   DEFAULT_CAMERA_POSE,
   clampCameraPose,
+  getNightBeachEarthDrop,
   getNightBeachHorizonDistance,
   getNightBeachHorizonSlope,
   getNightBeachSurfaceY,
@@ -1211,6 +1212,161 @@ export class SceneRenderer {
   }
 
   /**
+   * Projects a sky-plane point (mirrored above the horizon from the sea surface) into 2D
+   * client pixels using the active camera. Used by the burst-depth dashed bar so moving it
+   * UP brings the detonation closer (overhead) and moving it DOWN pushes it farther toward
+   * the curved horizon (and behind Earth's curvature > 24,720 cm).
+   */
+  public projectBurstSkyPointToScreen(
+    nx: number,
+    planeZ: number
+  ): {
+    x: number;
+    y: number;
+    visible: boolean;
+    behindHorizon: boolean;
+  } {
+    const SKY_MIRROR_SCALE = 2.0;
+    const camY = this.camera.position.y;
+    const baseCamH = Math.max(camY - WATER_Y, 0.5);
+    const skyYAt = (x: number, z: number): number => {
+      const earthDrop =
+        this.currentScenario === 'night-beach' ? getNightBeachEarthDrop(x, z) : 0;
+      return camY + SKY_MIRROR_SCALE * (baseCamH + earthDrop);
+    };
+
+    const surfWorld = this.stageNormalizedXOnSurface(nx, planeZ);
+    if (this.currentScenario === 'night-beach') {
+      const dx = surfWorld.x - DEFAULT_CAMERA_POSE.x;
+      const dz = surfWorld.z - DEFAULT_CAMERA_POSE.z;
+      const rWorld = Math.hypot(dx, dz);
+      const rHor = getNightBeachHorizonDistance(camY);
+      if (rWorld > rHor) {
+        const scale = rHor / Math.max(rWorld, 1e-4);
+        const rimX = DEFAULT_CAMERA_POSE.x + dx * scale;
+        const rimZ = DEFAULT_CAMERA_POSE.z + dz * scale;
+        this.tmpVec3C.set(rimX, skyYAt(rimX, rimZ), rimZ);
+        const projected = this.worldToScreen(this.tmpVec3C);
+        return { ...projected, behindHorizon: true };
+      }
+    }
+
+    this.tmpVec3C.set(
+      surfWorld.x,
+      skyYAt(surfWorld.x, surfWorld.z),
+      surfWorld.z
+    );
+    const projected = this.worldToScreen(this.tmpVec3C);
+    return { ...projected, behindHorizon: false };
+  }
+
+  /**
+   * Exact vertical-mirror counterpart of `screenToLaunchDepthCm` for the sky burst-depth bar:
+   * pointing higher in the sky brings the burst plane closer (250 cm); pulling down toward
+   * the horizon pushes it farther (up to 24,720 cm), and dragging at/below the horizon glides
+   * smoothly behind Earth's curvature (up to 100,000 cm).
+   */
+  public screenToBurstSkyDepthCm(
+    clientX: number,
+    clientY: number,
+    fallbackDepthCm: number
+  ): number | null {
+    const SKY_MIRROR_SCALE = 2.0;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const w = Math.max(rect.width, window.innerWidth, 1);
+    const h = Math.max(rect.height, window.innerHeight, 1);
+    const sx = (clientX - rect.left) / w;
+    const sy = (clientY - rect.top) / h;
+
+    this.ndc.set(sx * 2 - 1, -(sy * 2 - 1));
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+
+    const dir = this.raycaster.ray.direction;
+    const orig = this.raycaster.ray.origin;
+    const camY = orig.y;
+    const baseCamH = Math.max(camY - WATER_Y, 0.5);
+
+    if (this.currentScenario === 'night-beach') {
+      const rHor = getNightBeachHorizonDistance(camY);
+      const mHorSky = -SKY_MIRROR_SCALE * getNightBeachHorizonSlope(camY);
+      const horizonDirY = mHorSky / Math.sqrt(1 + mHorSky * mHorSky);
+      const rHorCm = worldZToLaunchDepthCm(DEFAULT_CAMERA_POSE.z - rHor);
+
+      // Pointer at or below the sky horizon -> push smoothly behind Earth's curvature
+      if (dir.y <= horizonDirY) {
+        if (dir.z < -0.05) {
+          const elevBelow = Math.max(0, horizonDirY - dir.y);
+          const u = Math.min(1, elevBelow / 0.14);
+          return sanitizeLaunchDepthCm(
+            rHorCm + (LAUNCH_DEPTH_LIMITS.MAX_CM - rHorCm) * (0.35 * u + 0.65 * u * u)
+          );
+        }
+        return fallbackDepthCm;
+      }
+
+      // Exact bisection against the mirrored curved sky ceiling
+      const evalClearance = (t: number): number => {
+        const px = orig.x + dir.x * t;
+        const py = orig.y + dir.y * t;
+        const pz = orig.z + dir.z * t;
+        const skyY = camY + SKY_MIRROR_SCALE * (baseCamH + getNightBeachEarthDrop(px, pz));
+        return skyY - py;
+      };
+
+      let lo = 0.5;
+      let hi = rHor * 1.15;
+      if (evalClearance(hi) > 0) {
+        return rHorCm;
+      }
+      if (evalClearance(lo) <= 0) {
+        return LAUNCH_DEPTH_LIMITS.MIN_CM;
+      }
+
+      for (let iter = 0; iter < 18; iter++) {
+        const mid = 0.5 * (lo + hi);
+        if (evalClearance(mid) > 0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+
+      const hitZ = orig.z + dir.z * (0.5 * (lo + hi));
+      return worldZToLaunchDepthCm(hitZ);
+    }
+
+    // Fundo Preto: flat virtual sky ceiling + smooth ramp below horizon up to MAX_CM
+    if (dir.y <= 0.002) {
+      if (dir.z < -0.05) {
+        const elevBelow = Math.max(0, 0.002 - dir.y);
+        const u = Math.min(1, elevBelow / 0.14);
+        const baseFar = 25000;
+        return sanitizeLaunchDepthCm(
+          baseFar + (LAUNCH_DEPTH_LIMITS.MAX_CM - baseFar) * u
+        );
+      }
+      return fallbackDepthCm;
+    }
+
+    const skyY = camY + SKY_MIRROR_SCALE * baseCamH;
+    this.surfacePlane.constant = -skyY;
+    const hit = this.raycaster.ray.intersectPlane(
+      this.surfacePlane,
+      this.tmpVec3A
+    );
+    if (!hit) {
+      return fallbackDepthCm;
+    }
+
+    const rayDist = this.tmpVec3B.copy(hit).sub(orig).dot(dir);
+    if (rayDist <= 0.5) {
+      return LAUNCH_DEPTH_LIMITS.MIN_CM;
+    }
+
+    return worldZToLaunchDepthCm(hit.z);
+  }
+
+  /**
    * Maps a 2D client pointer onto the real 3D scenario surface (including Earth's curvature on
    * Praia à Noite) to obtain a launch depth in cm (1:10 scale, [250..100000]).
    * Dragging onto the sea tracks pixel-exact to the beach horizon rim (~24720 cm); dragging
@@ -1350,30 +1506,37 @@ export class SceneRenderer {
   }
 
   /**
-   * Feature 015 (T018): screen pixels per world meter on the canonical stage
-   * plane — used by the transient explosion-scale guide circle. Measures the
-   * projected span of two world points 1/2 stage-widths apart; falls back to
-   * the viewport height ÷ vertical frustum span when the projection degenerates.
+   * Feature 015 (T018): screen pixels per world meter at a canonical stage
+   * point (nx, ny) on planeZ — used by the transient explosion-scale guide
+   * circle. Projects a 1-meter step along the active camera's right vector so
+   * the radius stays exact regardless of camera orbit/angle or screen edge
+   * position; falls back to the viewport height ÷ vertical frustum span when
+   * the projection degenerates.
    */
-  public stagePixelsPerMeter(planeZ = 0): number {
+  public stagePixelsPerMeter(planeZ = 0, nx = 0.5, ny = 0.5): number {
     const rect = this.renderer.domElement.getBoundingClientRect();
     const h = Math.max(rect.height, window.innerHeight, 1);
-    const a = this.normalizedStageToWorld(0.25, 0.5, planeZ);
-    const b = this.normalizedStageToWorld(0.75, 0.5, planeZ);
-    const worldSpanMeters = Math.abs(b.x - a.x);
-    if (Number.isFinite(worldSpanMeters) && worldSpanMeters > 1e-6) {
-      const sa = this.worldToScreen(a);
-      const sb = this.worldToScreen(b);
-      if (sa.visible && sb.visible) {
-        const pxSpan = Math.hypot(sb.x - sa.x, sb.y - sa.y);
-        if (pxSpan > 1e-6) return pxSpan / worldSpanMeters;
+    const center = this.normalizedStageToWorld(nx, ny, planeZ);
+    // Camera right vector is parallel to the image plane (constant depth), so
+    // the projected pixel-per-meter ratio scales linearly for any sphere radius.
+    this.tmpVec3C.setFromMatrixColumn(this.camera.matrixWorld, 0).normalize();
+    const offset = center.clone().add(this.tmpVec3C);
+    const sCenter = this.worldToScreen(center);
+    const sOffset = this.worldToScreen(offset);
+    if (sCenter.visible && sOffset.visible) {
+      const pxPerMeter = Math.hypot(
+        sOffset.x - sCenter.x,
+        sOffset.y - sCenter.y
+      );
+      if (Number.isFinite(pxPerMeter) && pxPerMeter > 1e-6) {
+        return pxPerMeter;
       }
     }
     // Fallback: full viewport height vs the vertical frustum span at planeZ.
     const invFocal =
       2.0 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     const zDist = Math.max(
-      Math.abs(this.stageRefCamera.position.z - planeZ),
+      Math.abs(this.camera.position.z - planeZ),
       1
     );
     const worldHeightMeters = Math.max(invFocal * zDist, 1e-6);
