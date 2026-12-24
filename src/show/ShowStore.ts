@@ -653,9 +653,11 @@ export class ShowStore {
     this.project = cloned;
     this.dirty = false;
     this.dropSpawnIndex = cloned.cues.length;
-    // New project bytes replace the old registry; `.fw` v8 loading registers
-    // decoded blobs right after via registerAudioBlob (T026).
-    this.audioBlobs.clear();
+    // FR-017 (feature 016): the blob registry is replaced ONLY when the caller
+    // supplies decoded blobs (handled above, :586-588). Without the parameter
+    // the live registry stays untouched — critical for bridge undo and remote
+    // apply (`src/main.ts` calls loadProject without blobs). `resetNew` keeps
+    // its explicit clear.
     this.emit();
   }
 
