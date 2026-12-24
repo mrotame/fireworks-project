@@ -5,6 +5,10 @@ import {
   resolveCueColorHex,
 } from '../show/FireworkTiming';
 import {
+  ResolvedLayerBurstDepth,
+  resolveCueBurstDepth,
+} from '../show/BurstDepth';
+import {
   ResolvedLayerLaunchDepth,
   resolveCueLaunchDepth,
   resolveProjectLaunchDepth,
@@ -28,7 +32,11 @@ export interface SkyStageOverlayCallbacks {
   onChangeCueLaunchX?(cueId: string, launchX: number): void;
   onChangeCueLaunchAngle?(cueId: string, launchAngleDeg: number): void;
   resolveCueDepth?(cue: ShowCue): ResolvedLayerLaunchDepth;
+  /** Feature 015 (FR-011): effective burst (detonation) plane per cue — markers/targets/guides project on it */
+  resolveCueBurstDepth?(cue: ShowCue): ResolvedLayerBurstDepth;
   resolveSkyDropDepth?(): ResolvedLayerLaunchDepth;
+  /** Feature 015 (FR-011/Edge Case final): burst plane worldZ of the drop target layer */
+  resolveSkyDropBurstWorldZ?(): number;
   projectStageToScreen?(
     nx: number,
     ny: number,
@@ -129,7 +137,14 @@ export class SkyStageOverlay {
       if (!this.draggingCueId || !this.draggingKind) return;
       const cue = this.lastProject?.cues.find((c) => c.id === this.draggingCueId);
       const cueDepth = cue ? this.getCueDepth(cue) : null;
-      const planeZ = cueDepth?.worldZ ?? 0;
+      // Feature 015 (FR-011): the TARGET drag picks on the BURST plane; launch-plane
+      // handles (launchX/angle) keep picking on the launch plane. Automatic mode has
+      // both planes identical, so legacy behavior is preserved exactly.
+      const burstDepth = cue ? this.getCueBurstDepth(cue) : null;
+      const planeZ =
+        this.draggingKind === 'target' && burstDepth
+          ? burstDepth.worldZ
+          : (cueDepth?.worldZ ?? 0);
       const picked = this.pickStageNormalized(e.clientX, e.clientY, planeZ);
       if (!picked.valid) return;
 
@@ -160,7 +175,7 @@ export class SkyStageOverlay {
         ) {
           baseStageNy = this.callbacks.projectSurfaceToScreen(
             traj.launchX,
-            planeZ
+            cueDepth.worldZ
           ).stageNy;
         }
         const x0 = traj.launchX * w;
@@ -250,6 +265,26 @@ export class SkyStageOverlay {
     };
   }
 
+  /** Feature 015 (FR-011): effective burst (detonation) plane of the cue's layer. */
+  private getCueBurstDepth(cue: ShowCue): ResolvedLayerBurstDepth {
+    if (this.callbacks.resolveCueBurstDepth) {
+      return this.callbacks.resolveCueBurstDepth(cue);
+    }
+    if (this.lastProject) {
+      return resolveCueBurstDepth(this.lastProject, cue);
+    }
+    // Fallback: automatic mode = the classic launch plane.
+    const launch = this.getCueDepth(cue);
+    return {
+      mode: 'auto',
+      source: 'launch-plane',
+      configuredCm: null,
+      effectiveCm: launch.effectiveCm,
+      worldZ: launch.worldZ,
+      isBehindHorizon: false,
+    };
+  }
+
   private projectStagePoint(
     nx: number,
     ny: number,
@@ -293,8 +328,13 @@ export class SkyStageOverlay {
     clientY: number,
     planeZ?: number
   ): StageDropPick {
+    // Feature 015 (FR-011/Edge Case final): sky drops resolve the DESTINATION layer's
+    // burst plane so the dropped point matches where the firework will detonate.
     const resolvedZ =
-      planeZ ?? this.callbacks.resolveSkyDropDepth?.().worldZ ?? 0;
+      planeZ ??
+      this.callbacks.resolveSkyDropBurstWorldZ?.() ??
+      this.callbacks.resolveSkyDropDepth?.().worldZ ??
+      0;
     if (this.callbacks.screenToStageNormalized) {
       return this.callbacks.screenToStageNormalized(clientX, clientY, resolvedZ);
     }
@@ -430,13 +470,17 @@ export class SkyStageOverlay {
       selectedIds.length > 0 ? selectedIds[selectedIds.length - 1] : '';
     const sel = entries.find((e) => e.cue.id === primaryId);
     const selDepth = sel ? this.getCueDepth(sel.cue) : null;
+    const selBurst = sel ? this.getCueBurstDepth(sel.cue) : null;
     const selKey = sel
-      ? `${sel.cue.type}:${sel.cue.x}:${sel.cue.y}:${sel.cue.seed}:${sel.cue.launchX ?? 'a'}:${sel.cue.launchAngleDeg ?? 'a'}:${sel.cue.swayIntensity ?? 'a'}:${sel.layerVisible ? 1 : 0}:${selDepth?.effectiveCm ?? ''}:${selDepth?.usesClassicScreenBase ? 1 : 0}`
+      ? `${sel.cue.type}:${sel.cue.x}:${sel.cue.y}:${sel.cue.seed}:${sel.cue.launchX ?? 'a'}:${sel.cue.launchAngleDeg ?? 'a'}:${sel.cue.swayIntensity ?? 'a'}:${sel.layerVisible ? 1 : 0}:${selDepth?.effectiveCm ?? ''}:${selDepth?.usesClassicScreenBase ? 1 : 0}:${selBurst?.worldZ ?? ''}`
       : '';
     const depthSig = entries
       .map((e) => {
         const d = this.getCueDepth(e.cue);
-        return `${e.cue.id}:${e.layerVisible ? 1 : 0}:${d.effectiveCm}`;
+        // Feature 015: burst plane worldZ joins the signature so marker/guide rebuilds
+        // happen immediately when a layer/project burst depth changes (SC-001).
+        const b = this.getCueBurstDepth(e.cue);
+        return `${e.cue.id}:${e.layerVisible ? 1 : 0}:${d.effectiveCm}:${b.worldZ}`;
       })
       .join(',');
     return `${project.settings.scenario}|${depthSig}|${selectedIds.join(',')}|${selKey}`;
@@ -457,11 +501,13 @@ export class SkyStageOverlay {
     for (const { cue, layerVisible } of entries) {
       const isSelected = selectedIds.has(cue.id);
       const depth = this.getCueDepth(cue);
+      const burst = this.getCueBurstDepth(cue);
       if (isSelected) {
         if (hasRocketAscent(cue.type)) {
           this.appendTrajectoryOverlay(
             cue,
             depth,
+            burst,
             layerVisible,
             rect,
             w,
@@ -472,7 +518,7 @@ export class SkyStageOverlay {
           this.appendSurfaceDepthGuideOnly(depth, layerVisible, rect, w, h);
         }
       }
-      const el = this.createMarker(cue, depth, isSelected, layerVisible, rect, w, h);
+      const el = this.createMarker(cue, burst, isSelected, layerVisible, rect, w, h);
       if (el) {
         this.container.appendChild(el);
       }
@@ -529,6 +575,7 @@ export class SkyStageOverlay {
   private appendTrajectoryOverlay(
     cue: ShowCue,
     depth: ResolvedLayerLaunchDepth,
+    burst: ResolvedLayerBurstDepth,
     layerVisible: boolean,
     rect: DOMRect,
     w: number,
@@ -537,18 +584,45 @@ export class SkyStageOverlay {
   ): void {
     const traj = resolveCueTrajectory(cue);
     const color = resolveCueColorHex(cue.type, cue.colorPalette, cue.customColorHex);
-    const planeZ = depth.worldZ;
+    // Feature 015 (FR-011): the ORIGIN stays on the launch plane; the TARGET and the
+    // guide curve connect origin (launch plane) -> target (burst plane) in 3D by
+    // interpolating the projection plane along the curve. Automatic mode has both
+    // planes equal, preserving the legacy single-plane projection exactly.
+    const launchPlaneZ = depth.worldZ;
+    const burstPlaneZ = burst.worldZ;
+    const planeZAt = (t: number): number =>
+      launchPlaneZ + (burstPlaneZ - launchPlaneZ) * t;
 
-    const projTarget = this.projectStagePoint(cue.x, cue.y, planeZ, rect, w, h);
+    const projTarget = this.projectStagePoint(
+      cue.x,
+      cue.y,
+      burstPlaneZ,
+      rect,
+      w,
+      h
+    );
     let projBase: { x: number; y: number; visible: boolean };
     let baseStageNy = 1.0;
 
     if (!depth.usesClassicScreenBase) {
-      const surfBase = this.projectSurfacePoint(traj.launchX, planeZ, rect, w, h);
+      const surfBase = this.projectSurfacePoint(
+        traj.launchX,
+        launchPlaneZ,
+        rect,
+        w,
+        h
+      );
       projBase = surfBase;
       baseStageNy = surfBase.stageNy;
     } else {
-      projBase = this.projectStagePoint(traj.launchX, 1.0, planeZ, rect, w, h);
+      projBase = this.projectStagePoint(
+        traj.launchX,
+        1.0,
+        launchPlaneZ,
+        rect,
+        w,
+        h
+      );
     }
 
     // Compute canonical quadratic Bézier in normalized stage coordinates (aspect-preserving)
@@ -565,7 +639,7 @@ export class SkyStageOverlay {
     const projMid = this.projectStagePoint(
       midX / w,
       rawMidY / h,
-      planeZ,
+      planeZAt(0.5),
       rect,
       w,
       h
@@ -584,7 +658,14 @@ export class SkyStageOverlay {
       const omt = 1 - t;
       const px = omt * omt * x0 + 2 * omt * t * xc + t * t * x1;
       const py = omt * omt * y0 + 2 * omt * t * yc + t * t * y1;
-      const proj = this.projectStagePoint(px / w, py / h, planeZ, rect, w, h);
+      const proj = this.projectStagePoint(
+        px / w,
+        py / h,
+        planeZAt(t),
+        rect,
+        w,
+        h
+      );
       if (!proj.visible) {
         drawing = false;
         continue;
@@ -605,7 +686,7 @@ export class SkyStageOverlay {
     svg.style.setProperty('--marker-color', color);
 
     if (!depth.usesClassicScreenBase) {
-      const guideD = this.buildSurfaceGuidePathD(planeZ, rect, w, h);
+      const guideD = this.buildSurfaceGuidePathD(launchPlaneZ, rect, w, h);
       if (guideD) {
         const guide = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         guide.setAttribute('class', 'sky-depth-guide-line');
@@ -722,17 +803,19 @@ export class SkyStageOverlay {
 
   private createMarker(
     cue: ShowCue,
-    depth: ResolvedLayerLaunchDepth,
+    burst: ResolvedLayerBurstDepth,
     isSelected: boolean,
     layerVisible: boolean,
     rect: DOMRect,
     w: number,
     h: number
   ): HTMLDivElement | null {
+    // Feature 015 (FR-011): markers project on the BURST plane (where the firework
+    // detonates); automatic mode keeps them on the launch plane exactly as before.
     const projected = this.projectStagePoint(
       cue.x,
       cue.y,
-      depth.worldZ,
+      burst.worldZ,
       rect,
       w,
       h

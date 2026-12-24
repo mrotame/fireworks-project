@@ -15,7 +15,7 @@ import {
   resolveLayerLaunchDepth,
   resolveProjectLaunchDepth,
 } from './show/LaunchDepth';
-import { resolveCueBurstDepth } from './show/BurstDepth';
+import { resolveCueBurstDepth, resolveLayerBurstDepth } from './show/BurstDepth';
 import { getScenarioDefinition } from './show/ScenarioCatalog';
 import {
   FwFileError,
@@ -441,6 +441,18 @@ function resolveSkyDropDepthForProject() {
   const targetLayer =
     project.layers.find((l) => l.visible) ?? project.layers[0];
   return resolveLayerLaunchDepth(project, targetLayer);
+}
+
+// Feature 015 (FR-011): burst-plane resolvers for the sky overlay markers/guides and
+// sky drops — the drop point projects on the destination layer's effective burst plane.
+const resolveCueBurstDepthForProject = (cue: ShowCue) =>
+  resolveCueBurstDepth(store.getProject(), cue);
+
+function resolveSkyDropBurstWorldZForProject(): number {
+  const project = store.getProject();
+  const targetLayer =
+    project.layers.find((l) => l.visible) ?? project.layers[0];
+  return resolveLayerBurstDepth(project, targetLayer).worldZ;
 }
 
 function syncBuilderSkyToPlayhead(forceRebuild = false): void {
@@ -1065,7 +1077,9 @@ const skyOverlay = new SkyStageOverlay({
     editCueLaunchAngle(cueId, launchAngleDeg);
   },
   resolveCueDepth: resolveCueDepthForProject,
+  resolveCueBurstDepth: resolveCueBurstDepthForProject,
   resolveSkyDropDepth: resolveSkyDropDepthForProject,
+  resolveSkyDropBurstWorldZ: resolveSkyDropBurstWorldZForProject,
   projectStageToScreen: (nx, ny, planeZ = 0) =>
     sceneRenderer.projectStageNormalizedToScreen(nx, ny, planeZ),
   projectSurfaceToScreen: (nx, planeZ) =>
