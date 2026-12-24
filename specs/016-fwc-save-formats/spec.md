@@ -19,6 +19,14 @@ O botão salvar vai continuar com duas funcionalidades.
 
 O botão salvar como sempre vai perguntar o formato ao usuario e deixar o usuario escolher onde salvar"
 
+## Clarifications
+
+### Session 2026-12-24
+
+- Q1 (FR-003): O `.fw` do app web já embute áudio hoje (feature 014) — o que deve distinguir "projeto simples (.fw)" de "projeto completo (.fwc)"? → A: **`.fw` = LEVE** — não embute bytes de áudio; preserva camadas/faixas/blocos e metadados dos itens (nome original, formato, duração); ao reabrir, a música é recolocada reimportando pelo nome original. **`.fwc` = COMPLETO** — embute todo o áudio (comportamento atual do `.fw`). Cria a distinção real entre os formatos, como descrito no pedido.
+- Q2 (FR-013): Qual o escopo da superfície MCP local nesta iteração (o guard de extensão aceita só `.fw`; o round-trip em disco perde áudio nos dois sentidos)? → A: **Paridade total** — `open_fw_show`/`save_fw_show` passam a aceitar `.fw` e `.fwc` E o round-trip em disco é corrigido para preservar os bytes de áudio (escrita com blobs, leitura devolvendo-os). Texto adicional literal do usuário: **"Bridge ao vivo também transporta musica"** — o bridge passa a transportar música, superando a decisão da feature 014 (§6: "o bridge não transporta músicas"); ver Assunções.
+- Q3 (FR-014): Abrir um `.fw` legado gravado pela versão atual (com músicas embutidas) e acionar "Salvar" com formato corrente leve faria as músicas saírem do arquivo silenciosamente. Como proceder? → A: **Confirmar antes de descartar** — avisar que as músicas sairiam do arquivo, com opção de continuar ou salvar como `.fwc` em vez disso (nunca perda silenciosa).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 — Escolha do formato no primeiro salvamento de um projeto novo (Priority: P1)
@@ -67,6 +75,8 @@ Quando o projeto vem de um arquivo aberto ("Abrir existente…", seletor do sist
 1. **Given** um projeto carregado a partir de um arquivo `.fw`, **When** o usuário aciona "Salvar", **Then** o arquivo aberto é sobrescrito no formato `.fw`, sem diálogo de formato.
 2. **Given** um projeto carregado a partir de um arquivo `.fwc`, **When** o usuário aciona "Salvar", **Then** o arquivo aberto é sobrescrito no formato `.fwc`, sem diálogo de formato, preservando as músicas embutidas.
 3. **Given** um `.fw` legado (versões 1–9, gravado por versões anteriores do app — incluindo os que contêm músicas embutidas), **When** aberto, **Then** ele abre com o comportamento integralmente preservado hoje (nenhum arquivo existente pode ser invalidado pela feature).
+4. **Given** um `.fw` aberto que contém músicas embutidas e formato corrente leve (`.fw`), **When** o usuário aciona "Salvar", **Then** o sistema apresenta a confirmação de descarte — avisando que as músicas sairiam do arquivo — com opções de continuar ou salvar como `.fwc`, sem perda silenciosa (FR-014/Q3).
+5. **Given** um show com músicas no stash salvo como `.fw` (leve), **When** o arquivo é reaberto em uma sessão sem os arquivos de áudio originais, **Then** camadas/faixas/blocos de áudio e metadados dos itens são restaurados, os itens aparecem no stash sem conteúdo e o áudio volta a tocar somente após reimportar pelo mesmo nome original (Q1/FR-003).
 
 ---
 
@@ -87,14 +97,14 @@ Quando o projeto vem de um arquivo aberto ("Abrir existente…", seletor do sist
 
 ### Edge Cases
 
-- **`.fw` legado com músicas embutido colide com a regra 3**: se o formato simples passar a não embutir áudio (pendente de Q1), abrir um `.fw` legado gravado pela versão atual (que contém músicas) e acionar "Salvar" faria a regra 3 ("mesmo formato do arquivo aberto") descartar as músicas do arquivo. [NEEDS CLARIFICATION: Q3 — seguir a regra literalmente (sem aviso), perguntar/avisar antes de descartar, ou detectar o formato pelo conteúdo do arquivo em vez da extensão?]
+- **`.fw` legado com músicas embutido colide com a regra 3** (resolvido por Q3): abrir um `.fw` gravado pela versão atual (que contém músicas) e acionar "Salvar" com formato corrente leve descartaria as músicas do arquivo silenciosamente. Comportamento definido: confirmação antes de descartar, com opção de continuar ou salvar como `.fwc` em vez disso (FR-014). A leitura dos legados em si permanece 100% preservada (FR-011).
 - **Projeto sem camada de áudio**: `.fw` e `.fwc` tendem a ter conteúdo equivalente; a escolha de formato continua sendo oferecida nos diálogos (sem caso especial), e ambos os arquivos são válidos.
 - **Fallback de download do navegador** (seletor de arquivo do sistema indisponível/bloqueado): o arquivo gravado MUST preservar a extensão do formato escolhido — hoje o fallback força `.fw` em todos os casos (`src/main.ts:1824-1827`); com dois formatos, um `.fwc` não pode ser renomeado para `.fw`.
 - **Arquivo `.fwc` muito pesado**: peso elevado é aceito pelo usuário ("vai ficar bem mais pesado, mas não tem problema"); nenhum novo limite de tamanho é introduzido além da allowlist de formatos de áudio vigente (feature 014).
 - **Permissão de escrita revogada** em sobrescrita via arquivo do sistema: o comportamento atual de fallback para download do navegador permanece válido (já existe no "Salvar" de hoje).
 - **Arquivo `.fwc` corrompido/incompatível**: recusa com mensagem estruturada em pt-BR, no padrão já usado para `.fw` inválido.
 - **Arrastar-e-soltar de `.fwc` sobre a janela do planejador**: deve abrir como o "Abrir existente…" comum, incluindo a confirmação de descarte de alterações não salvas quando o projeto estiver sujo.
-- **Abrir um `.fw` simples cujos itens de áudio não tenham conteúdo embutido** (consequência de Q1=A, se escolhida): os itens aparecem no stash aguardando arquivo; reimportar pelo mesmo nome original restaura conteúdo e blocos (identidade por nome e reajuste de duração — regras da feature 014).
+- **Abrir um `.fw` leve cujos itens de áudio não tenham conteúdo embutido**: estado normal do formato simples (Q1) — e já possível hoje em arquivos gravados com conteúdo zero pela superfície MCP. Os itens aparecem no stash aguardando arquivo; reimportar pelo mesmo nome original restaura conteúdo e blocos (identidade por nome e reajuste de duração — regras da feature 014).
 
 ## Requirements *(mandatory)*
 
@@ -102,7 +112,7 @@ Quando o projeto vem de um arquivo aberto ("Abrir existente…", seletor do sist
 
 - **FR-001**: O app MUST oferecer dois formatos de salvamento de projeto, distintos por extensão e nome amigável: "projeto simples" (`.fw`) e "projeto completo" (`.fwc`).
 - **FR-002**: O projeto completo (`.fwc`) MUST conter o conteúdo binário de todos os assets de áudio do show, de modo que abri-lo — na mesma ou em outra máquina — restaure o stash de músicas e permita reproduzir o show sem nenhuma importação manual.
-- **FR-003**: O projeto simples (`.fw`) MUST [NEEDS CLARIFICATION: Q1 — a verificação de premissa (Assunções) mostra que o `.fw` do app web JÁ embute áudio hoje (feature 014). Definir se o `.fw` passa a ser leve, sem bytes de áudio embutidos (estrutura/blocos de áudio preservados; música recolocada via reimportação pelo nome original), ou se a distinção simples/completo deve ser outra. A resposta molda FR-002/FR-010, os cenários de US1–US3 e o edge case legado.]
+- **FR-003**: O projeto simples (`.fw`) MUST NÃO embutir bytes de áudio (Q1): preserva a estrutura de áudio do show — camadas, faixas, blocos e metadados dos itens do stash (nome original, formato, duração) — e, ao ser reaberto, os itens de áudio permanecem no stash sem conteúdo, com a música restaurada pela reimportação do arquivo pelo mesmo nome original (identidade por nome da feature 014, com reajuste de duração dos blocos).
 - **FR-004**: Em um projeto nunca salvo, acionar "Salvar" MUST apresentar a escolha entre os dois formatos antes de gravar; cancelar a escolha MUST abortar o salvamento sem gravar arquivo nem alterar o projeto.
 - **FR-005**: Após o primeiro salvamento concluído, "Salvar" MUST sobrescrever o mesmo arquivo mantendo o formato escolhido, sem perguntar novamente.
 - **FR-006**: Em um projeto carregado a partir de um arquivo, "Salvar" MUST sobrescrever o arquivo aberto utilizando o mesmo formato dele.
@@ -112,7 +122,8 @@ Quando o projeto vem de um arquivo aberto ("Abrir existente…", seletor do sist
 - **FR-010**: Abrir um `.fwc` MUST restaurar 100% do estado autoral do show (camadas, faixas, fogos, cortes e seeds, configurações, câmera etc.) incluindo as músicas, sem reimportação — paridade com a garantia de restauração já válida hoje para `.fw` gravados pelo app web.
 - **FR-011**: Todo arquivo `.fw` legado (versões 1 a 9) MUST continuar sendo aberto com comportamento integralmente preservado; a feature NÃO pode invalidar, rejeitar ou alterar o conteúdo de arquivos existentes.
 - **FR-012**: O nome de arquivo sugerido (derivado do título do show) MUST acompanhar a extensão do formato escolhido, tanto no seletor do sistema quanto no fallback de download do navegador.
-- **FR-013**: A superfície MCP local (`open_fw_show`, `save_fw_show`, bridge ao vivo e catálogo) MUST [NEEDS CLARIFICATION: Q2 — hoje o MCP só aceita extensão `.fw` (recusaria `.fwc`) e o round-trip em disco perde áudio nos dois sentidos: gravação sem bytes e leitura descartando-os. Definir se esta iteração inclui paridade `.fwc` no MCP, correção do round-trip de áudio, ambos, ou nenhum.]
+- **FR-013**: A superfície MCP local MUST alcançar paridade total com os dois formatos (Q2): `open_fw_show`/`save_fw_show` aceitam `.fw` e `.fwc` (guard de extensão estendido), o round-trip em disco preserva os bytes de áudio nos dois sentidos (escrita com os blobs da sessão; leitura devolvendo os bytes ao estado carregado) E o bridge ao vivo (`LiveBridgeServer`/`McpBridgeClient`) também passa a transportar música — texto literal do usuário: "Bridge ao vivo tambem transporta musica". Este último ponto supera a decisão da feature 014 (§6 do contrato `mcp-audio-parity.md`: "o bridge não transporta músicas"); a proteção Play Show existente permanece inalterada.
+- **FR-014**: Ao sobrescrever (regra 3 / FR-006) um arquivo aberto que contém músicas embutidas quando o formato corrente do projeto é o simples (`.fw` leve), o app MUST confirmar antes de descartar: avisar que as músicas sairiam do arquivo e oferecer a opção de continuar ou de salvar como `.fwc` em vez disso — nunca perda silenciosa de áudio no salvamento (Q3).
 
 ### Key Entities *(include if feature involves data)*
 
@@ -131,13 +142,14 @@ Quando o projeto vem de um arquivo aberto ("Abrir existente…", seletor do sist
 - **SC-004**: "Salvar como…" pergunta formato e destino em 100% das execuções, e o formato escolhido é o utilizado no "Salvar" seguinte em 100% das execuções.
 - **SC-005**: Todo arquivo `.fw` legado (versões 1–9) abre com resultado idêntico ao comportamento atual — nenhum teste de retrocompatibilidade regrediu.
 - **SC-006**: O ciclo salvar→abrir de um projeto com áudio preserva 100% do estado autoral e das músicas, sem tempo de abertura perceptivelmente pior que o comportamento atual para arquivos de tamanho comparável.
+- **SC-007**: Abrir um `.fw` legado com músicas embutidas e acionar "Salvar" com formato corrente leve apresenta a confirmação de descarte (com opção de salvar como `.fwc`) em 100% das tentativas — nenhum salvamento descarta áudio embutido silenciosamente.
 
 ## Assumptions
 
 - **Premissa verificada em código (2026-12-24)**: o `.fw` gravado pelo app web JÁ embute os bytes crus das músicas desde a feature 014 (`.fw` v8+), e abrir um `.fw` restaura o áudio sem reimportação (`handleOpenFile` em `src/main.ts` decodifica e faz cache dos buffers; round-trip coberto por teste em `tests/unit/fw-format.test.ts`; garantia explícita na US3 da spec 014). A experiência de "ter que reimportar as músicas" hoje ocorre apenas quando o arquivo é gravado pela superfície MCP: `saveFwFileToDisk` codifica sem os blobs (`src/mcp/FwFileAccess.ts:177`), `readFwFileFromDisk` descarta os bytes ao ler (`decodeFwFile`, `src/mcp/FwFileAccess.ts:98`) e o bridge também (`src/ui/McpBridgeClient.ts:360,439`). As perguntas Q1/Q2 desta spec decorrem dessa constatação.
-- **Impacto MCP declarado explicitamente**: as ferramentas `open_fw_show`/`save_fw_show` restringem caminhos à extensão `.fw` (`src/mcp/FwFileAccess.ts:43-48`) e recusariam `.fwc`; o escopo desta iteração na superfície MCP (tools, bridge, catálogo) está pendente de Q2 (FR-013).
+- **Impacto MCP declarado explicitamente (Q2 = paridade total)**: o guard de extensão passa a aceitar `.fw` e `.fwc` (`src/mcp/FwFileAccess.ts:43-48` hoje restringe a `.fw`); o round-trip em disco é corrigido (`saveFwFileToDisk` passará os blobs — hoje codifica sem eles em `src/mcp/FwFileAccess.ts:177`; as leituras passarão a devolver os bytes — hoje `decodeFwFile` os descarta em `src/mcp/FwFileAccess.ts:98`); e o bridge ao vivo passa a transportar música (hoje exclui binário em `src/ui/McpBridgeClient.ts:360,439`). **Atenção**: o transporte de música pelo bridge supera a decisão da feature 014 (§6 do contrato `mcp-audio-parity.md`) — foi pedido literal do usuário na sessão de clarify de 2026-12-24 e deve ser confirmado/vetado pelo usuário antes do `/speckit-plan` consolidar o contrato MCP; a contagem atual de tools (18) não muda por isso, mas `typecheck:mcp`/`build:mcp` e o smoke stdio continuam obrigatórios.
 - Allowlist de formatos de áudio inalterada (MP3/WAV/OGG/M4A/AAC/FLAC — feature 014); nenhum novo limite de tamanho por arquivo é introduzido (peso maior do `.fwc` é aceito pelo usuário no próprio pedido).
 - A memória de formato ("mesmo método escolhido da primeira vez") vale dentro da sessão de edição do projeto; fora dela, o formato é determinado pelo arquivo aberto (regra 3) ou perguntado no primeiro salvamento (regra 1). A escolha de formato não é estado autoral do show (não participa de undo/clipboard).
-- Se Q1 resultar em `.fw` leve (sem áudio embutido): camadas, faixas e blocos de áudio e os metadados dos itens (nome original, formato, duração) são preservados na estrutura do arquivo, e a reimportação pelo mesmo nome original religa conteúdo aos itens/blocos (identidade por nome da feature 014, com reajuste de duração) — *(derivado, pendente de Q1/Q3)*.
+- **`.fw` leve (Q1 confirmado)**: camadas, faixas e blocos de áudio e os metadados dos itens (nome original, formato, duração) são preservados na estrutura do arquivo; ao reabrir sem os arquivos originais, os itens ficam no stash sem conteúdo e a reimportação pelo mesmo nome original religa conteúdo aos itens/blocos (identidade por nome da feature 014, com reajuste de duração). Consequência aceita: o `.fw` deixa de restaurar áudio automaticamente — esse comportamento passa a ser exclusivo do `.fwc` (e dos legados v8/v9 já gravados com bytes, cuja leitura permanece intacta — FR-011).
 - Interfaces em pt-BR no estilo minimalista/discreto atual; os diálogos de formato reutilizam os padrões de overlay/confirm já existentes no app.
 - Feature anterior (015) mesclada em `main`; nenhum ponto de convergência de UI pendente — o menu `Arquivo ▾` (`Novo`, `Abrir existente…`, `Salvar`, `Salvar como…`, `Configurações…`) está intacto em main e é o ponto de acoplamento desta feature.

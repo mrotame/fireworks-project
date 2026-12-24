@@ -13,18 +13,18 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
 - [x] All acceptance scenarios are defined
 - [x] Edge cases are identified
-- [ ] Scope is clearly bounded
+- [x] Scope is clearly bounded
 - [x] Dependencies and assumptions identified
 
 ## Feature Readiness
 
-- [ ] All functional requirements have clear acceptance criteria
+- [x] All functional requirements have clear acceptance criteria
 - [x] User scenarios cover primary flows
 - [x] Feature meets measurable outcomes defined in Success Criteria
 - [x] No implementation details leak into specification
@@ -37,3 +37,8 @@
   - Q3 → Edge case "`.fw` legado com músicas embutidas" (+ Assunções derivadas): comportamento ao sobrescrever arquivo legado cujo conteúdo colide com a regra 3.
 - Itens "No [NEEDS CLARIFICATION] markers remain", "Scope is clearly bounded" e "All functional requirements have clear acceptance criteria" ficam pendentes até a integração das respostas (Iteração 1 abaixo).
 - Citações de código em Assunções/Edge Cases seguem a convenção do repo (âncoras verificadas diretamente no código nesta sessão: `src/main.ts:1824-1827`, `src/mcp/FwFileAccess.ts:43-48,98,177`, `src/ui/McpBridgeClient.ts:360,439`, `tests/unit/fw-format.test.ts`).
+- Iteração 1 (2026-12-24): perguntas Q1–Q3 respondidas via formulário único de clarify e integradas na spec. Marcador → resposta → seções tocadas:
+  - Q1 → `.fw` = LEVE (não embute bytes de áudio; preserva estrutura/blocos/metadados; reimportação por nome original restaura) × `.fwc` = COMPLETO (embute todo o áudio) → FR-003 reescrito; US3 cenários 4–5 adicionados; edge cases "legado×regra 3" e ".fw leve sem conteúdo" resolvidos; Assunção ".fw leve" reescrita como confirmado.
+  - Q2 → paridade total MCP (guard aceita `.fw`/`.fwc`; round-trip em disco preserva áudio nos dois sentidos) + texto literal do usuário "Bridge ao vivo tambem transporta musica" (supera a decisão 014 §6 — sinalizado nas Assunções para confirmação/veto antes do plan) → FR-013 reescrito; Assunção "Impacto MCP" reescrita.
+  - Q3 → confirmar antes de descartar áudio embutido ao sobrescrever com formato leve (nunca perda silenciosa) → novo FR-014, novo SC-007, US3 cenário 4, edge case legado resolvido.
+  - Re-validação: 0 marcadores [NEEDS CLARIFICATION]; todos os itens do checklist passam (16/16). Pendência registrada nas Assunções: confirmação/veto do usuário quanto ao bridge transportar música (decisão literal do usuário, mas conflita com contrato vigente da 014).
