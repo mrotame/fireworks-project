@@ -118,7 +118,7 @@ description: "Task list for feature 015 — Profundidade de Explosão Independen
 
 **Purpose**: Drift de documentação, verificação final ponta a ponta.
 
-- [ ] T029 [P] Grep de drift de documentação repo-wide pelas strings antigas (contagens de tools, versões `.fw`, descrições): `AGENTS.md`, `README-MCP.md` e descrições de tools/resources/prompts em `src/mcp/createMcpServer.ts` — corrigir o que a feature invalida (nova seção da feature 015 no AGENTS.md: profundidade de explosão + escala; `.fw` v9; ranges do catálogo) e regenerar o bundle MCP se descrições mudaram
+- [X] T029 [P] Grep de drift de documentação repo-wide pelas strings antigas (contagens de tools, versões `.fw`, descrições): `AGENTS.md`, `README-MCP.md` e descrições de tools/resources/prompts em `src/mcp/createMcpServer.ts` — corrigir o que a feature invalida (nova seção da feature 015 no AGENTS.md: profundidade de explosão + escala; `.fw` v9; ranges do catálogo) e regenerar o bundle MCP se descrições mudaram
 - [ ] T030 Rodar a validação completa de `specs/015-burst-depth-explosion-scale/quickstart.md`: build, suite inteira, scrub estrito isolado, `typecheck:mcp` + `build:mcp`, smoke stdio e cenários US1–US3 (reuso dos gates de browser T014/T020); incluir verificação explícita de SC-007: reproduzir show com 2+ camadas em planos de explosão distintos e escalas variadas com `?debug=1` (EngineStats) durante o gate de browser, registrando ausência de degradação de framerate percebida vs baseline pré-feature; registrar pendências honestas (cenário manual não exercitado fica `[ ]` com nota datada do que foi verificado e por qual mecanismo)
 
 ---
