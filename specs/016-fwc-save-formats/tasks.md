@@ -29,7 +29,7 @@ description: "Task list for feature 016 — Salvamento em Dois Formatos (.fw lev
 
 **Purpose**: Baseline verificado antes de qualquer edição. A branch já existe e o script de smoke MCP já está vendorizado no repo desde a feature 015 (`scripts/mcp-stdio-smoke.py`, suporta `--expect-tools`).
 
-- [ ] T001 Verificar baseline verde na branch `016-fwc-save-formats`: `PATH="$HOME/.local/node/bin:$PATH" npm run build` e `PATH="$HOME/.local/node/bin:$PATH" npm test` (passos 1–2 de specs/016-fwc-save-formats/quickstart.md); confirmar que `scripts/mcp-stdio-smoke.py` existe no repo e que a matriz legada v1–v9 em `tests/unit/fw-format.test.ts` está verde sem edições. Sem alteração de código.
+- [X] T001 Verificar baseline verde na branch `016-fwc-save-formats`: `PATH="$HOME/.local/node/bin:$PATH" npm run build` e `PATH="$HOME/.local/node/bin:$PATH" npm test` (passos 1–2 de specs/016-fwc-save-formats/quickstart.md); confirmar que `scripts/mcp-stdio-smoke.py` existe no repo e que a matriz legada v1–v9 em `tests/unit/fw-format.test.ts` está verde sem edições. Sem alteração de código.
 
 ---
 
