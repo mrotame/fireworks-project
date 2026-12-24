@@ -453,10 +453,8 @@ let currentFileHandle: WritableFileHandleLike | null = null;
 let currentSaveFormat: SaveFormat | null = null;
 // True when the opened file decoded with ≥ 1 audio blob having byteLength > 0;
 // drives the FR-014 discard confirmation when the current format is light.
+// First reader: the FR-014 discard confirmation in handleSaveFile (T016).
 let openedFileHadEmbeddedAudio = false;
-// First reader: the FR-014 discard confirmation (T016). The void reference keeps
-// the strict `noUnusedLocals` build green while the field is staged by T008/T014.
-void openedFileHadEmbeddedAudio;
 
 const SAVE_FORMAT_CHOICE_FW = 'Projeto simples (.fw)';
 const SAVE_FORMAT_CHOICE_FWC = 'Projeto completo (.fwc)';
@@ -1927,6 +1925,23 @@ async function handleSaveFile(): Promise<void> {
       currentSaveFormat = chosen;
     }
     const format = currentSaveFormat;
+    // Feature 016 (FR-014/SC-007): saving a file that HAD embedded audio with
+    // the light format would drop those songs from the file silently — confirm
+    // BEFORE writing, in every save attempt (never silent audio loss).
+    if (format === 'fw' && openedFileHadEmbeddedAudio) {
+      const choice = await toast.chooseAction(
+        'As músicas sairiam do arquivo',
+        'Este show foi aberto de um arquivo com músicas embutidas. Salvar como projeto simples (.fw) grava o arquivo SEM o áudio: as músicas saem do arquivo (o show continua intacto; reimporte os arquivos originais para restaurá-las). Para preservar tudo, salve o pacote completo (.fwc).',
+        ['Continuar', 'Salvar como .fwc'],
+        'Cancelar'
+      );
+      if (choice === 'Salvar como .fwc') {
+        await handleSaveFileAs('fwc');
+        return;
+      }
+      // Cancelar / ESC aborta sem gravar nada (padrão US1 cenário 3).
+      if (choice !== 'Continuar') return;
+    }
     // FR-016: a complete package with pending items must warn BEFORE writing.
     if (format === 'fwc' && !(await confirmIncompleteFwcSave())) return;
     // FR-001/FR-002: `.fwc` embeds audio bytes; the light `.fw` never does.
@@ -1966,12 +1981,16 @@ async function handleSaveFile(): Promise<void> {
   }
 }
 
-async function handleSaveFileAs(): Promise<void> {
+async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
   try {
     const project = store.getProject();
+    // Feature 016 (T016 → T020 passthrough): the FR-014 discard confirmation may
+    // arrive with a preselected format ("Salvar como .fwc") so the flow never
+    // re-asks it. The full "always ask format + destination" rewrite (FR-007)
+    // lands in T020; for now the preselection only seeds the suggested name.
     const suggestedName = buildSaveFilename(
       project.title,
-      currentSaveFormat ?? 'fw'
+      preselectedFormat ?? currentSaveFormat ?? 'fw'
     );
     const winWithPicker = window as unknown as {
       showSaveFilePicker?: (opts: {
