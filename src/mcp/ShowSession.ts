@@ -531,7 +531,15 @@ export class McpShowSession {
   }
 
   public isUntouchedEmptyDraft(): boolean {
-    return this.revision === 0 && this.store.getProject().cues.length === 0;
+    // Feature 016: a music-only show (stash items/audio blocks) is NOT an
+    // empty draft — otherwise the bridge would overwrite it as disposable.
+    const project = this.store.getProject();
+    return (
+      this.revision === 0 &&
+      project.cues.length === 0 &&
+      (project.audioAssets?.length ?? 0) === 0 &&
+      (project.audioCues?.length ?? 0) === 0
+    );
   }
 
   public bumpRevision(source: MutationSource = 'mcp'): number {
@@ -545,8 +553,14 @@ export class McpShowSession {
     this.store.markSaved();
   }
 
-  public loadProjectFromDisk(project: ShowProject, filePath: string): number {
-    this.store.loadProject(project);
+  public loadProjectFromDisk(
+    project: ShowProject,
+    filePath: string,
+    audioBlobs?: ReadonlyMap<string, Uint8Array>
+  ): number {
+    // Feature 016 (FR-017): forward decoded audio blobs so opening a `.fwc`
+    // (or legacy `.fw` with embedded audio) restores the stash content.
+    this.store.loadProject(project, audioBlobs);
     this.lastSavedPath = filePath;
     return this.bumpRevision('mcp');
   }
@@ -556,8 +570,19 @@ export class McpShowSession {
     return this.bumpRevision('browser');
   }
 
+  /** Full package WITH audio blobs — explicit use only (never the SSE bridge). */
   public encodeToFwBase64(): string {
     const buf = encodeFwFile(this.store.getProject(), this.store.getAudioBlobs());
+    return Buffer.from(buf).toString('base64');
+  }
+
+  /**
+   * Feature 016 (live-bridge contract §4): LIGHT package WITHOUT audio blob
+   * bytes — the only encoding allowed in `syncToBrowser()` SSE events. Audio
+   * crosses the bridge through the binary channel (`/audio-blob`) instead.
+   */
+  public encodeToFwBase64Light(): string {
+    const buf = encodeFwFile(this.store.getProject());
     return Buffer.from(buf).toString('base64');
   }
 

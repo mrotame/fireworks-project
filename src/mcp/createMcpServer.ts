@@ -87,6 +87,7 @@ export function createPyroLabMcpServer(
             inspectShow(session.getProject(), {
               sourceFilePath: session.lastSavedPath,
               isDirty: session.isDirty(),
+              audioBlobs: session.store.getAudioBlobs(),
             }),
             null,
             2
@@ -231,6 +232,7 @@ export function createPyroLabMcpServer(
         const show = inspectShow(session.getProject(), {
           sourceFilePath: session.lastSavedPath,
           isDirty: session.isDirty(),
+          audioBlobs: session.store.getAudioBlobs(),
         });
         return formatMcpJsonResult({ revision, show });
       } catch (err) {
@@ -242,11 +244,11 @@ export function createPyroLabMcpServer(
   server.registerTool(
     'open_fw_show',
     {
-      title: 'Abrir Show .fw',
+      title: 'Abrir Show .fw/.fwc',
       description:
-        'Lê um arquivo .fw (v1 a v9) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera, profundidades de projeto/camadas, aba ativa e seleção múltipla) e retorna o resumo completo.',
+        'Lê um arquivo .fw ou .fwc (v1 a v9) existente no disco, valida extensão e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera, profundidades de projeto/camadas, aba ativa, seleção múltipla e, quando presentes, os bytes de áudio do stash) e retorna o resumo completo. Arquivos .fwc são completos/autocontidos; .fw legados com áudio embutido também restauram o conteúdo.',
       inputSchema: {
-        filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw existente'),
+        filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw/.fwc existente'),
       },
     },
     async ({ filePath }) => {
@@ -254,11 +256,13 @@ export function createPyroLabMcpServer(
         const loaded = await readFwFileFromDisk(filePath);
         const revision = session.loadProjectFromDisk(
           loaded.project,
-          loaded.filePath
+          loaded.filePath,
+          loaded.audioBlobs
         );
         const show = inspectShow(session.getProject(), {
           sourceFilePath: loaded.filePath,
           isDirty: session.isDirty(),
+          audioBlobs: session.store.getAudioBlobs(),
         });
         return formatMcpJsonResult({
           revision,
@@ -274,25 +278,38 @@ export function createPyroLabMcpServer(
   server.registerTool(
     'save_fw_show',
     {
-      title: 'Salvar Show em Arquivo .fw',
+      title: 'Salvar Show em Arquivo .fw/.fwc',
       description:
-        'Salva o rascunho ativo em um arquivo nativo .fw v9 (com cenário 3D, câmera, profundidade de disparo e de explosão do projeto e por camada em cm 1:10, escala manual de explosão por fogo, seeds, cores livres, trajetória/balanço, aba ativa e seleção múltipla). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
+        'Salva o rascunho ativo em um arquivo nativo .fw (LEVE — metadados sem bytes de áudio) ou .fwc (COMPLETO/autocontido — embute os bytes do stash quando o destino termina em .fwc), v9, com cenário 3D, câmera, profundidade de disparo e de explosão do projeto e por camada em cm 1:10, escala manual de explosão por fogo, seeds, cores livres, trajetória/balanço, aba ativa, seleção múltipla e áudio. REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar (e qual formato — .fw leve ou .fwc completo) antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente. Sobrescrever um .fw existente que contém áudio embutido exige confirmAudioDiscard=true (as músicas sairiam do arquivo — prefira destino .fwc); salvar .fwc com itens do stash sem conteúdo exige allowIncompleteAudio=true.',
       inputSchema: {
         filePath: z
           .string()
-          .describe('Caminho explícito de destino terminando obrigatoriamente em ".fw"'),
+          .describe('Caminho explícito de destino terminando obrigatoriamente em ".fw" (leve) ou ".fwc" (completo, autocontido)'),
         overwrite: z
           .boolean()
           .optional()
           .describe('Padrão false. Só informe true após confirmação explícita do usuário para substituir arquivo existente.'),
+        confirmAudioDiscard: z
+          .boolean()
+          .optional()
+          .describe('Padrão false. Obrigatório true para sobrescrever um .fw existente QUE CONTENHA áudio embutido no formato leve (as músicas serão descartadas do arquivo; prefira salvar em .fwc).'),
+        allowIncompleteAudio: z
+          .boolean()
+          .optional()
+          .describe('Padrão false. Obrigatório true para gravar um .fwc quando há itens do stash sem conteúdo (pendentes); reimportar os originais é o recomendado.'),
       },
     },
-    async ({ filePath, overwrite }) => {
+    async ({ filePath, overwrite, confirmAudioDiscard, allowIncompleteAudio }) => {
       try {
         const saved = await saveFwFileToDisk(
           session.getProject(),
           filePath,
-          Boolean(overwrite)
+          Boolean(overwrite),
+          session.store.getAudioBlobs(),
+          {
+            confirmAudioDiscard: Boolean(confirmAudioDiscard),
+            allowIncompleteAudio: Boolean(allowIncompleteAudio),
+          }
         );
         session.markSaved(saved.filePath);
         const project = session.getProject();
@@ -1151,6 +1168,7 @@ export function createPyroLabMcpServer(
           fromSec: args.fromSec,
           toSec: args.toSec,
           limit: args.limit,
+          audioBlobs: session.store.getAudioBlobs(),
         });
         return formatMcpJsonResult(summary);
       } catch (err) {
