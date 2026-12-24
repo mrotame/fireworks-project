@@ -1,8 +1,9 @@
 import * as http from 'node:http';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LiveBridgeServer } from '../../src/mcp/LiveBridgeServer';
 import { McpShowSession } from '../../src/mcp/ShowSession';
-import { encodeFwFile } from '../../src/show/FwFormat';
+import { decodeFwFileWithBlobs, encodeFwFile } from '../../src/show/FwFormat';
 import { ShowStore } from '../../src/show/ShowStore';
 
 interface ParsedSseEvent {
@@ -126,6 +127,39 @@ async function postJson(
   });
   const json = (await res.json()) as Record<string, unknown>;
   return { status: res.status, json };
+}
+
+// ---------------------------------------------------------------------------
+// Feature 016 (T025 RED) — helpers for the binary audio channel tests.
+// MUST FAIL until T031a/T031b implement POST/GET /audio-blob, the CORS header
+// release, /state manifest reconciliation + knownBlobHashes and the LIGHT
+// syncToBrowser (contracts/live-bridge-binary.md §2–§4, §7).
+// ---------------------------------------------------------------------------
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(Buffer.from(bytes)).digest('hex');
+}
+
+function buildAudioBytes(seed: number, length = 1024): Uint8Array {
+  return new Uint8Array(length).fill(seed);
+}
+
+async function postAudioBlob(
+  port: number,
+  token: string | null,
+  hash: string | null,
+  body: Uint8Array
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/octet-stream',
+  };
+  if (token) headers['X-PyroLab-Token'] = token;
+  if (hash !== null) headers['X-PyroLab-Blob-Hash'] = hash;
+  return fetch(`http://127.0.0.1:${port}/audio-blob`, {
+    method: 'POST',
+    headers,
+    body: Buffer.from(body),
+  });
 }
 
 describe('LiveBridgeServer (127.0.0.1 loopback HTTP+SSE)', () => {
@@ -335,6 +369,241 @@ describe('LiveBridgeServer (127.0.0.1 loopback HTTP+SSE)', () => {
       ).rejects.toMatchObject({
         code: 'PLAY_SHOW_ACTIVE',
       });
+    } finally {
+      sse.close();
+    }
+  });
+
+  // -----------------------------------------------------------------------
+  // Feature 016 (T025 RED) — canal binário de áudio (contracts §2, §6, §7).
+  // Estes testes FALHAM até T031a/T031b implementarem POST/GET /audio-blob,
+  // a liberação do header CORS, a reconciliação de /state com knownBlobHashes
+  // e o syncToBrowser LEVE + audioManifest.
+  // -----------------------------------------------------------------------
+
+  it('Feature 016 (T025): POST /audio-blob exige auth e hash SHA-256 válido; limite generoso (> 2 MB)', async () => {
+    const { port, pairingCode } = bridge.getStatus();
+    const bytes = buildAudioBytes(7, 2048);
+    const hash = sha256Hex(bytes);
+
+    // Sem token ⇒ 401 (auth idêntica ao restante da ponte).
+    const noToken = await postAudioBlob(port, null, hash, bytes);
+    expect(noToken.status).toBe(401);
+
+    // Header ausente/vazio/inválido ⇒ recusa 4xx.
+    const missingHash = await postAudioBlob(port, pairingCode, null, bytes);
+    expect(missingHash.status).toBeGreaterThanOrEqual(400);
+    expect(missingHash.status).toBeLessThan(500);
+
+    const emptyHash = await postAudioBlob(port, pairingCode, '', bytes);
+    expect(emptyHash.status).toBeGreaterThanOrEqual(400);
+    expect(emptyHash.status).toBeLessThan(500);
+
+    const badHash = await postAudioBlob(port, pairingCode, 'nao-e-sha256', bytes);
+    expect(badHash.status).toBeGreaterThanOrEqual(400);
+    expect(badHash.status).toBeLessThan(500);
+
+    // Upload válido ⇒ 200 (staging transitório aguardando o próximo /state).
+    const ok = await postAudioBlob(port, pairingCode, hash, bytes);
+    expect(ok.status).toBe(200);
+    const okJson = (await ok.json()) as { ok?: boolean };
+    expect(okJson.ok).toBe(true);
+
+    // Limite PRÓPRIO generoso: NÃO o MAX_BODY_BYTES de 2 MB do JSON de controle.
+    const bigBytes = buildAudioBytes(3, 3 * 1024 * 1024);
+    const bigHash = sha256Hex(bigBytes);
+    const big = await postAudioBlob(port, pairingCode, bigHash, bigBytes);
+    expect(big.status).toBe(200);
+
+    // GET devolve os bytes exatos (octet-stream) — somente com auth.
+    const got = await fetch(`http://127.0.0.1:${port}/audio-blob/${hash}`, {
+      headers: { 'X-PyroLab-Token': pairingCode },
+    });
+    expect(got.status).toBe(200);
+    expect((got.headers.get('content-type') ?? '').toLowerCase()).toContain(
+      'octet-stream'
+    );
+    const gotBytes = new Uint8Array(await got.arrayBuffer());
+    expect(Buffer.from(gotBytes).equals(Buffer.from(bytes))).toBe(true);
+
+    const gotNoToken = await fetch(`http://127.0.0.1:${port}/audio-blob/${hash}`);
+    expect(gotNoToken.status).toBe(401);
+
+    // Hash desconhecido ⇒ 404.
+    const unknownHash = sha256Hex(buildAudioBytes(99, 8));
+    const missing = await fetch(`http://127.0.0.1:${port}/audio-blob/${unknownHash}`, {
+      headers: { 'X-PyroLab-Token': pairingCode },
+    });
+    expect(missing.status).toBe(404);
+  });
+
+  it('Feature 016 (T025): preflight OPTIONS libera X-PyroLab-Blob-Hash em Access-Control-Allow-Headers', async () => {
+    const { port } = bridge.getStatus();
+    const res = await fetch(`http://127.0.0.1:${port}/audio-blob`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://localhost:5173',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers':
+          'content-type, x-pyrolab-token, x-pyrolab-blob-hash',
+      },
+    });
+    expect(res.status).toBe(204);
+    const allowHeaders = (res.headers.get('access-control-allow-headers') ?? '').toLowerCase();
+    expect(allowHeaders).toContain('x-pyrolab-blob-hash');
+  });
+
+  it('Feature 016 (T025): /state reconcilia audioManifest com os blob-fw-* do decode e devolve knownBlobHashes', async () => {
+    const { port, pairingCode } = bridge.getStatus();
+
+    // Bytes enviados ANTES do /state ficam em staging aguardando a associação.
+    const bytes = buildAudioBytes(11, 4096);
+    const hash = sha256Hex(bytes);
+    const staged = await postAudioBlob(port, pairingCode, hash, bytes);
+    expect(staged.status).toBe(200);
+
+    // Projeto LEVE do navegador: metadados do asset presentes, bytes fora.
+    const remoteStore = new ShowStore();
+    remoteStore.setTitle('Show com música');
+    const imported = remoteStore.importAudioAsset({
+      name: 'trilha.wav',
+      format: 'wav',
+      durationSec: 2,
+      bytes,
+    });
+    if (!imported.ok) throw new Error('import local falhou');
+    const assetId = imported.asset!.id;
+    const lightB64 = Buffer.from(encodeFwFile(remoteStore.getProject())).toString('base64');
+
+    const stateRes = await postJson(port, '/state', pairingCode, {
+      reason: 'manual_edit',
+      fwBase64: lightB64,
+      mode: 'builder',
+      playbackState: 'stopped',
+      playheadSec: 0,
+      isDirty: true,
+      audioUnlocked: true,
+      includeProject: true,
+      audioManifest: [{ assetId, blobHash: hash, byteLength: bytes.length }],
+    });
+    expect(stateRes.status).toBe(200);
+
+    // Resposta do /state ganha knownBlobHashes (registro vivo + staging).
+    const known = stateRes.json.knownBlobHashes;
+    expect(Array.isArray(known)).toBe(true);
+    expect(known as string[]).toContain(hash);
+
+    // Reconciliação: bytes do staging ligados ao blob-fw-* regenerado pelo decode.
+    const decodedAsset = session.getProject().audioAssets?.[0];
+    expect(decodedAsset?.name).toBe('trilha.wav');
+    const registered = session.store.getAudioBlob(decodedAsset!.blobId);
+    expect(registered).not.toBeNull();
+    expect(Buffer.from(registered!).equals(Buffer.from(bytes))).toBe(true);
+  });
+
+  it('Feature 016 (T025): reconexão/nova pareagem nunca apaga áudio já importado na ShowSession', async () => {
+    const { port, pairingCode } = bridge.getStatus();
+
+    // Áudio importado direto na sessão (ex.: via manage_audio) ANTES de qualquer aba.
+    const bytes = buildAudioBytes(23, 3072);
+    const hash = sha256Hex(bytes);
+    const imported = session.store.importAudioAsset({
+      name: 'importada-mcp.wav',
+      format: 'wav',
+      durationSec: 1.5,
+      bytes,
+    });
+    if (!imported.ok) throw new Error('import inicial falhou');
+    const blobId = imported.asset!.blobId;
+
+    // Aba 1 conecta e é substituída pela aba 2 (session_replaced).
+    const sse1 = await openSseStream(port, pairingCode);
+    await sse1.waitForEvent('connected');
+    sse1.close();
+    const sse2 = await openSseStream(port, pairingCode);
+    try {
+      await sse2.waitForEvent('connected');
+
+      // /state de status NÃO apaga o registro vivo de áudio.
+      const stateRes = await postJson(port, '/state', pairingCode, {
+        reason: 'status',
+        mode: 'builder',
+        playbackState: 'stopped',
+        playheadSec: 0,
+        isDirty: false,
+        audioUnlocked: true,
+        includeProject: false,
+      });
+      expect(stateRes.status).toBe(200);
+      const known = stateRes.json.knownBlobHashes as string[] | undefined;
+      expect(Array.isArray(known)).toBe(true);
+      expect(known!).toContain(hash);
+
+      // O áudio continua íntegro na ShowSession após a troca de aba...
+      const stillThere = session.store.getAudioBlob(blobId);
+      expect(stillThere).not.toBeNull();
+      expect(Buffer.from(stillThere!).equals(Buffer.from(bytes))).toBe(true);
+
+      // ...e continua servível pelo canal binário (fonte única da verdade: store).
+      const got = await fetch(`http://127.0.0.1:${port}/audio-blob/${hash}`, {
+        headers: { 'X-PyroLab-Token': pairingCode },
+      });
+      expect(got.status).toBe(200);
+    } finally {
+      sse2.close();
+    }
+  });
+
+  it('Feature 016 (T025): syncToBrowser envia fwBase64 LEVE (zero bytes de áudio no SSE) + audioManifest', async () => {
+    session.createShow({ title: 'Show com trilha', durationSec: 30 });
+    const bytes = buildAudioBytes(31, 5120);
+    const hash = sha256Hex(bytes);
+    const imported = session.store.importAudioAsset({
+      name: 'trilha.wav',
+      format: 'wav',
+      durationSec: 2.5,
+      bytes,
+    });
+    if (!imported.ok) throw new Error('import falhou');
+    const assetId = imported.asset!.id;
+
+    const { port, pairingCode } = bridge.getStatus();
+    const sse = await openSseStream(port, pairingCode);
+    try {
+      await sse.waitForEvent('connected');
+      const syncPromise = bridge.syncToBrowser('Trilha pronta');
+      // Evita unhandled rejection caso um assert falhe antes do ack.
+      syncPromise.catch(() => {});
+      const ev = await sse.waitForEvent('show_update');
+
+      // Manifest com o hash real do asset (bytes > 0 no servidor).
+      const manifest = ev.data.audioManifest as
+        | Array<{ assetId: string; blobHash: string; byteLength: number }>
+        | undefined;
+      expect(Array.isArray(manifest)).toBe(true);
+      expect(manifest).toContainEqual(
+        expect.objectContaining({ assetId, blobHash: hash, byteLength: bytes.length })
+      );
+
+      // fwBase64 LEVE: o decode NÃO pode trazer os bytes de áudio no SSE.
+      const raw = Buffer.from(String(ev.data.fwBase64), 'base64');
+      const decoded = decodeFwFileWithBlobs(
+        raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer
+      );
+      const decodedAsset = decoded.project.audioAssets?.find((a) => a.id === assetId);
+      expect(decodedAsset).toBeDefined();
+      const embedded = decoded.audioBlobs.get(decodedAsset!.blobId);
+      expect(embedded ? embedded.byteLength : 0).toBe(0);
+
+      await postJson(port, '/ack', pairingCode, {
+        requestId: ev.data.requestId,
+        status: 'applied',
+        reason: null,
+        mode: 'builder',
+        playbackState: 'stopped',
+        playheadSec: 0,
+      });
+      await expect(syncPromise).resolves.toMatchObject({ synced: true });
     } finally {
       sse.close();
     }
