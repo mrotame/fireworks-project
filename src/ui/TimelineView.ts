@@ -362,8 +362,10 @@ export class TimelineView {
           effectiveCm: burstResolved!.effectiveCm,
         }
       : resolveLayerLaunchDepth(project, layer);
+    // Burst: "Própria" only for the layer's own override; inheriting a fixed project
+    // value shows the inherit badge with the effective cm (parity with launch popover).
     const isFixed = isBurst
-      ? burstResolved!.source !== 'launch-plane'
+      ? burstResolved!.source === 'layer'
       : resolved.mode === 'fixed';
     const zone = describeLaunchDepthZone(resolved.effectiveCm, scenario);
     const landmarks = LAUNCH_DEPTH_LANDMARKS.filter(
@@ -385,9 +387,11 @@ export class TimelineView {
         <span class="ldp-badge ${isFixed ? 'is-fixed' : 'is-inherit'}">${
           isFixed
             ? `Própria · ${formatLaunchDepthCm(resolved.effectiveCm)}`
-            : isBurst
-              ? `Automática · no plano de partida`
-              : `Herdando · ${formatLaunchDepthCm(resolved.effectiveCm)}`
+            : isBurst && burstResolved?.source === 'project'
+              ? `Herdando · ${formatLaunchDepthCm(resolved.effectiveCm)}`
+              : isBurst
+                ? `Automática · no plano de partida`
+                : `Herdando · ${formatLaunchDepthCm(resolved.effectiveCm)}`
         }</span>
       </div>
       <div class="ldp-sub">Zona: <strong>${zone}</strong> · Escala 1:10 (${LAUNCH_DEPTH_LIMITS.MIN_CM}–${LAUNCH_DEPTH_LIMITS.MAX_CM} cm)</div>
@@ -1718,20 +1722,23 @@ export class TimelineView {
       >${depthChipLabel}</button>`;
 
     // Feature 015 (T012): per-layer burst depth chip — same gate as the launch chip
-    // (audio layers never render it); shows own override in cm or inheritance.
+    // (audio layers never render it). `is-fixed` marks the layer's OWN override only;
+    // inheriting a fixed project value keeps the inherit look (parity with launch chip).
     const burstResolved = resolveLayerBurstDepth(project, layer);
-    const burstIsFixed = burstResolved.source !== 'launch-plane';
-    const burstChipLabel = burstIsFixed
+    const burstIsOwn = burstResolved.source === 'layer';
+    const burstChipLabel = burstIsOwn
       ? `${burstResolved.effectiveCm}cm`
       : 'Exp.Proj.';
-    const burstChipTitle = burstIsFixed
+    const burstChipTitle = burstIsOwn
       ? `Profundidade de explosão própria da camada: ${formatLaunchDepthCm(burstResolved.effectiveCm)} — clique para editar ou arrastar no palco`
-      : `Detonação automática no plano de partida (${formatLaunchDepthCm(burstResolved.effectiveCm)}) — clique para personalizar esta camada`;
+      : burstResolved.source === 'project'
+        ? `Herdando profundidade de explosão do projeto (${formatLaunchDepthCm(burstResolved.effectiveCm)}) — clique para personalizar esta camada`
+        : `Detonação automática no plano de partida (${formatLaunchDepthCm(burstResolved.effectiveCm)}) — clique para personalizar esta camada`;
     const burstBtnHtml = isAudio
       ? ''
       : `<button
         type="button"
-        class="tl-layer-burst-depth-btn${burstIsFixed ? ' is-fixed' : ''}"
+        class="tl-layer-burst-depth-btn${burstIsOwn ? ' is-fixed' : ''}"
         title="${escapeHtml(burstChipTitle)}"
         aria-label="Explosão da camada ${escapeHtml(layer.name)}: ${escapeHtml(burstChipLabel)}"
       >${burstChipLabel}</button>`;
