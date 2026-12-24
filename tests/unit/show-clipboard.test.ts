@@ -1038,3 +1038,114 @@ describe('ShowStore — colagem "audio-cues" exige asset por nome no stash (T014
     expect(store.getProject().audioCues ?? []).toHaveLength(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Feature 015 (T022) — envelope 'cues' com explosionScalePct + preservação
+// Contract: specs/015-burst-depth-explosion-scale/data-model.md §5.2
+// ---------------------------------------------------------------------------
+
+describe('ShowClipboard — explosionScalePct no envelope "cues" (feature 015 / T022)', () => {
+  it('roundtrips optional explosionScalePct faithfully (padrão dos campos trajectory)', () => {
+    const cue = makeCue({ explosionScalePct: 137 });
+    const result = parseClipboardText(serializeCuesToClipboard([cue]));
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'cues') return;
+    expect(result.envelope.cues[0]).toMatchObject({ explosionScalePct: 137 });
+  });
+
+  it('omits explosionScalePct when absent (auto => 100% por resolução)', () => {
+    const text = serializeCuesToClipboard([makeCue()]);
+    expect(text).not.toContain('explosionScalePct');
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(
+      result.envelope.format === 'cues' &&
+        result.envelope.cues[0].explosionScalePct
+    ).toBeUndefined();
+  });
+
+  it('rejects out-of-range explosionScalePct atomically with an actionable message (sem clamp silencioso)', () => {
+    for (const value of [
+      SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT - 1,
+      SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT + 1,
+      0,
+      -50,
+      1000,
+    ]) {
+      const result = parseClipboardText(
+        envelopeJson([validCueRaw({ explosionScalePct: value })])
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('INVALID_CUE');
+      expect(result.detail?.field).toBe('explosionScalePct');
+      // Mensagem acionável cita a faixa segura 25..400
+      expect(result.message).toMatch(/25/);
+      expect(result.message).toMatch(/400/);
+    }
+  });
+
+  it('rejects non-finite explosionScalePct (NaN/Infinity/strings)', () => {
+    for (const value of ['abc', Number.NaN, Number.POSITIVE_INFINITY]) {
+      const result = parseClipboardText(
+        envelopeJson([validCueRaw({ explosionScalePct: value })])
+      );
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('INVALID_CUE');
+      expect(result.detail?.field).toBe('explosionScalePct');
+    }
+  });
+
+  it('is ATOMIC: um cue com escala inválida recusa o payload inteiro', () => {
+    const result = parseClipboardText(
+      envelopeJson([
+        validCueRaw({ startTime: 1.0 }),
+        validCueRaw({ id: 'ignored', startTime: 2.0, explosionScalePct: 999 }),
+        validCueRaw({ startTime: 3.0 }),
+      ])
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toBe('INVALID_CUE');
+  });
+
+  it('accepts boundary scales 25 and 400', () => {
+    const result = parseClipboardText(
+      envelopeJson([
+        validCueRaw({ explosionScalePct: SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT }),
+        validCueRaw({ startTime: 2.0, explosionScalePct: SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT }),
+      ])
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const cues = result.envelope.format === 'cues' ? result.envelope.cues : [];
+    expect(cues[0]).toMatchObject({
+      explosionScalePct: SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT,
+    });
+    expect(cues[1]).toMatchObject({
+      explosionScalePct: SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT,
+    });
+  });
+
+  it('carries explosionScalePct inside the "layer" format too (validação compartilhada)', () => {
+    const layer = makeLayer();
+    const tracks = [makeTrack()];
+    const cues = [makeCue({ id: 'cue-a', trackId: 'track-1', explosionScalePct: 250 })];
+    const text = serializeLayerToClipboard(layer, tracks, cues);
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'layer') return;
+    expect(result.envelope.layer.cues[0]).toMatchObject({ explosionScalePct: 250 });
+
+    // Valor inválido dentro de layer => recusa atômica (mesma tabela)
+    const badText = serializeLayerToClipboard(
+      makeLayer(),
+      [makeTrack()],
+      [makeCue({ id: 'cue-a', trackId: 'track-1', explosionScalePct: 500 })]
+    );
+    const badResult = parseClipboardText(badText);
+    expect(badResult.ok).toBe(false);
+  });
+});

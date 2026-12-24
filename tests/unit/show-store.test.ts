@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveCueTiming } from '../../src/show/FireworkTiming';
-import { serializeLayerToClipboard } from '../../src/show/ShowClipboard';
+import { serializeCuesToClipboard, serializeLayerToClipboard } from '../../src/show/ShowClipboard';
 import {
   ShowStore,
   cloneShowProject,
@@ -9,7 +9,22 @@ import {
   snapTime,
 } from '../../src/show/ShowStore';
 import { SHOW_LIMITS } from '../../src/show/ShowTypes';
+import type { ShowCue } from '../../src/show/ShowTypes';
 import { UndoHistory, buildUndoRestorePatch } from '../../src/show/UndoHistory';
+
+function makeCue(overrides: Partial<ShowCue> = {}): ShowCue {
+  return {
+    id: 'cue-1',
+    trackId: 'track-1',
+    type: 'peony',
+    colorPalette: 'gold',
+    seed: 42,
+    startTime: 2.5,
+    x: 0.5,
+    y: 0.3,
+    ...overrides,
+  };
+}
 
 describe('ShowStore', () => {
   it('initializes with 1 layer (Camada 1), 1 track (Faixa 1), and canonical defaults', () => {
@@ -1788,5 +1803,99 @@ describe('ShowStore burst depth cascade & explosion scale (feature 015 — T005/
     const cloned = cloneShowProject(p);
     expect(cloned.settings.burstDepthCm).toBe(1200);
     expect(cloned.layers[0].burstDepthCm).toBe(3400);
+  });
+});
+
+describe('ShowStore — preservação de escala/burst em duplicação e movimento (feature 015 / T022)', () => {
+  it('duplicateCue preserva explosionScalePct do original', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const cue = store.addCue({
+      trackId: t1,
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 1.0,
+      explosionScalePct: 175,
+    })!;
+    const dup = store.duplicateCue(cue.id)!;
+    expect(dup.explosionScalePct).toBe(175);
+    // Seed continua renovada (comportamento existente inalterado)
+    expect(dup.seed).not.toBe(cue.seed);
+  });
+
+  it('duplicateCues preserva a escala de cada original', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const a = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 1.0, explosionScalePct: 300 })!;
+    const b = store.addCue({ trackId: t1, type: 'ring', colorPalette: 'gold', startTime: 6.0 })!;
+    const created = store.duplicateCues([a.id, b.id]);
+    expect(created).toHaveLength(2);
+    expect(created[0].explosionScalePct).toBe(300);
+    expect(created[1].explosionScalePct).toBeUndefined();
+  });
+
+  it('pasteCuesEnvelope carrega a escala do envelope para os cues colados', () => {
+    const store = new ShowStore();
+    const text = serializeCuesToClipboard([
+      makeCue({ id: 'cue-x', trackId: 'track-1', startTime: 1.0, explosionScalePct: 220 }),
+    ]);
+    const result = store.pasteCuesEnvelope(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.cues[0].explosionScalePct).toBe(220);
+  });
+
+  it('mover cue para outra camada NÃO toca a escala (FR-018/Q5 — herança por resolução)', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const cue = store.addCue({
+      trackId: t1,
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 1.0,
+      explosionScalePct: 137,
+    })!;
+    const l2 = store.addLayer('Camada 2')!;
+    const t2 = store
+      .getProject()
+      .tracks.find((t) => t.layerId === l2.layer.id)!.id;
+
+    // Profundidade de explosão efetiva ANTES: auto (sem override em lugar nenhum)
+    expect(store.getEffectiveCueBurstDepth(cue.id)?.source).toBe('launch-plane');
+
+    store.setLayerBurstDepth(l2.layer.id, 4200);
+    // Move para a faixa da camada 2 via patch de trackId (padrão moveCueNonOverlapping)
+    const moved = store.moveCueNonOverlapping(cue.id, t2, cue.startTime);
+    expect(moved).not.toBeNull();
+    const after = store.getProject().cues.find((c) => c.id === cue.id)!;
+    expect(after.trackId).toBe(t2);
+    // Escala intocada — o campo permanece exatamente como estava
+    expect(after.explosionScalePct).toBe(137);
+    // E a profundidade efetiva passa a ser a da nova camada por resolução
+    expect(store.getEffectiveCueBurstDepth(cue.id)?.source).toBe('layer');
+    expect(store.getEffectiveCueBurstDepth(cue.id)?.effectiveCm).toBe(4200);
+  });
+
+  it('duplicateLayer preserva burstDepthCm da camada original', () => {
+    const store = new ShowStore();
+    const l1 = store.getProject().layers[0].id;
+    store.setLayerBurstDepth(l1, 2800);
+    const clone = store.duplicateLayer(l1)!;
+    expect(clone.burstDepthCm).toBe(2800);
+    // E o clone resolve a mesma profundidade de explosão efetiva
+    expect(store.getEffectiveLayerBurstDepth(clone.id)).toMatchObject({
+      mode: 'fixed',
+      source: 'layer',
+      effectiveCm: 2800,
+    });
+  });
+
+  it('duplicateLayer nunca copia burstDepthCm para camadas de áudio (invariante de tipo)', () => {
+    const store = new ShowStore();
+    const audio = store.addLayer('Trilha', { kind: 'audio' })!;
+    expect(audio.layer.burstDepthCm).toBeUndefined();
+    const clone = store.duplicateLayer(audio.layer.id)!;
+    expect(clone.kind).toBe('audio');
+    expect(clone.burstDepthCm).toBeUndefined();
   });
 });

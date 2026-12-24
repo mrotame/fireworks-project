@@ -1346,4 +1346,201 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(inspected.layers.find((l) => l.id === createdLayer.id)?.kind).toBe('audio');
     expect(inspected.layers.find((l) => l.id === dupLayer.id)?.kind).toBe('audio');
   });
+
+  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (18 tools)', async () => {
+    const tools = await client.listTools();
+    expect(tools.tools).toHaveLength(18);
+
+    // 1. Catalog exposes both new ranges alongside launchDepthCm
+    const catalog = parseToolJson(
+      await client.callTool({ name: 'get_pyrolab_catalog', arguments: {} })
+    );
+    const limits = catalog.limits as {
+      burstDepthRange: { min: number; max: number; step: number; note: string };
+      explosionScaleRange: { min: number; max: number; default: number };
+    };
+    expect(limits.burstDepthRange).toMatchObject({ min: 250, max: 100000, step: 10 });
+    expect(typeof limits.burstDepthRange.note).toBe('string');
+    expect(limits.explosionScaleRange).toMatchObject({ min: 25, max: 400, default: 100 });
+
+    // 2. create_show with project burstDepthCm = 2000 resolves fixed at project level
+    const created = parseToolJson(
+      await client.callTool({
+        name: 'create_show',
+        arguments: {
+          title: 'Show Explosão 015',
+          durationSec: 30,
+          settings: { burstDepthCm: 2000 },
+          initialLayers: ['Base'],
+        },
+      })
+    );
+    const createdShow = created.show as {
+      burstDepth: { mode: string; configuredCm: number | null; effectiveCm?: number };
+      layers: Array<{ id: string; name: string; burstDepth: { mode: string; source: string; effectiveCm: number } }>;
+    };
+    expect(createdShow.burstDepth).toMatchObject({ mode: 'fixed', configuredCm: 2000, effectiveCm: 2000 });
+    expect(createdShow.layers[0].burstDepth).toMatchObject({ mode: 'fixed', source: 'project', effectiveCm: 2000 });
+
+    // 3. Layer with its own burst depth via create; set_burst_depth; null resets to inherit
+    const createdLayerRes = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: { action: 'create', name: 'Alto-Fogo', burstDepthCm: 3200 },
+      })
+    );
+    const l2Id = (createdLayerRes.layer as { id: string }).id;
+    expect(createdLayerRes.burstDepth).toMatchObject({ mode: 'fixed', source: 'layer', effectiveCm: 3200 });
+
+    const updLayerRes = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: { action: 'set_burst_depth', layerId: l2Id, burstDepthCm: 1400 },
+      })
+    );
+    expect(updLayerRes.burstDepth).toMatchObject({ mode: 'fixed', source: 'layer', effectiveCm: 1400 });
+
+    const resetLayerRes = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: { action: 'set_burst_depth', layerId: l2Id, burstDepthCm: null },
+      })
+    );
+    expect(resetLayerRes.burstDepth).toMatchObject({ mode: 'fixed', source: 'project', effectiveCm: 2000 });
+
+    // 4. Audio layers refuse burst depth (pt-BR guard mirroring launch-depth guard)
+    const audioRes = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: { action: 'create', name: 'Trilha', kind: 'audio' },
+      })
+    );
+    const audioId = (audioRes.layer as { id: string }).id;
+
+    const badAudioDepth = await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'set_burst_depth', layerId: audioId, burstDepthCm: 1500 },
+    });
+    expect(badAudioDepth.isError).toBe(true);
+    const badAudioJson = JSON.stringify(parseToolJson(badAudioDepth));
+    expect(badAudioJson).toContain('explosão');
+    expect(badAudioJson).toContain('camadas de áudio');
+
+    const badAudioCreate = await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'create', name: 'Trilha2', kind: 'audio', burstDepthCm: 1500 },
+    });
+    expect(badAudioCreate.isError).toBe(true);
+
+    // 5. Out-of-range burst depth is refused with an actionable error (no silent clamp at the MCP edge)
+    const badProjDepth = await client.callTool({
+      name: 'update_show_settings',
+      arguments: { burstDepthCm: 100 },
+    });
+    expect(badProjDepth.isError).toBe(true);
+    expect(parseToolJson(badProjDepth).code).toBe('INVALID_INPUT');
+
+    const badLayerDepth = await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'set_burst_depth', layerId: l2Id, burstDepthCm: 150000 },
+    });
+    expect(badLayerDepth.isError).toBe(true);
+    expect(parseToolJson(badLayerDepth).code).toBe('INVALID_INPUT');
+
+    // 6. add_cues carries explosionScalePct; out-of-range is refused citing the range
+    const added = parseToolJson(
+      await client.callTool({
+        name: 'add_cues',
+        arguments: {
+          layerId: l2Id,
+          cues: [
+            { type: 'peony', colorPalette: 'gold', startTime: 1.0, x: 0.5, y: 0.3, explosionScalePct: 137 },
+          ],
+        },
+      })
+    );
+    expect(added.createdCount).toBe(1);
+
+    const badScale = await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        layerId: l2Id,
+        cues: [{ type: 'peony', colorPalette: 'gold', startTime: 5.0, x: 0.5, y: 0.3, explosionScalePct: 500 }],
+      },
+    });
+    expect(badScale.isError).toBe(true);
+    const badScaleJson = JSON.stringify(parseToolJson(badScale));
+    expect(badScaleJson).toContain('25');
+    expect(badScaleJson).toContain('400');
+
+    // 7. inspect_show reports per-cue effective scale (137) and resolved depths
+    const inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: { includeCues: true } })
+    ) as {
+      burstDepth: { mode: string; effectiveCm?: number };
+      layers: Array<{ id: string; burstDepth: { source: string; effectiveCm: number } }>;
+      cues: Array<{ id: string; layerId: string; explosionScalePct: number }>;
+    };
+    expect(inspected.burstDepth).toMatchObject({ mode: 'fixed', effectiveCm: 2000 });
+    const scaleCue = inspected.cues.find((c) => c.layerId === l2Id);
+    expect(scaleCue?.explosionScalePct).toBe(137);
+
+    // update_cues null restores automatic (=> 100% effective)
+    parseToolJson(
+      await client.callTool({
+        name: 'update_cues',
+        arguments: {
+          filter: { layerId: l2Id },
+          patch: { explosionScalePct: null },
+        },
+      })
+    );
+    const inspectedAfterReset = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: { includeCues: true } })
+    ) as { cues: Array<{ layerId: string; explosionScalePct: number }> };
+    expect(inspectedAfterReset.cues.find((c) => c.layerId === l2Id)?.explosionScalePct).toBe(100);
+
+    // 8. duplicate_layer preserves burstDepthCm of the source layer
+    await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'set_burst_depth', layerId: l2Id, burstDepthCm: 3200 },
+    });
+    const dupRes = parseToolJson(
+      await client.callTool({ name: 'duplicate_layer', arguments: { layerId: l2Id } })
+    );
+    const dupLayerId = (dupRes.layer as { id: string }).id;
+    const inspectedDup = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    ) as { layers: Array<{ id: string; burstDepth: { source: string; effectiveCm: number } }> };
+    expect(inspectedDup.layers.find((l) => l.id === dupLayerId)?.burstDepth).toMatchObject({
+      source: 'layer',
+      effectiveCm: 3200,
+    });
+
+    // 9. Project reset via null returns to automatic (burst on the effective launch plane)
+    const resetProj = parseToolJson(
+      await client.callTool({ name: 'update_show_settings', arguments: { burstDepthCm: null } })
+    );
+    expect(resetProj.burstDepth).toMatchObject({ mode: 'auto', configuredCm: null });
+
+    // 10. .fw v9 roundtrip through save/open preserves project & layer burst depths
+    const outPath = path.join(tmpDir, 'burst-v9.fw');
+    await client.callTool({ name: 'manage_layer', arguments: { action: 'set_burst_depth', layerId: l2Id, burstDepthCm: 3200 } });
+    await client.callTool({
+      name: 'update_show_settings',
+      arguments: { burstDepthCm: 2000 },
+    });
+    await client.callTool({ name: 'save_fw_show', arguments: { filePath: outPath, overwrite: true } });
+    const reopened = parseToolJson(
+      await client.callTool({ name: 'open_fw_show', arguments: { filePath: outPath } })
+    );
+    const reopenedShow = reopened.show as {
+      burstDepth: { mode: string; effectiveCm?: number };
+      layers: Array<{ id: string; burstDepth: { source: string; effectiveCm: number } }>;
+    };
+    expect(reopenedShow.burstDepth).toMatchObject({ mode: 'fixed', effectiveCm: 2000 });
+    expect(
+      reopenedShow.layers.find((l) => l.id === l2Id)?.burstDepth
+    ).toMatchObject({ source: 'layer', effectiveCm: 3200 });
+  });
 });

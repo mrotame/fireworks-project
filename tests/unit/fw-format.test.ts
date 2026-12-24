@@ -943,3 +943,258 @@ describe('FwFormat v8 — audio layers, assets and blocks (feature 014 / T024)',
     expect(() => encodeFwFile(badTrim)).toThrow(FwFileError);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Feature 015 (T021) — .fw v9: burst depth (settings/layer) + explosion scale (cue)
+// Contract: specs/015-burst-depth-explosion-scale/contracts/fw-format-v9.md §2–§6
+// ---------------------------------------------------------------------------
+
+describe('FwFormat v9 — profundidade de explosão e escala (feature 015 / T021)', () => {
+  /**
+   * Handcrafts a minimal valid v9 payload following contract §3 field order:
+   * settings burstDepthCm right after the launch-depth block, layer burstDepthCm
+   * after the layer launch-depth block, cue explosionScalePct after the
+   * trajectory conditionals. Used to exercise decode-side rules that the
+   * writer can never produce (audio-layer burst bit, out-of-range values).
+   */
+  function buildRawFwV9(opts: {
+    settingsFlags: number;
+    settingsBurstCm: number | null;
+    layerFlags: number;
+    layerBurstCm: number | null;
+    cueFlags: number;
+    cueScalePct: number | null;
+  }): ArrayBuffer {
+    const enc = new TextEncoder();
+    const chunks: number[] = [];
+    const u8 = (v: number) => chunks.push(v & 0xff);
+    const u16 = (v: number) => chunks.push(v & 0xff, (v >>> 8) & 0xff);
+    const u32 = (v: number) =>
+      chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+    const f64 = (v: number) => {
+      const tmp = new ArrayBuffer(8);
+      new DataView(tmp).setFloat64(0, v, true);
+      chunks.push(...new Uint8Array(tmp));
+    };
+    const str = (s: string) => {
+      const b = enc.encode(s);
+      u16(b.length);
+      chunks.push(...b);
+    };
+
+    // 1. Metadata
+    str('Show v9');
+    str('2026-12-24T00:00:00.000Z');
+    str('2026-12-24T00:00:00.000Z');
+    f64(30);
+    // 2. Settings & view (v7+ layout)
+    u8(opts.settingsFlags);
+    f64(0); // playheadSec
+    f64(64); // zoomPxPerSec
+    u16(256); // timelineHeightPx
+    str('layer-1'); // activeLayerId
+    u16(0); // selectedCount
+    u8(0); // scenarioCode = black
+    if (opts.settingsBurstCm !== null) f64(opts.settingsBurstCm);
+    // 3. Layers
+    u16(1);
+    str('layer-1');
+    str('Camada 1');
+    u8(opts.layerFlags);
+    if (opts.layerBurstCm !== null) f64(opts.layerBurstCm);
+    // 4. Tracks
+    u16(1);
+    str('track-1');
+    u16(0);
+    str('Faixa 1');
+    // 5. Cues (peony=0, gold=1, seed 42)
+    u32(1);
+    str('cue-1');
+    u16(0);
+    u8(0);
+    u8(1);
+    f64(1.0);
+    f64(0.5);
+    f64(0.3);
+    u32(42);
+    u8(opts.cueFlags);
+    if (opts.cueScalePct !== null) f64(opts.cueScalePct);
+    // 6/7. Empty audio tables (v8+)
+    u32(0);
+    u32(0);
+
+    const payload = new Uint8Array(chunks);
+    const out = new Uint8Array(16 + payload.length + 4);
+    out.set([0x50, 0x59, 0x46, 0x57], 0);
+    const hv = new DataView(out.buffer);
+    hv.setUint16(4, 9, true);
+    hv.setUint16(6, 0, true);
+    hv.setUint32(8, payload.length, true);
+    out.set(payload, 16);
+    hv.setUint32(
+      12,
+      computeCrc32([out.subarray(4, 12), out.subarray(16, 16 + payload.length)]),
+      true
+    );
+    out.set([0x46, 0x57, 0x45, 0x4e], 16 + payload.length);
+    return out.buffer;
+  }
+
+  it('round-trips v9 with configured burst depths (fixed/inherit) and exact explosion scales', () => {
+    const show = makeRichV2Project();
+    show.settings.burstDepthCm = 1850.5;
+    show.layers[0].burstDepthCm = 3200;
+    // Layer 2 intentionally inherits (field absent)
+    delete show.layers[1].burstDepthCm;
+    show.cues[0].explosionScalePct = 137;
+    show.cues[2].explosionScalePct = 400; // boundary superior
+    // cue-3 intentionally keeps the field absent (=> 100%)
+
+    const encoded = encodeFwFile(show);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+    const decoded = decodeFwFile(encoded);
+    expect(decoded).toEqual(show);
+    expect(decoded.settings.burstDepthCm).toBe(1850.5);
+    expect(decoded.layers[0].burstDepthCm).toBe(3200);
+    expect(decoded.layers[1].burstDepthCm).toBeUndefined();
+    expect(decoded.cues[0].explosionScalePct).toBe(137);
+    expect(decoded.cues[2].explosionScalePct).toBe(400);
+    expect(decoded.cues[3].explosionScalePct).toBeUndefined();
+
+    // Boundary inferior aceita
+    const low = makeRichV2Project();
+    low.cues[1].explosionScalePct = 25;
+    const decodedLow = decodeFwFile(encodeFwFile(low));
+    expect(decodedLow.cues[1].explosionScalePct).toBe(25);
+  });
+
+  it('keeps clean shows compact: no new bits set, byte-stable re-encode and auto/100% defaults', () => {
+    // Show "limpo" (nenhum campo novo): o writer emite nenhum bit novo e nenhum
+    // float64 condicional — os bytes do payload são estruturalmente idênticos
+    // aos do v8, exceto o número de versão no header (contract §5).
+    const clean = makeRichV2Project();
+    delete clean.settings.burstDepthCm;
+    for (const l of clean.layers) delete l.burstDepthCm;
+    for (const c of clean.cues) delete c.explosionScalePct;
+
+    const encoded = encodeFwFile(clean);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+    const decoded = decodeFwFile(encoded);
+    expect(decoded.settings.burstDepthCm).toBeUndefined();
+    expect(decoded.layers.every((l) => l.burstDepthCm === undefined)).toBe(true);
+    expect(decoded.cues.every((c) => c.explosionScalePct === undefined)).toBe(true);
+    // Re-encode é byte-estável (nenhum campo fantasma entra no payload)
+    const reEncoded = encodeFwFile(decoded);
+    expect(new Uint8Array(reEncoded)).toEqual(new Uint8Array(encoded));
+  });
+
+  it('rejects out-of-range burstDepthCm/explosionScalePct atomically on encode', () => {
+    const badProjLow = makeRichV2Project();
+    badProjLow.settings.burstDepthCm = 100;
+    expect(() => encodeFwFile(badProjLow)).toThrowError(FwFileError);
+
+    const badProjHigh = makeRichV2Project();
+    badProjHigh.settings.burstDepthCm = 120000;
+    expect(() => encodeFwFile(badProjHigh)).toThrowError(FwFileError);
+
+    const badLayer = makeRichV2Project();
+    badLayer.layers[0].burstDepthCm = 249.5;
+    expect(() => encodeFwFile(badLayer)).toThrowError(FwFileError);
+
+    const badScaleLow = makeRichV2Project();
+    badScaleLow.cues[0].explosionScalePct = 24;
+    expect(() => encodeFwFile(badScaleLow)).toThrowError(FwFileError);
+
+    const badScaleHigh = makeRichV2Project();
+    badScaleHigh.cues[0].explosionScalePct = 401;
+    expect(() => encodeFwFile(badScaleHigh)).toThrowError(FwFileError);
+  });
+
+  it('decodes handcrafted v9 buffers: audio-layer burst bit ignored, out-of-range values rejected', () => {
+    // Bit LAYER_FLAG_CUSTOM_BURST_DEPTH (0x10) em camada de áudio (0x08) é
+    // estado inválido mas inofensivo: decoder ignora o bit e aplica default
+    // (contract §4.3) — SEM recusar o arquivo.
+    const audioTolerant = buildRawFwV9({
+      settingsFlags: 0x01,
+      settingsBurstCm: null,
+      layerFlags: 0x02 | 0x08 | 0x10, // visible + audio + burst bit
+      layerBurstCm: null,
+      cueFlags: 0x00,
+      cueScalePct: null,
+    });
+    const decodedAudio = decodeFwFile(audioTolerant);
+    expect(decodedAudio.layers[0].kind).toBe('audio');
+    expect(decodedAudio.layers[0].burstDepthCm).toBeUndefined();
+
+    // Camada de fogos com bit setado decodifica normalmente
+    const layerFixed = buildRawFwV9({
+      settingsFlags: 0x01,
+      settingsBurstCm: null,
+      layerFlags: 0x02 | 0x10, // visible + burst
+      layerBurstCm: 3200,
+      cueFlags: 0x40,
+      cueScalePct: 137,
+    });
+    const decodedLayer = decodeFwFile(layerFixed);
+    expect(decodedLayer.layers[0].burstDepthCm).toBe(3200);
+    expect(decodedLayer.cues[0].explosionScalePct).toBe(137);
+
+    // Settings fora de faixa => recusa atômica INVALID_DATA (§4.1)
+    try {
+      decodeFwFile(
+        buildRawFwV9({
+          settingsFlags: 0x01 | 0x40,
+          settingsBurstCm: 120000,
+          layerFlags: 0x02,
+          layerBurstCm: null,
+          cueFlags: 0x00,
+          cueScalePct: null,
+        })
+      );
+      expect.unreachable();
+    } catch (err) {
+      expect((err as FwFileError).code).toBe('INVALID_DATA');
+    }
+
+    // Camada fora de faixa => recusa (§4.1)
+    try {
+      decodeFwFile(
+        buildRawFwV9({
+          settingsFlags: 0x01,
+          settingsBurstCm: null,
+          layerFlags: 0x02 | 0x10,
+          layerBurstCm: 120,
+          cueFlags: 0x00,
+          cueScalePct: null,
+        })
+      );
+      expect.unreachable();
+    } catch (err) {
+      expect((err as FwFileError).code).toBe('INVALID_DATA');
+    }
+
+    // Escala fora de [25, 400] => recusa atômica sem clamp silencioso (§4.2)
+    try {
+      decodeFwFile(
+        buildRawFwV9({
+          settingsFlags: 0x01,
+          settingsBurstCm: null,
+          layerFlags: 0x02,
+          layerBurstCm: null,
+          cueFlags: 0x40,
+          cueScalePct: 500,
+        })
+      );
+      expect.unreachable();
+    } catch (err) {
+      expect((err as FwFileError).code).toBe('INVALID_DATA');
+    }
+  });
+
+  it('legacy v1 decode yields auto burst depth and 100% scale defaults (FR-013/SC-005)', () => {
+    const decoded = decodeFwFile(buildLegacyV1Buffer());
+    expect(decoded.settings.burstDepthCm).toBeUndefined();
+    expect(decoded.layers.every((l) => l.burstDepthCm === undefined)).toBe(true);
+    expect(decoded.cues.every((c) => c.explosionScalePct === undefined)).toBe(true);
+  });
+});
