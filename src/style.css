@@ -5171,6 +5171,34 @@ body.audio-asset-dragging * {
   height: 100%;
 }
 
+/* Feature 016 (T017/FR-003): stash item WITHOUT audio content (blob absent or
+   empty — e.g. a light `.fw` reopened without the original files). Discreet
+   amber mark; dragging to the timeline stays allowed (the block remains valid
+   and the content returns on re-import by original name — 014 rules). */
+.stash-item-pending {
+  border-color: rgba(255, 196, 92, 0.35);
+  border-style: dashed;
+}
+
+.stash-item-pending .stash-item-icon {
+  color: rgba(255, 196, 92, 0.75);
+}
+
+.stash-item-pending-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(255, 196, 92, 0.16);
+  color: #ffc45c;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
 /* Drop-zone highlight while dragging files over the panel (FR-005). */
 .section-audio-stash.stash-drop-active {
   outline: 2px dashed rgba(140, 190, 255, 0.65);

@@ -1617,7 +1617,20 @@ function syncAudioStashMode(project: ShowProject): void {
   const audioMode = appMode === 'builder' && activeLayer?.kind === 'audio';
   document.getElementById('sidebar')!.classList.toggle('sidebar-audio-mode', audioMode);
   audioStashPanel.setActive(audioMode);
-  if (audioMode) audioStashPanel.render(project);
+  if (audioMode) {
+    // Feature 016 (T017/FR-003): derive the pending set from the LIVE blob
+    // registry — an item is "sem conteúdo" when its blob is absent or empty
+    // (data-model §1.1; normal state of a light `.fw` reopened without the
+    // original files). Runs on every project change, so re-import by name and
+    // undo clear/refresh the marking automatically.
+    const blobs = store.getAudioBlobs();
+    const pendingIds = new Set<string>();
+    for (const asset of project.audioAssets ?? []) {
+      const bytes = blobs.get(asset.blobId);
+      if (!bytes || bytes.byteLength === 0) pendingIds.add(asset.id);
+    }
+    audioStashPanel.render(project, pendingIds);
+  }
 }
 
 function syncEngineAndSidebarFromProject(): void {
