@@ -383,6 +383,23 @@ function editCueSway(cueId: string, swayIntensity: number | null): void {
   }
 }
 
+// Feature 015 (T019/FR-008): per-cue explosion scale — null restores the 100%
+// default (field removed), mirroring the trajectory "Auto" semantics.
+function editCueExplosionScale(cueId: string, scalePct: number | null): void {
+  const cue = findCueById(cueId);
+  if (!cue) return;
+  const current = cue.explosionScalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
+  const next = scalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
+  if (current === next) return;
+  const captured = captureGestureEdit(
+    scalePct === null ? 'restaurar escala de explosão' : 'definir escala de explosão'
+  );
+  // The store sanitizes/clamps to [MIN..MAX]; undefined removes the field.
+  if (!store.updateCue(cueId, { explosionScalePct: scalePct })) {
+    discardGestureCapture(captured);
+  }
+}
+
 new FileDropOverlay({
   isDropEnabled: () => appMode === 'builder',
   onDropFwFile: (file) => {
@@ -693,6 +710,10 @@ const timeline = new TimelineView({
   },
   onChangeCueSway: (cueId, swayIntensity) => {
     editCueSway(cueId, swayIntensity);
+  },
+  // Feature 015 (T019): inspector explosion-scale field + one-click restore.
+  onChangeCueExplosionScale: (cueId, scalePct) => {
+    editCueExplosionScale(cueId, scalePct);
   },
   onOpenCueContextMenu: (cueId, clientX, clientY) => {
     if (appMode !== 'builder') return;

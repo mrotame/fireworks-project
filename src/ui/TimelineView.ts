@@ -59,6 +59,8 @@ export interface TimelineViewCallbacks {
   onChangeCueLaunchX?(cueId: string, launchX: number | null): void;
   onChangeCueLaunchAngle?(cueId: string, launchAngleDeg: number | null): void;
   onChangeCueSway?(cueId: string, swayIntensity: number | null): void;
+  /** Feature 015 (T019): per-cue explosion scale in % (25..400); null ⇒ restore to 100%. */
+  onChangeCueExplosionScale?(cueId: string, scalePct: number | null): void;
   onOpenCueContextMenu?(cueId: string, clientX: number, clientY: number): void;
   onDuplicateCue(cueId: string, cueDurationSec: number): void;
   onDeleteCue(cueId: string): void;
@@ -1439,6 +1441,18 @@ export class TimelineView {
     const launchPct = Math.round(traj.launchX * 100);
     const angleDeg = Math.round(traj.launchAngleDeg);
     const swayPct = Math.round(traj.swayIntensity * 100);
+    // Feature 015 (T019/FR-008): explosion scale row — always visible (Mine scales
+    // its jet too), with a one-click restore to the 100% default.
+    const scalePct =
+      cue.explosionScalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
+    const scaleIsCustom = scalePct !== SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
+    const explosionScaleHtml = `
+      <label class="tl-field tl-field-traj ${scaleIsCustom ? 'is-fixed' : ''}" title="Escala da explosão: ${SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT}%–${SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT}% do tamanho natural (${scaleIsCustom ? 'personalizada' : 'padrão 100%'})">
+        <span>Explosão</span>
+        <input id="tl-cue-scale" class="tl-num-input tl-num-xs" type="number" min="${SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT}" max="${SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT}" step="5" value="${scalePct}" />
+        <span class="tl-unit">%</span>
+        ${scaleIsCustom ? '<button id="tl-reset-scale" class="tl-auto-btn" type="button" title="Restaurar escala da explosão para 100%">100%</button>' : ''}
+      </label>`;
 
     const trajectoryControlsHtml = traj.hasAscent
       ? `
@@ -1483,6 +1497,8 @@ export class TimelineView {
       </label>
 
       ${trajectoryControlsHtml}
+
+      ${explosionScaleHtml}
 
       <div class="tl-insp-swatches" role="group" aria-label="Cor do evento">${swatchesHtml}${customSwatchHtml}</div>
 
@@ -1554,6 +1570,22 @@ export class TimelineView {
         this.callbacks.onChangeCueSway?.(cue.id, null);
       });
     }
+
+    // Feature 015 (T019): explosion scale commit + one-click restore to 100%.
+    const scaleInput = document.getElementById('tl-cue-scale') as HTMLInputElement | null;
+    scaleInput?.addEventListener('change', () => {
+      const v = Number(scaleInput.value);
+      if (Number.isFinite(v)) {
+        this.callbacks.onChangeCueExplosionScale?.(cue.id, v);
+      } else {
+        scaleInput.value = String(scalePct);
+      }
+    });
+    document.getElementById('tl-reset-scale')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onChangeCueExplosionScale?.(cue.id, null);
+    });
 
     const customInput = document.getElementById('tl-cue-custom-color') as HTMLInputElement | null;
     customInput?.addEventListener('click', (e) => {
