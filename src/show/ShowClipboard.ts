@@ -63,6 +63,8 @@ export interface ShowClipboardCuePayload {
   launchX?: number;
   launchAngleDeg?: number;
   swayIntensity?: number;
+  /** Optional manual explosion scale in percent (25..400) — feature 015. */
+  explosionScalePct?: number;
 }
 
 export interface ShowClipboardCuesEnvelope {
@@ -118,6 +120,8 @@ export interface ShowClipboardLayerPayload {
   /** Absent = 'fireworks' (legacy v1 payloads); 'audio' switches the cue table. */
   kind?: LayerKind;
   launchDepthCm?: number;
+  /** Feature 015: layer burst-depth override — fireworks layers only, never audio. */
+  burstDepthCm?: number;
   tracks: ShowClipboardLayerTrackPayload[];
   cues: ShowClipboardLayerCuePayload[];
   audioCues?: ShowClipboardAudioLayerCuePayload[];
@@ -224,6 +228,12 @@ export function serializeLayerToClipboard(
     ...(layer.launchDepthCm !== undefined &&
     isValidLaunchDepthCm(layer.launchDepthCm)
       ? { launchDepthCm: layer.launchDepthCm }
+      : {}),
+    // Feature 015: burst depth override rides along for fireworks layers only.
+    ...(layer.kind !== 'audio' &&
+    layer.burstDepthCm !== undefined &&
+    isValidLaunchDepthCm(layer.burstDepthCm)
+      ? { burstDepthCm: layer.burstDepthCm }
       : {}),
     tracks: trackPayloads,
     cues: cuePayloads,
@@ -349,6 +359,9 @@ function serializeCueFields(cue: ShowCue): ShowClipboardCuePayload {
   }
   if (cue.swayIntensity !== undefined) {
     item.swayIntensity = cue.swayIntensity;
+  }
+  if (cue.explosionScalePct !== undefined) {
+    item.explosionScalePct = cue.explosionScalePct;
   }
   return item;
 }
@@ -515,6 +528,24 @@ function parseLayerPayload(raw: unknown):
     launchDepthCm = raw.launchDepthCm;
   }
 
+  // Feature 015: own burst depth — same rules as launch depth (fireworks only).
+  let burstDepthCm: number | undefined;
+  if (raw.burstDepthCm !== undefined) {
+    if (isAudioLayer) {
+      return fail(
+        'INVALID_ENVELOPE',
+        'camada de áudio não possui profundidade de explosão.'
+      );
+    }
+    if (!isValidLaunchDepthCm(raw.burstDepthCm)) {
+      return fail(
+        'INVALID_ENVELOPE',
+        `burstDepthCm da camada colada fora do intervalo ${LAUNCH_DEPTH_LIMITS.MIN_CM}..${LAUNCH_DEPTH_LIMITS.MAX_CM} cm.`
+      );
+    }
+    burstDepthCm = raw.burstDepthCm;
+  }
+
   // Tracks: non-empty array of { ref, name } with unique local refs.
   if (!Array.isArray(raw.tracks) || raw.tracks.length === 0) {
     return fail(
@@ -639,6 +670,7 @@ function parseLayerPayload(raw: unknown):
     cues,
   };
   if (launchDepthCm !== undefined) layer.launchDepthCm = launchDepthCm;
+  if (burstDepthCm !== undefined) layer.burstDepthCm = burstDepthCm;
   return { ok: true, layer };
 }
 
@@ -816,6 +848,33 @@ function parseCuePayload(raw: unknown, index: number): CueParseOutcome {
       return cueFail(index, 'swayIntensity', 'swayIntensity fora do intervalo 0..1.');
     }
     cue.swayIntensity = swayIntensity;
+  }
+
+  // Feature 015: optional explosion scale — same atomic pattern as the
+  // trajectory fields (out-of-range/non-finite rejects the WHOLE payload).
+  const explosionScalePct = raw.explosionScalePct;
+  if (explosionScalePct !== undefined) {
+    if (!isFiniteNumber(explosionScalePct)) {
+      return cueFail(
+        index,
+        'explosionScalePct',
+        'explosionScalePct deve ser um número.'
+      );
+    }
+    if (
+      !inRange(
+        explosionScalePct,
+        SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT,
+        SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT
+      )
+    ) {
+      return cueFail(
+        index,
+        'explosionScalePct',
+        `explosionScalePct fora do intervalo ${SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT}..${SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT}%.`
+      );
+    }
+    cue.explosionScalePct = explosionScalePct;
   }
 
   // Unknown extra fields are intentionally ignored (evolution tolerance).

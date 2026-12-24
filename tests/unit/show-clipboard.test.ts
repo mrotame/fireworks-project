@@ -1148,4 +1148,55 @@ describe('ShowClipboard — explosionScalePct no envelope "cues" (feature 015 / 
     const badResult = parseClipboardText(badText);
     expect(badResult.ok).toBe(false);
   });
+
+  it('roundtrips layer burstDepthCm through the "layer" format (cenário 5 — cola preserva override)', () => {
+    const layer = makeLayer({ burstDepthCm: 1500 });
+    const text = serializeLayerToClipboard(layer, [makeTrack()], []);
+    expect(text).toContain('burstDepthCm');
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'layer') return;
+    expect(result.envelope.layer.burstDepthCm).toBe(1500);
+  });
+
+  it('refuses burstDepthCm on audio layers and out-of-range values in the "layer" format', () => {
+    // Camada de áudio não possui profundidade de explosão (paridade FR-012/launch depth)
+    const audioText = JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+      layer: {
+        name: 'Trilha',
+        visible: true,
+        kind: 'audio',
+        burstDepthCm: 1500,
+        tracks: [{ ref: 't0', name: 'Faixa 1' }],
+        cues: [],
+        audioCues: [],
+      },
+    });
+    const audioResult = parseClipboardText(audioText);
+    expect(audioResult.ok).toBe(false);
+    if (audioResult.ok) return;
+    expect(audioResult.reason).toBe('INVALID_ENVELOPE');
+
+    // Fora de faixa => recusa com mensagem acionável citando os limites em cm
+    const badDepthText = JSON.stringify({
+      app: CLIPBOARD_APP_ID,
+      format: 'layer',
+      version: CLIPBOARD_ENVELOPE_VERSION,
+      layer: {
+        name: 'Camada X',
+        visible: true,
+        burstDepthCm: 120,
+        tracks: [{ ref: 't0', name: 'Faixa 1' }],
+        cues: [],
+      },
+    });
+    const badResult = parseClipboardText(badDepthText);
+    expect(badResult.ok).toBe(false);
+    if (badResult.ok) return;
+    expect(badResult.reason).toBe('INVALID_ENVELOPE');
+    expect(badResult.message).toMatch(/250/);
+  });
 });

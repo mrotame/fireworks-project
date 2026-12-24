@@ -1223,6 +1223,13 @@ export class ShowStore {
       Number.isFinite(src.launchDepthCm)
         ? { launchDepthCm: src.launchDepthCm }
         : {}),
+      // Feature 015 (T025): duplication preserves the layer's burst depth
+      // override — never for audio layers (parity with launch depth above).
+      ...(src.kind !== 'audio' &&
+      src.burstDepthCm !== undefined &&
+      Number.isFinite(src.burstDepthCm)
+        ? { burstDepthCm: src.burstDepthCm }
+        : {}),
     };
 
     // Insert immediately after the source layer (canonical order = tab order).
@@ -2605,6 +2612,8 @@ export class ShowStore {
       launchX: src.launchX,
       launchAngleDeg: src.launchAngleDeg,
       swayIntensity: src.swayIntensity,
+      // Feature 015 (T025): duplication preserves the manual explosion scale.
+      explosionScalePct: src.explosionScalePct,
     });
   }
 
@@ -2899,6 +2908,8 @@ export class ShowStore {
           launchX: payload.launchX,
           launchAngleDeg: payload.launchAngleDeg,
           swayIntensity: payload.swayIntensity,
+          // Feature 015 (T025): pasted cues carry the envelope's scale.
+          explosionScalePct: payload.explosionScalePct,
         });
         if (cue) created.push(cue);
       }
@@ -3005,6 +3016,12 @@ export class ShowStore {
       Number.isFinite(payload.launchDepthCm)
         ? { launchDepthCm: sanitizeLaunchDepthCm(payload.launchDepthCm) }
         : {}),
+      // Feature 015 (T025): pasted layer keeps its burst-depth override
+      // (parser guarantees fireworks-only + valid range).
+      ...(payload.burstDepthCm !== undefined &&
+      Number.isFinite(payload.burstDepthCm)
+        ? { burstDepthCm: sanitizeLaunchDepthCm(payload.burstDepthCm) }
+        : {}),
     };
     this.project.layers.splice(anchorIdx + 1, 0, newLayer);
 
@@ -3073,6 +3090,10 @@ export class ShowStore {
       if (cp.launchX !== undefined) cue.launchX = cp.launchX;
       if (cp.launchAngleDeg !== undefined) cue.launchAngleDeg = cp.launchAngleDeg;
       if (cp.swayIntensity !== undefined) cue.swayIntensity = cp.swayIntensity;
+      // Feature 015 (T025): layer-format paste preserves the explosion scale.
+      if (cp.explosionScalePct !== undefined) {
+        cue.explosionScalePct = cp.explosionScalePct;
+      }
       newCues.push(cue);
       this.ensureDurationFits(
         startTime,
