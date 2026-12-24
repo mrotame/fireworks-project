@@ -51,6 +51,8 @@ export interface ShowSettings {
   camera?: CameraPose;
   /** Optional custom project launch depth in cm (1:10 scale, 250..100000); undefined = automatic per scenario */
   launchDepthCm?: number;
+  /** Optional default project burst (detonation) depth in cm (1:10 scale, 250..100000); undefined = automatic (burst on the effective launch plane) — feature 015 */
+  burstDepthCm?: number;
 }
 
 export interface ShowLayer {
@@ -64,6 +66,8 @@ export interface ShowLayer {
   visible: boolean;
   /** Optional per-layer launch depth override in cm (1:10 scale, 250..100000); undefined = inherit from project. Ignored for audio layers (FR-013). */
   launchDepthCm?: number;
+  /** Optional per-layer burst (detonation) depth override in cm (1:10 scale, 250..100000); undefined = inherit from project. Ignored for audio layers — feature 015. */
+  burstDepthCm?: number;
 }
 
 /** Audio stash item metadata; binary content lives OUTSIDE the project in a parallel non-undo registry keyed by `blobId` (R2). */
@@ -126,6 +130,8 @@ export interface ShowCue {
   launchAngleDeg?: number;
   /** Optional fixed lateral sway intensity in [0, 1] (0 = completely straight, 1 = max sway); undefined = automatic from seed */
   swayIntensity?: number;
+  /** Optional explosion scale factor in percent [SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT..MAX_EXPLOSION_SCALE_PCT]; undefined = 100%. Applies only to the detonation (never ascent/trail/mouth flash/audio) — feature 015 */
+  explosionScalePct?: number;
 }
 
 export interface TimelineViewState {
@@ -260,4 +266,10 @@ export const SHOW_LIMITS = {
   MIN_SEED: SEED_MIN,
   MAX_SEED: SEED_MAX,
   DEFAULT_CUSTOM_COLOR_HEX,
+  /** Minimum per-cue explosion scale factor in percent (safe lower clamp for radial drag) */
+  MIN_EXPLOSION_SCALE_PCT: 25,
+  /** Maximum per-cue explosion scale factor in percent (safe upper clamp for radial drag) */
+  MAX_EXPLOSION_SCALE_PCT: 400,
+  /** Default/restore explosion scale factor in percent (one-click restore / double-click) */
+  DEFAULT_EXPLOSION_SCALE_PCT: 100,
 } as const;

@@ -70,6 +70,7 @@ describe('BurstDepth (cascata Camada -> Projeto -> Plano de Partida + escala de 
 
     // 4. Camada de áudio sem override nunca tem valor próprio (guard vive no mutator/decoder,
     //    mas o resolver em auto continua espelhando o plano de partida da camada)
+    delete project.settings.burstDepthCm;
     const audioLayer = { ...layer, id: 'layer-a', name: 'Áudio', kind: 'audio' as const };
     delete audioLayer.burstDepthCm;
     const audioAuto = resolveLayerBurstDepth(project, audioLayer);
