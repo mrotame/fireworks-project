@@ -15,6 +15,7 @@ import {
   resolveLayerLaunchDepth,
   resolveProjectLaunchDepth,
 } from './show/LaunchDepth';
+import { resolveCueBurstDepth } from './show/BurstDepth';
 import { getScenarioDefinition } from './show/ScenarioCatalog';
 import {
   FwFileError,
@@ -422,8 +423,18 @@ interface WritableFileHandleLike {
 
 let currentFileHandle: WritableFileHandleLike | null = null;
 
-const resolveCueDepthForProject = (cue: ShowCue) =>
-  resolveCueLaunchDepth(store.getProject(), cue);
+const resolveCueDepthForProject = (cue: ShowCue) => {
+  const project = store.getProject();
+  const launch = resolveCueLaunchDepth(project, cue);
+  // Feature 015 (T009): effective burst plane — FIXED only (layer override or project
+  // default). Automatic mode leaves burstDepthCm undefined so the engine keeps the exact
+  // legacy behavior (burst on the launch plane with per-seed jitter) — FR-003/FR-004.
+  const burst = resolveCueBurstDepth(project, cue);
+  return {
+    ...launch,
+    burstDepthCm: burst.source === 'launch-plane' ? undefined : burst.effectiveCm,
+  };
+};
 
 function resolveSkyDropDepthForProject() {
   const project = store.getProject();
@@ -525,6 +536,8 @@ const playback = new ShowPlayback({
       swayIntensity: cue.swayIntensity,
       launchDepthCm: depth.effectiveCm,
       usesClassicScreenBase: depth.usesClassicScreenBase,
+      // Feature 015 (T009): fixed burst plane when configured; undefined = automatic.
+      burstDepthCm: depth.burstDepthCm,
     });
   },
   onAudioBlockStart: (cue, offsetSec) => {
