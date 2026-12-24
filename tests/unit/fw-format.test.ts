@@ -1199,3 +1199,121 @@ describe('FwFormat v9 — profundidade de explosão e escala (feature 015 / T021
     expect(decoded.cues.every((c) => c.explosionScalePct === undefined)).toBe(true);
   });
 });
+
+
+// ---------------------------------------------------------------------------
+// Feature 016 (T004) — semântica LEVE (.fw) vs COMPLETO (.fwc) nos call-sites
+// de encode/decode. R1: o contêiner PYFW v9 já suporta os dois caminhos —
+// NENHUMA mudança de codec é exigida; a matriz legada v1–v9 permanece intocada.
+// Contract: specs/016-fwc-save-formats/contracts/fwc-save-formats.md §1, §2, §6
+// ---------------------------------------------------------------------------
+
+describe('FwFormat 016 — contêiner leve (.fw) e completo (.fwc) (T004)', () => {
+  function makeAudioProject(): ShowProject {
+    const project = makeRichV2Project();
+    project.layers.push({
+      id: 'layer-audio',
+      name: 'Trilha Sonora',
+      kind: 'audio',
+      collapsed: false,
+      visible: true,
+    });
+    project.tracks.push({
+      id: 'track-a1',
+      layerId: 'layer-audio',
+      name: 'Faixa 1',
+    });
+    project.audioAssets = [
+      {
+        id: 'audio-1',
+        name: 'abertura.mp3',
+        format: 'mp3',
+        durationSec: 12.5,
+        blobId: 'blob-1',
+      },
+      {
+        id: 'audio-2',
+        name: 'finale.wav',
+        format: 'wav',
+        durationSec: 30.25,
+        blobId: 'blob-2',
+      },
+    ];
+    project.audioCues = [
+      {
+        id: 'acue-1',
+        trackId: 'track-a1',
+        assetId: 'audio-1',
+        startTime: 2.0,
+        trimStartSec: 1.5,
+        trimEndSec: 8.25,
+      },
+    ];
+    return project;
+  }
+
+  it('round-trip LEVE: encode sem blobs grava metadados intactos com byteLength = 0 por item', () => {
+    const project = makeAudioProject();
+    const encoded = encodeFwFile(project); // SEM o mapa de blobs ⇒ .fw leve
+    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+
+    const { project: decoded, audioBlobs } = decodeFwFileWithBlobs(encoded);
+    // Tabela de assets preservada integralmente (id/name/format/durationSec).
+    expect(decoded.audioAssets).toHaveLength(2);
+    expect(decoded.audioAssets![0]).toMatchObject({
+      id: 'audio-1',
+      name: 'abertura.mp3',
+      format: 'mp3',
+      durationSec: 12.5,
+    });
+    expect(decoded.audioAssets![1]).toMatchObject({
+      id: 'audio-2',
+      name: 'finale.wav',
+      format: 'wav',
+      durationSec: 30.25,
+    });
+    // Itens presentes mas "sem conteúdo": cada blob decodificado é vazio
+    // (invariante data-model §1.1 — byteLength === 0).
+    expect(audioBlobs.size).toBe(2);
+    for (const asset of decoded.audioAssets!) {
+      const bytes = audioBlobs.get(asset.blobId);
+      expect(bytes).toBeDefined();
+      expect(bytes!.byteLength).toBe(0);
+    }
+    // Blocos de áudio permanecem válidos no formato leve (FR-003/FR-010).
+    expect(decoded.audioCues).toEqual(project.audioCues);
+  });
+
+  it('round-trip COMPLETO: encode com blobs grava bytes crus e decode + reencode são bit a bit', () => {
+    const project = makeAudioProject();
+    const rawA = new Uint8Array([1, 2, 3, 250, 251, 252, 253, 254]);
+    const rawB = new Uint8Array(4096);
+    for (let i = 0; i < rawB.length; i++) rawB[i] = i % 251;
+    const blobs = new Map<string, Uint8Array>([
+      ['blob-1', rawA],
+      ['blob-2', rawB],
+    ]);
+
+    const encoded = encodeFwFile(project, blobs); // .fwc completo
+    const { project: decoded, audioBlobs } = decodeFwFileWithBlobs(encoded);
+    expect(audioBlobs.get(decoded.audioAssets![0].blobId)).toEqual(rawA);
+    expect(audioBlobs.get(decoded.audioAssets![1].blobId)).toEqual(rawB);
+
+    // Reencode do projeto decodificado (com os blobs que o decode registrou)
+    // reproduz os mesmos bytes — determinismo do contêiner (bit a bit).
+    const reencoded = encodeFwFile(decoded, audioBlobs);
+    expect(new Uint8Array(reencoded)).toEqual(new Uint8Array(encoded));
+  });
+
+  it('encode completo é independente de quais blobs o call-site passa (pendentes gravam 0 bytes)', () => {
+    const project = makeAudioProject();
+    const rawA = new Uint8Array([9, 8, 7]);
+    // Apenas um dos dois itens tem conteúdo (cenário FR-016: item pendente).
+    const partial = new Map<string, Uint8Array>([['blob-1', rawA]]);
+    const { project: decoded, audioBlobs } = decodeFwFileWithBlobs(
+      encodeFwFile(project, partial)
+    );
+    expect(audioBlobs.get(decoded.audioAssets![0].blobId)).toEqual(rawA);
+    expect(audioBlobs.get(decoded.audioAssets![1].blobId)!.byteLength).toBe(0);
+  });
+});
