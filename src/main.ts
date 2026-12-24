@@ -550,6 +550,8 @@ const playback = new ShowPlayback({
       usesClassicScreenBase: depth.usesClassicScreenBase,
       // Feature 015 (T009): fixed burst plane when configured; undefined = automatic.
       burstDepthCm: depth.burstDepthCm,
+      // Feature 015 (T017): per-cue explosion scale (25..400) — detonation-only.
+      explosionScalePct: cue.explosionScalePct,
     });
   },
   onAudioBlockStart: (cue, offsetSec) => {

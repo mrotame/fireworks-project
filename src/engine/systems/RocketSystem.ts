@@ -54,6 +54,12 @@ export interface RocketTrajectoryOptions {
   visibleFloorY?: number;
   /** Soft compensated visual scale factor (1.0 at classic 660 cm) */
   visualScale?: number;
+  /**
+   * Feature 015 (T017): composed detonation scale multiplier over the launch-plane visualScale —
+   * `computeDepthVisualScale(burst plane) × explosionScalePct/100` factored by the launch base.
+   * Default 1.0 = legacy behavior. NEVER affects ascent/trail/muzzle flash (FR-009/SC-004).
+   */
+  explosionScaleFactor?: number;
   /** Real 3D distance from camera to launch point for spatial mortar audio */
   launchDist3D?: number;
   /** Optional callback to emit a subtle mortar ignition flash on the launch surface */
@@ -72,6 +78,8 @@ export interface Rocket extends ActiveRocketLight {
   startZ: number;
   launchFloorY: number;
   visualScale: number;
+  /** Feature 015 (T017): composed detonation-only scale multiplier (default 1.0) */
+  explosionScaleFactor: number;
   targetX: number;
   targetY: number;
   targetZ: number;
@@ -116,7 +124,9 @@ export interface RocketDetonationCallback {
     customColorHex?: string,
     silent?: boolean,
     forcedSpectrumIndex?: number,
-    visualScale?: number
+    visualScale?: number,
+    /** Feature 015 (T017): composed detonation-only scale multiplier (default 1.0) */
+    explosionScaleFactor?: number
   ): void;
 }
 
@@ -181,6 +191,13 @@ export class RocketSystem {
       Number.isFinite(trajectory.visualScale)
         ? trajectory.visualScale
         : 1.0;
+    // Feature 015 (T017): composed detonation-only scale multiplier (default 1.0 = legacy).
+    const explosionScaleFactor =
+      trajectory?.explosionScaleFactor !== undefined &&
+      Number.isFinite(trajectory.explosionScaleFactor) &&
+      trajectory.explosionScaleFactor > 0
+        ? trajectory.explosionScaleFactor
+        : 1.0;
 
     // M9 ground-effect bypass ('none' -> Mine fires directly from real curved surface or classic base)
     if ((preset.ascentStyle as string) === 'none') {
@@ -202,7 +219,8 @@ export class RocketSystem {
         customColorHex,
         silent,
         forcedSpectrumIndex,
-        visualScale
+        visualScale,
+        explosionScaleFactor
       );
       return;
     }
@@ -326,6 +344,7 @@ export class RocketSystem {
       startZ,
       launchFloorY: usesSurfaceOrigin ? visibleFloorY : waterY,
       visualScale,
+      explosionScaleFactor,
       targetX,
       targetY: finalTargetY,
       targetZ,
@@ -567,7 +586,8 @@ export class RocketSystem {
           r.customColorHex,
           r.silent,
           r.forcedSpectrumIndex,
-          r.visualScale
+          r.visualScale,
+          r.explosionScaleFactor
         );
         this.rockets.splice(i, 1);
       }

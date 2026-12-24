@@ -404,6 +404,14 @@ export class FireworkEngine {
       target.z,
       bottomY
     );
+    // Feature 015 (T017/R4): composed detonation-only scale factor relative to the launch-plane
+    // visualScale — computeDepthVisualScale(burst plane) × explosionScalePct/100 ÷ launch base.
+    // Auto mode (burst==launch plane) ⇒ factor = pct/100 only; Mine never changes origin (FR-010).
+    const explosionScaleFactor = this.computeExplosionScaleFactor(
+      options?.explosionScalePct,
+      burstFixed ? options!.burstDepthCm! : depthCm,
+      visualScale
+    );
 
     this.rockets.launch(
       target.x,
@@ -427,6 +435,7 @@ export class FireworkEngine {
         usesSurfaceOrigin: !usesClassicScreenBase,
         visibleFloorY,
         visualScale,
+        explosionScaleFactor,
         launchDist3D,
         // Fixed burst plane: the rocket departs from the launch plane Z and interpolates
         // to targetZ WITHIN the already-defined ascent time (Q3 — durations unchanged).
@@ -549,6 +558,12 @@ export class FireworkEngine {
       targetZ,
       bottomY
     );
+    // Feature 015 (T017/R4): composed detonation-only scale factor (see launchAtScreenPoint).
+    const explosionScaleFactor = this.computeExplosionScaleFactor(
+      options?.explosionScalePct,
+      burstFixed ? options!.burstDepthCm! : depthCm,
+      visualScale
+    );
 
     this.rockets.launch(
       launchTargetX,
@@ -578,6 +593,7 @@ export class FireworkEngine {
             usesSurfaceOrigin: !usesClassicScreenBase,
             visibleFloorY,
             visualScale,
+            explosionScaleFactor,
             launchDist3D,
             // Fixed burst plane: depart from the launch plane Z, interpolate to targetZ
             // within the already-defined ascent time (Q3 — timeline durations unchanged).
@@ -591,9 +607,31 @@ export class FireworkEngine {
             usesSurfaceOrigin: !usesClassicScreenBase,
             visibleFloorY,
             visualScale,
+            explosionScaleFactor,
             launchDist3D,
           }
     );
+  }
+
+  /**
+   * Feature 015 (T017/R4): factor = computeDepthVisualScale(burst plane) × pct/100 divided by the
+   * launch-plane base scale, so handleDetonate composes s = visualScale × factor back to the exact
+   * detonation scale. Undefined/non-positive pct ⇒ 1 (legacy). Auto mode ⇒ burst==launch ⇒ cancels.
+   */
+  private computeExplosionScaleFactor(
+    explosionScalePct: number | undefined,
+    burstPlaneCm: number,
+    launchVisualScale: number
+  ): number {
+    const pct =
+      explosionScalePct !== undefined &&
+      Number.isFinite(explosionScalePct) &&
+      explosionScalePct > 0
+        ? explosionScalePct / 100
+        : 1;
+    const burstScale = computeDepthVisualScale(burstPlaneCm);
+    const base = launchVisualScale > 0.05 ? launchVisualScale : 1;
+    return (burstScale * pct) / base;
   }
 
   public isIdle(): boolean {
@@ -648,13 +686,23 @@ export class FireworkEngine {
     customColorHex?: string,
     silent = false,
     forcedSpectrumIndex?: number,
-    visualScale = 1.0
+    visualScale = 1.0,
+    explosionScaleFactor = 1.0
   ): void => {
     const ts = THREE.MathUtils.clamp(particleTimeScale, 0.05, 8.0);
     const fxTimeScale = THREE.MathUtils.clamp(ts, 0.25, 2.0);
     const invFxScale = 1.0 / fxTimeScale;
-    const s =
+    const sBase =
       Number.isFinite(visualScale) && visualScale > 0.05 ? visualScale : 1.0;
+    // Feature 015 (T017/R4): composed detonation-only scale —
+    // computeDepthVisualScale(burst plane) × explosionScalePct/100. Applied EXCLUSIVELY to
+    // detonation spawns (beginBurstScale, flash, light areaRadius, smoke puffs, light group and
+    // burst generators); ascent/trail/muzzle flash keep the launch-plane base scale (FR-009/SC-004).
+    const sFactor =
+      Number.isFinite(explosionScaleFactor) && explosionScaleFactor > 0
+        ? explosionScaleFactor
+        : 1.0;
+    const s = sBase * sFactor;
     const falloffDiv = s !== 1.0 ? Math.min(Math.pow(s, 1.4), 22.0) : 1.0;
 
     const prevSuppress = this.suppressAudio;
