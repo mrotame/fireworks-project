@@ -35,6 +35,14 @@ import {
   sanitizeLaunchDepthCm,
 } from './LaunchDepth';
 import {
+  ResolvedCueBurstDepth,
+  ResolvedLayerBurstDepth,
+  resolveCueBurstDepth,
+  resolveLayerBurstDepth,
+  resolveProjectBurstDepth,
+  sanitizeExplosionScalePct,
+} from './BurstDepth';
+import {
   DEFAULT_SCENARIO_ID,
   ScenarioId,
   isValidScenarioId,
@@ -76,6 +84,8 @@ export interface UpdateSettingsPatch {
   camera?: CameraPose | null;
   /** Pass depth in cm (1:10 scale, 250..100000) to override project launch depth, or null for scenario automatic default */
   launchDepthCm?: number | null;
+  /** Pass burst (detonation) depth in cm (1:10 scale, 250..100000) to override project burst depth, or null for automatic (= effective launch plane) — feature 015 */
+  burstDepthCm?: number | null;
 }
 
 export type ShowStoreListener = (project: ShowProject, isDirty: boolean) => void;
@@ -101,6 +111,8 @@ export interface AddCueInput {
   launchX?: number;
   launchAngleDeg?: number;
   swayIntensity?: number;
+  /** Optional explosion scale factor in percent (sanitized/clamped to SHOW_LIMITS bounds) — feature 015 */
+  explosionScalePct?: number;
 }
 
 export interface UpdateCuePatch {
@@ -118,6 +130,8 @@ export interface UpdateCuePatch {
   launchX?: number | null;
   launchAngleDeg?: number | null;
   swayIntensity?: number | null;
+  /** Number clamps into [MIN..MAX_EXPLOSION_SCALE_PCT]; null removes the field (=> 100%) — feature 015 */
+  explosionScalePct?: number | null;
 }
 
 export interface SkyDropTrackAllocation {
@@ -336,6 +350,10 @@ export function cloneShowProject(project: ShowProject): ShowProject {
       Number.isFinite(project.settings.launchDepthCm)
         ? { launchDepthCm: sanitizeLaunchDepthCm(project.settings.launchDepthCm) }
         : {}),
+      ...(project.settings.burstDepthCm !== undefined &&
+      Number.isFinite(project.settings.burstDepthCm)
+        ? { burstDepthCm: sanitizeLaunchDepthCm(project.settings.burstDepthCm) }
+        : {}),
     },
     layers: project.layers.map((l) => ({
       id: l.id,
@@ -346,6 +364,10 @@ export function cloneShowProject(project: ShowProject): ShowProject {
       visible: l.visible,
       ...(l.launchDepthCm !== undefined && Number.isFinite(l.launchDepthCm)
         ? { launchDepthCm: sanitizeLaunchDepthCm(l.launchDepthCm) }
+        : {}),
+      // Audio layers never carry an authorial burst depth (parity with launch depth guard).
+      ...(l.kind !== 'audio' && l.burstDepthCm !== undefined && Number.isFinite(l.burstDepthCm)
+        ? { burstDepthCm: sanitizeLaunchDepthCm(l.burstDepthCm) }
         : {}),
     })),
     tracks: project.tracks.map((t) => ({ ...t })),
@@ -588,12 +610,28 @@ export class ShowStore {
         delete cloned.settings.launchDepthCm;
       }
     }
+    if (cloned.settings.burstDepthCm !== undefined) {
+      if (Number.isFinite(cloned.settings.burstDepthCm)) {
+        cloned.settings.burstDepthCm = sanitizeLaunchDepthCm(
+          cloned.settings.burstDepthCm
+        );
+      } else {
+        delete cloned.settings.burstDepthCm;
+      }
+    }
     cloned.layers.forEach((layer) => {
       if (layer.launchDepthCm !== undefined) {
         if (Number.isFinite(layer.launchDepthCm)) {
           layer.launchDepthCm = sanitizeLaunchDepthCm(layer.launchDepthCm);
         } else {
           delete layer.launchDepthCm;
+        }
+      }
+      if (layer.burstDepthCm !== undefined) {
+        if (layer.kind === 'audio' || !Number.isFinite(layer.burstDepthCm)) {
+          delete layer.burstDepthCm;
+        } else {
+          layer.burstDepthCm = sanitizeLaunchDepthCm(layer.burstDepthCm);
         }
       }
     });
@@ -603,6 +641,13 @@ export class ShowStore {
         cue.customColorHex = normalizeCustomColorHex(cue.customColorHex);
       } else {
         delete cue.customColorHex;
+      }
+      if (cue.explosionScalePct !== undefined) {
+        if (Number.isFinite(cue.explosionScalePct)) {
+          cue.explosionScalePct = sanitizeExplosionScalePct(cue.explosionScalePct);
+        } else {
+          delete cue.explosionScalePct;
+        }
       }
     });
     this.project = cloned;
@@ -748,6 +793,20 @@ export class ShowStore {
         const nextDepth = sanitizeLaunchDepthCm(patch.launchDepthCm);
         if (this.project.settings.launchDepthCm !== nextDepth) {
           this.project.settings.launchDepthCm = nextDepth;
+          changed = true;
+        }
+      }
+    }
+    if (patch.burstDepthCm !== undefined) {
+      if (patch.burstDepthCm === null) {
+        if (this.project.settings.burstDepthCm !== undefined) {
+          delete this.project.settings.burstDepthCm;
+          changed = true;
+        }
+      } else if (Number.isFinite(patch.burstDepthCm)) {
+        const nextDepth = sanitizeLaunchDepthCm(patch.burstDepthCm);
+        if (this.project.settings.burstDepthCm !== nextDepth) {
+          this.project.settings.burstDepthCm = nextDepth;
           changed = true;
         }
       }
@@ -966,6 +1025,28 @@ export class ShowStore {
     return true;
   }
 
+  /** Per-layer burst (detonation) depth override — mirrors setLayerLaunchDepth; audio layers refuse (FR-002 parity). */
+  public setLayerBurstDepth(layerId: string, burstDepthCm: number | null): boolean {
+    const layer = this.getLayerById(layerId);
+    if (!layer || layer.kind === 'audio') return false;
+
+    if (burstDepthCm === null) {
+      if (layer.burstDepthCm === undefined) return false;
+      delete layer.burstDepthCm;
+      this.touch();
+      this.emit();
+      return true;
+    }
+
+    if (!Number.isFinite(burstDepthCm)) return false;
+    const next = sanitizeLaunchDepthCm(burstDepthCm);
+    if (layer.burstDepthCm === next) return false;
+    layer.burstDepthCm = next;
+    this.touch();
+    this.emit();
+    return true;
+  }
+
   public getEffectiveProjectLaunchDepth(): ResolvedProjectLaunchDepth {
     return resolveProjectLaunchDepth(this.project.settings);
   }
@@ -983,6 +1064,26 @@ export class ShowStore {
     const cue = this.project.cues.find((c) => c.id === cueId);
     if (!cue) return null;
     return resolveCueLaunchDepth(this.project, cue);
+  }
+
+  public getEffectiveProjectBurstDepth() {
+    return resolveProjectBurstDepth(this.project.settings);
+  }
+
+  public getEffectiveLayerBurstDepth(
+    layerId: string
+  ): ResolvedLayerBurstDepth | null {
+    const layer = this.getLayerById(layerId);
+    if (!layer) return null;
+    return resolveLayerBurstDepth(this.project, layer);
+  }
+
+  public getEffectiveCueBurstDepth(
+    cueId: string
+  ): ResolvedCueBurstDepth | null {
+    const cue = this.project.cues.find((c) => c.id === cueId);
+    if (!cue) return null;
+    return resolveCueBurstDepth(this.project, cue);
   }
 
   public removeLayer(layerId: string, force = false): boolean {
@@ -2143,6 +2244,11 @@ export class ShowStore {
       }
     }
 
+    // Feature 015: explosion scale is per-cue authorial state, independent of ascent style.
+    if (input.explosionScalePct !== undefined && Number.isFinite(input.explosionScalePct)) {
+      cue.explosionScalePct = sanitizeExplosionScalePct(input.explosionScalePct);
+    }
+
     const resolvedDuration = input.cueDurationSec ?? resolveCueTiming(cue).totalDurationSec;
     this.project.cues.push(cue);
     this.ensureDurationFits(cue.startTime, resolvedDuration);
@@ -2363,6 +2469,22 @@ export class ShowStore {
         const nextSway = sanitizeSwayIntensity(patch.swayIntensity);
         if (cue.swayIntensity !== nextSway) {
           cue.swayIntensity = nextSway;
+          changed = true;
+        }
+      }
+    }
+
+    // Feature 015: explosion scale factor — clamped (never rejected), null removes the field.
+    if (patch.explosionScalePct !== undefined) {
+      if (patch.explosionScalePct === null) {
+        if (cue.explosionScalePct !== undefined) {
+          delete cue.explosionScalePct;
+          changed = true;
+        }
+      } else if (Number.isFinite(patch.explosionScalePct)) {
+        const nextScale = sanitizeExplosionScalePct(patch.explosionScalePct);
+        if (cue.explosionScalePct !== nextScale) {
+          cue.explosionScalePct = nextScale;
           changed = true;
         }
       }
