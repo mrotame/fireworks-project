@@ -172,18 +172,20 @@ describe('FwFileAccess (.fwc guard and audio blob round-trip — feature 016)', 
   function buildStoreWithAudio(name = 'trilha.wav', dataBytes = 320): {
     store: ShowStore;
     bytes: Uint8Array;
+    durationSec: number;
   } {
     const store = new ShowStore();
     store.setTitle('Show com Trilha');
     const bytes = buildWavBytes(dataBytes);
+    const durationSec = dataBytes / 16000;
     const result = store.importAudioAsset({
       name,
       format: 'wav',
-      durationSec: dataBytes / 16000,
+      durationSec,
       bytes,
     });
     if (!result.ok) throw new Error(`importAudioAsset falhou: ${result.message}`);
-    return { store, bytes };
+    return { store, bytes, durationSec };
   }
 
   it('validateFwFilePath accepts .fw AND .fwc, rejects others citing both', () => {
@@ -218,15 +220,17 @@ describe('FwFileAccess (.fwc guard and audio blob round-trip — feature 016)', 
     expect(decodedBlob).toBeDefined();
     expect(Array.from(decodedBlob!)).toEqual(Array.from(bytes));
 
-    // .fw sem áudio: audioBlobs vazio, mas presente.
+    // .fw leve: o asset permanece no mapa com 0 bytes (item pendente).
     const fwOnly = path.join(tmpDir, 'sem-audio.fw');
     await saveFwFileToDisk(store.getProject(), fwOnly, false);
     const readFw = await readFwFileFromDisk(fwOnly);
-    expect(readFw.audioBlobs.size).toBe(0);
+    const fwAssets = readFw.project.audioAssets ?? [];
+    expect(fwAssets).toHaveLength(1);
+    expect(readFw.audioBlobs.get(fwAssets[0].blobId)?.byteLength ?? -1).toBe(0);
   });
 
   it('saveFwFileToDisk writes COMPLETE for .fwc and LIGHT for .fw', async () => {
-    const { store, bytes } = buildStoreWithAudio();
+    const { store, bytes, durationSec } = buildStoreWithAudio();
     const project = store.getProject();
     const blobs = store.getAudioBlobs();
 
@@ -245,7 +249,7 @@ describe('FwFileAccess (.fwc guard and audio blob round-trip — feature 016)', 
     const assets = readBack.project.audioAssets ?? [];
     expect(assets).toHaveLength(1);
     expect(assets[0].name).toBe('trilha.wav');
-    expect(assets[0].durationSec).toBeCloseTo(bytes.length / 16000, 6);
+    expect(assets[0].durationSec).toBeCloseTo(durationSec, 6);
     // Item vira pendente (0 bytes) no formato leve.
     const blob = readBack.audioBlobs.get(assets[0].blobId);
     expect(blob).toBeDefined();
