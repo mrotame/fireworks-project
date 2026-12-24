@@ -135,7 +135,8 @@ function buildFlac(opts: {
 // ---------------------------------------------------------------------------
 
 function bmffBox(id: string, payload: Uint8Array): Uint8Array {
-  return cat(ascii(id), u32be(payload.length + 8), payload);
+  // ISO BMFF: box size FIRST (4 bytes BE), then the 4-char type.
+  return cat(u32be(payload.length + 8), ascii(id), payload);
 }
 
 function buildMvhd(version: 0 | 1, timescale: number, duration: number): Uint8Array {
@@ -194,7 +195,10 @@ function buildM4a(opts: {
   mdhdOnly?: boolean;
 }): Uint8Array {
   const ftyp = bmffBox('ftyp', cat(ascii('M4A '), ascii('m4a '), u32be(0)));
-  const mdhd = buildMdhd(opts.mvhdVersion ?? 0, opts.timescale ?? 44100, opts.duration ?? 44100 * 2);
+  const mdhd = bmffBox(
+    'mdhd',
+    buildMdhd(opts.mvhdVersion ?? 0, opts.timescale ?? 44100, opts.duration ?? 44100 * 2)
+  );
   const trakWithMdhd = bmffBox('trak', bmffBox('mdia', mdhd));
   const moovBody = opts.mdhdOnly ? trakWithMdhd : cat(bmffBox('mvhd', buildMvhd(opts.mvhdVersion ?? 0, opts.timescale ?? 1000, opts.duration ?? 5000)), trakWithMdhd);
   const moov = bmffBox('moov', moovBody);
