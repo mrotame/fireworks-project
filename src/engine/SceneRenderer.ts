@@ -1399,7 +1399,10 @@ export class SceneRenderer {
     clientX: number,
     clientY: number,
     preferredZ = 0,
-    usesSurfaceOrigin = false
+    usesSurfaceOrigin = false,
+    /** Feature 015: when the burst plane is fixed, the launch ORIGIN (bottomY) is resolved
+     * on this plane instead of preferredZ; the target stays on preferredZ. */
+    originPlaneZ?: number
   ): { target: THREE.Vector3; bottomY: number } {
     const rect = this.renderer.domElement.getBoundingClientRect();
     const w = Math.max(rect.width, window.innerWidth, 1);
@@ -1450,11 +1453,25 @@ export class SceneRenderer {
         if (hit.y < minTargetY) {
           hit.y = minTargetY;
         }
+        // Feature 015: when a separate launch plane is given (fixed burst plane), the origin
+        // floor Y is resolved on THAT plane while the target stays on preferredZ.
+        const hasOriginPlane =
+          originPlaneZ !== undefined &&
+          Number.isFinite(originPlaneZ) &&
+          Math.abs(originPlaneZ - preferredZ) > 1e-6;
+        let bottomY: number;
+        if (usesSurfaceOrigin) {
+          bottomY = hasOriginPlane
+            ? getScenarioSurfaceY(this.currentScenario, hit.x, originPlaneZ!)
+            : surfaceY;
+        } else {
+          bottomY = hasOriginPlane
+            ? this.getStageBottomWorldY(originPlaneZ!)
+            : this.getStageBottomWorldY(preferredZ);
+        }
         return {
           target: hit,
-          bottomY: usesSurfaceOrigin
-            ? surfaceY
-            : this.getStageBottomWorldY(preferredZ),
+          bottomY,
         };
       }
     }

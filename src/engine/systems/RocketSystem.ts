@@ -43,6 +43,13 @@ export interface RocketTrajectoryOptions {
   wobblePhase?: number;
   /** True when rocket emerges from a real 3D scenario surface (sand/ocean) instead of classic screen bottom */
   usesSurfaceOrigin?: boolean;
+  /**
+   * Feature 015: world Z of the LAUNCH plane when the burst plane is fixed and separate.
+   * The rocket departs at startZ = launchPlaneZ (no per-seed jitter) and interpolates to
+   * targetZ within the same flightTime (Q3 — ascent duration unchanged). Undefined = legacy
+   * behavior (startZ derived from targetZ with natural jitter).
+   */
+  launchPlaneZ?: number;
   /** Minimum world Y where the rocket becomes visible above the curved horizon line-of-sight */
   visibleFloorY?: number;
   /** Soft compensated visual scale factor (1.0 at classic 660 cm) */
@@ -219,9 +226,16 @@ export class RocketSystem {
     let nextRngState = initialRngState;
     try {
       const randStartX = targetX + rand(-5.5, 5.5) * Math.min(visualScale, 2.2);
-      startZ =
+      // Feature 015 (FR-004): with a fixed burst plane the rocket departs exactly at the
+      // launch plane Z (no per-seed jitter); automatic mode keeps the legacy jitter around
+      // targetZ. The rand draw is preserved in both branches to keep the RNG stream stable.
+      const legacyStartZJitter =
         targetZ +
         rand(-2.5, 2.5) * (usesSurfaceOrigin ? Math.min(visualScale, 1.5) : 1.0);
+      const hasLaunchPlane =
+        trajectory?.launchPlaneZ !== undefined &&
+        Number.isFinite(trajectory.launchPlaneZ);
+      startZ = hasLaunchPlane ? trajectory!.launchPlaneZ! : legacyStartZJitter;
       const randWobbleFreq = rand(14, 22);
       const randWobbleAmp = rand(0.18, 0.42);
       const randWobblePhase = rand(0, Math.PI * 2);

@@ -24,7 +24,7 @@ import { ParticleLightAggregator } from './systems/ParticleLightAggregator';
 import { RocketSystem } from './systems/RocketSystem';
 import { PhysicsSystem } from './systems/PhysicsSystem';
 import { BURST_REGISTRY, BurstContext } from './bursts';
-import { resolveCueTiming } from '../show/FireworkTiming';
+import { resolveCueTiming, hasRocketAscent } from '../show/FireworkTiming';
 import {
   DEFAULT_CAMERA_POSE,
   getNightBeachHorizonDistance,
@@ -46,7 +46,10 @@ export const FIXED_SIM_DT = 1 / 60;
 
 export type CueLaunchDepthResolver = (
   cue: ShowCue
-) => Pick<ResolvedLayerLaunchDepth, 'effectiveCm' | 'usesClassicScreenBase'>;
+) => Pick<ResolvedLayerLaunchDepth, 'effectiveCm' | 'usesClassicScreenBase'> & {
+  /** Effective burst depth in cm when the cascade resolves to a fixed plane; undefined = automatic (burst on launch plane) — feature 015 */
+  burstDepthCm?: number;
+};
 
 export interface FireworkEngineOptions {
   forceCpu?: boolean;
@@ -66,6 +69,14 @@ export interface CueLaunchOptions {
   launchDepthCm?: number;
   /** True only for 'black' scenario in automatic mode (preserves exact legacy screen-bottom launch) */
   usesClassicScreenBase?: boolean;
+  /**
+   * Effective burst (detonation) depth in cm when the feature-015 cascade resolves to a FIXED
+   * plane (layer override or project default). Undefined = automatic mode: the rocket bursts on
+   * the effective launch plane preserving the current per-seed jitter (FR-003/FR-004).
+   */
+  burstDepthCm?: number;
+  /** Per-cue explosion scale factor in percent (25..400, default 100); affects ONLY the detonation (T017) */
+  explosionScalePct?: number;
 }
 
 export type CueLaunchTiming = CueLaunchOptions;
@@ -348,8 +359,18 @@ export class FireworkEngine {
     const visualScale = computeDepthVisualScale(depthCm);
     const jitterSpan = Math.min(2.0, Math.max(0.8, visualScale));
 
+    // Feature 015 (FR-004/FR-010): a FIXED burst plane applies only to rockets with ascent;
+    // Mine keeps its jet at the launch/base plane ignoring burstDepthCm.
+    const burstFixed =
+      hasRocketAscent(type) &&
+      options?.burstDepthCm !== undefined &&
+      Number.isFinite(options.burstDepthCm);
+
     let targetZ: number;
-    if (options?.seed !== undefined) {
+    if (burstFixed) {
+      // Fixed mode: exact world Z of the burst plane, NO per-seed jitter between mortiers.
+      targetZ = launchDepthCmToWorldZ(options!.burstDepthCm!);
+    } else if (options?.seed !== undefined) {
       enterMulberryState(mixSeed32((options.seed ^ 0x243f6a88) >>> 0));
       try {
         targetZ = usesClassicScreenBase
@@ -368,7 +389,8 @@ export class FireworkEngine {
       clientX,
       clientY,
       targetZ,
-      !usesClassicScreenBase
+      !usesClassicScreenBase,
+      burstFixed ? baseZ : undefined
     );
     const pan = THREE.MathUtils.clamp(
       (clientX / Math.max(window.innerWidth, 1)) * 2 - 1,
@@ -406,6 +428,9 @@ export class FireworkEngine {
         visibleFloorY,
         visualScale,
         launchDist3D,
+        // Fixed burst plane: the rocket departs from the launch plane Z and interpolates
+        // to targetZ WITHIN the already-defined ascent time (Q3 — durations unchanged).
+        launchPlaneZ: burstFixed ? baseZ : undefined,
         onSurfaceLaunchFlash:
           !usesClassicScreenBase && !isBehindHorizon
             ? this.emitSurfaceLaunchFlash
@@ -437,8 +462,18 @@ export class FireworkEngine {
     const visualScale = computeDepthVisualScale(depthCm);
     const jitterSpan = Math.min(2.0, Math.max(0.8, visualScale));
 
+    // Feature 015 (FR-004/FR-010): FIXED burst plane only for rockets with ascent;
+    // Mine ignores burstDepthCm and keeps its jet at the base/launch plane.
+    const burstFixed =
+      hasRocketAscent(type) &&
+      options?.burstDepthCm !== undefined &&
+      Number.isFinite(options.burstDepthCm);
+
     let targetZ: number;
-    if (options?.seed !== undefined) {
+    if (burstFixed) {
+      // Fixed mode: exact world Z of the burst plane, NO per-seed jitter between mortiers.
+      targetZ = launchDepthCmToWorldZ(options!.burstDepthCm!);
+    } else if (options?.seed !== undefined) {
       enterMulberryState(mixSeed32((options.seed ^ 0x243f6a88) >>> 0));
       try {
         targetZ = usesClassicScreenBase
@@ -466,17 +501,22 @@ export class FireworkEngine {
       swayIntensity: options?.swayIntensity,
     });
 
+    // Feature 015 (FR-004/R3): when the burst plane is fixed and differs from the launch
+    // plane, the ORIGIN (bottomY/startX) is resolved on the LAUNCH plane surface while the
+    // TARGET stays on the burst plane; occlusion/dist are computed at the detonation point.
+    const originPlaneZ = burstFixed ? baseZ : targetZ;
+
     let bottomY: number;
     let startX: number | undefined;
     let launchTargetX = target.x;
 
     if (usesClassicScreenBase) {
-      bottomY = this.renderer.getStageBottomWorldY(targetZ);
+      bottomY = this.renderer.getStageBottomWorldY(originPlaneZ);
       if (resolvedTraj.hasAscent) {
         const baseWorld = this.renderer.normalizedStageToWorld(
           resolvedTraj.launchX,
           1.0,
-          targetZ
+          originPlaneZ
         );
         startX = baseWorld.x;
       }
@@ -484,7 +524,7 @@ export class FireworkEngine {
       const originNx = resolvedTraj.hasAscent ? resolvedTraj.launchX : clampedX;
       const surfaceStart = this.renderer.stageNormalizedXOnSurface(
         originNx,
-        targetZ
+        originPlaneZ
       );
       bottomY = surfaceStart.y;
       if (resolvedTraj.hasAscent) {
@@ -495,14 +535,17 @@ export class FireworkEngine {
     }
 
     const originX = startX ?? launchTargetX;
+    // FR-004/R3: with a FIXED burst plane, launchDist3D and visibleFloorY are evaluated at the
+    // DETONATION point; automatic mode keeps the exact legacy expressions (SC-005 retro-compat).
+    const horizonEvalX = burstFixed ? launchTargetX : originX;
     const launchDist3D = this.burstCtx.computeDist3D(
-      originX,
+      horizonEvalX,
       bottomY,
       targetZ
     );
     const { isBehindHorizon, visibleFloorY } = this.computeVisibleHorizonFloorY(
       scenario,
-      originX,
+      horizonEvalX,
       targetZ,
       bottomY
     );
@@ -536,6 +579,9 @@ export class FireworkEngine {
             visibleFloorY,
             visualScale,
             launchDist3D,
+            // Fixed burst plane: depart from the launch plane Z, interpolate to targetZ
+            // within the already-defined ascent time (Q3 — timeline durations unchanged).
+            launchPlaneZ: burstFixed ? baseZ : undefined,
             onSurfaceLaunchFlash:
               !usesClassicScreenBase && !isBehindHorizon
                 ? this.emitSurfaceLaunchFlash
@@ -827,6 +873,10 @@ export class FireworkEngine {
       swayIntensity: cue.swayIntensity,
       launchDepthCm: depth?.effectiveCm,
       usesClassicScreenBase: depth?.usesClassicScreenBase,
+      // Feature 015 (FR-016/R9): effective burst plane + explosion scale feed the launch so
+      // scrub reconstruction is bit-identical for the same authorial configuration.
+      burstDepthCm: depth?.burstDepthCm,
+      explosionScalePct: cue.explosionScalePct,
     });
   }
 
@@ -841,8 +891,14 @@ export class FireworkEngine {
     for (let i = 0; i < cues.length; i++) {
       const c = cues[i];
       const d = resolveDepth?.(c);
+      // Feature 015: effective burst pair (`effectiveCm:configured?`) + explosion scale enter
+      // the signature so any authorial change invalidates deterministic reconstruction.
+      const burstCm =
+        d?.burstDepthCm !== undefined && Number.isFinite(d.burstDepthCm)
+          ? d.burstDepthCm
+          : null;
       parts.push(
-        `${c.id}|${c.type}|${c.colorPalette}|${c.customColorHex ?? ''}|${c.seed}|${c.startTime}|${c.x}|${c.y}|${c.customAscentSec ?? ''}|${c.customAfterglowSec ?? ''}|${c.launchX ?? ''}|${c.launchAngleDeg ?? ''}|${c.swayIntensity ?? ''}|${d ? `${d.effectiveCm}:${d.usesClassicScreenBase ? 1 : 0}` : ''}`
+        `${c.id}|${c.type}|${c.colorPalette}|${c.customColorHex ?? ''}|${c.seed}|${c.startTime}|${c.x}|${c.y}|${c.customAscentSec ?? ''}|${c.customAfterglowSec ?? ''}|${c.launchX ?? ''}|${c.launchAngleDeg ?? ''}|${c.swayIntensity ?? ''}|${d ? `${d.effectiveCm}:${d.usesClassicScreenBase ? 1 : 0}` : ''}|${burstCm !== null ? `${burstCm}:1` : ':0'}|${c.explosionScalePct ?? ''}`
       );
     }
     return parts.join(';');
