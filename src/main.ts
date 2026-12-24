@@ -23,7 +23,6 @@ import {
 import { getScenarioDefinition } from './show/ScenarioCatalog';
 import {
   FwFileError,
-  buildFwFilename,
   decodeFwFileWithBlobs,
   encodeFwFile,
 } from './show/FwFormat';
@@ -35,6 +34,10 @@ import {
   serializeLayerToClipboard,
 } from './show/ShowClipboard';
 import { ShowStore, snapTime } from './show/ShowStore';
+import {
+  SaveFormat,
+  buildSaveFilename,
+} from './show/SaveFormat';
 import {
   detectAudioFile,
   generateCopyName,
@@ -443,6 +446,36 @@ interface WritableFileHandleLike {
 }
 
 let currentFileHandle: WritableFileHandleLike | null = null;
+// Feature 016 (data-model §3): transient session state — the save format memory.
+// `null` = project never saved (first "Salvar" asks, FR-004). Set by the first-save
+// choice, the opened file's extension (T014) or "Salvar como…" (T020, FR-008).
+let currentSaveFormat: SaveFormat | null = null;
+// True when the opened file decoded with ≥ 1 audio blob having byteLength > 0;
+// drives the FR-014 discard confirmation when the current format is light.
+let openedFileHadEmbeddedAudio = false;
+// First reader: the FR-014 discard confirmation (T016). The void reference keeps
+// the strict `noUnusedLocals` build green while the field is staged by T008/T014.
+void openedFileHadEmbeddedAudio;
+
+const SAVE_FORMAT_CHOICE_FW = 'Projeto simples (.fw)';
+const SAVE_FORMAT_CHOICE_FWC = 'Projeto completo (.fwc)';
+
+/**
+ * Feature 016 (T007): thin typed wrapper over the existing multi-option
+ * ToastOverlay.chooseAction dialog. Resolves the chosen SaveFormat, or null on
+ * cancel/ESC/click-outside (abort without writing anything — US1 scenario 3).
+ */
+async function chooseSaveFormat(): Promise<SaveFormat | null> {
+  const choice = await toast.chooseAction(
+    'Salvar show',
+    'Projeto simples (.fw) é leve e não embute as músicas; projeto completo (.fwc) é autocontido e preserva todo o áudio.',
+    [SAVE_FORMAT_CHOICE_FW, SAVE_FORMAT_CHOICE_FWC],
+    'Cancelar'
+  );
+  if (choice === SAVE_FORMAT_CHOICE_FW) return 'fw';
+  if (choice === SAVE_FORMAT_CHOICE_FWC) return 'fwc';
+  return null;
+}
 
 const resolveCueDepthForProject = (cue: ShowCue) => {
   const project = store.getProject();
@@ -1822,7 +1855,9 @@ function handlePlayShowEscape(): void {
 }
 
 function triggerBrowserDownload(buffer: ArrayBuffer, filename: string): void {
-  const safeName = filename.toLowerCase().endsWith('.fw')
+  // Feature 016 (FR-006): respect the received extension (.fw OR .fwc) instead
+  // of forcing a `.fw` suffix; only append when the name has no known extension.
+  const safeName = /\.(fw|fwc)$/i.test(filename)
     ? filename
     : `${filename}.fw`;
   const blob = new Blob([buffer], { type: 'application/octet-stream' });
@@ -1849,11 +1884,24 @@ async function writeToFileHandle(
 async function handleSaveFile(): Promise<void> {
   try {
     const project = store.getProject();
-    const buffer = encodeFwFile(project, store.getAudioBlobs());
+    // Feature 016 (FR-004): a never-saved project asks for the format BEFORE
+    // writing; cancel aborts without touching the project or the disk.
+    if (currentSaveFormat === null) {
+      const chosen = await chooseSaveFormat();
+      if (!chosen) return;
+      currentSaveFormat = chosen;
+    }
+    const format = currentSaveFormat;
+    // FR-001/FR-002: `.fwc` embeds audio bytes; the light `.fw` never does.
+    const buffer =
+      format === 'fwc'
+        ? encodeFwFile(project, store.getAudioBlobs())
+        : encodeFwFile(project);
     if (currentFileHandle) {
       try {
         await writeToFileHandle(currentFileHandle, buffer);
-        const savedName = currentFileHandle.name ?? buildFwFilename(project.title);
+        const savedName =
+          currentFileHandle.name ?? buildSaveFilename(project.title, format);
         store.markSaved();
         toast.showToast(`Show salvo em ${savedName}`, 'success');
         return;
@@ -1863,13 +1911,20 @@ async function handleSaveFile(): Promise<void> {
       }
     }
 
-    const filename = buildFwFilename(project.title);
+    const filename = buildSaveFilename(project.title, format);
     triggerBrowserDownload(buffer, filename);
     store.markSaved();
-    toast.showToast(`Show salvo em ${filename}`, 'success');
+    // FR-006: without a write handle the browser downloads a NEW copy instead
+    // of overwriting on disk — say so discreetly.
+    toast.showToast(
+      `Nova cópia baixada: ${filename} (o arquivo original não foi sobrescrito)`,
+      'success'
+    );
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : 'Não foi possível salvar o arquivo .fw.';
+      err instanceof Error
+        ? err.message
+        : 'Não foi possível salvar o arquivo do show (.fw/.fwc).';
     toast.showToast(msg, 'error');
   }
 }
@@ -1877,7 +1932,10 @@ async function handleSaveFile(): Promise<void> {
 async function handleSaveFileAs(): Promise<void> {
   try {
     const project = store.getProject();
-    const suggestedName = buildFwFilename(project.title);
+    const suggestedName = buildSaveFilename(
+      project.title,
+      currentSaveFormat ?? 'fw'
+    );
     const winWithPicker = window as unknown as {
       showSaveFilePicker?: (opts: {
         suggestedName?: string;
@@ -1957,6 +2015,17 @@ async function handleOpenFile(file: File): Promise<void> {
       playback.stop();
     }
     currentFileHandle = null;
+    // Feature 016 (data-model §3): project switch resets the save-format memory.
+    // The embedded-audio flag is derived from the decode here (T014 completes
+    // the session state with the write handle and the format-from-name rule).
+    currentSaveFormat = null;
+    openedFileHadEmbeddedAudio = false;
+    for (const bytes of audioBlobs.values()) {
+      if (bytes.byteLength > 0) {
+        openedFileHadEmbeddedAudio = true;
+        break;
+      }
+    }
     engine.reset();
     musicPlayer.dropCachedBuffer(); // Decoded buffers belong to the OLD project.
     store.loadProject(loaded, audioBlobs);
@@ -2006,6 +2075,9 @@ async function handleNewShow(): Promise<void> {
     playback.stop();
   }
   currentFileHandle = null;
+  // Feature 016 (data-model §3): a project switch resets the save-format memory.
+  currentSaveFormat = null;
+  openedFileHadEmbeddedAudio = false;
   engine.reset();
   const keptHeight = currentTimelineHeightPx;
   store.resetNew();
