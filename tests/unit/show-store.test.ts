@@ -3,6 +3,7 @@ import { resolveCueTiming } from '../../src/show/FireworkTiming';
 import { serializeLayerToClipboard } from '../../src/show/ShowClipboard';
 import {
   ShowStore,
+  cloneShowProject,
   createDefaultShowProject,
   getSnapStepSec,
   snapTime,
@@ -1657,5 +1658,135 @@ describe('ShowStore audioCues mutators (feature 014 — T013 / FR-009..FR-012)',
 
     // Asset não existe ⇒ no-op.
     expect(store.resizeAudioCueTrim('acue-inexistente', 0, 1)).toBeNull();
+  });
+});
+
+
+describe('ShowStore burst depth cascade & explosion scale (feature 015 — T005/T006)', () => {
+  it('updateSettings sanitizes burstDepthCm and null removes the field (auto cascade)', () => {
+    const store = new ShowStore();
+
+    store.updateSettings({ burstDepthCm: 90 });
+    expect(store.getProject().settings.burstDepthCm).toBe(250); // clamp inferior
+
+    store.updateSettings({ burstDepthCm: 250000 });
+    expect(store.getProject().settings.burstDepthCm).toBe(100000); // clamp superior
+
+    store.updateSettings({ burstDepthCm: 1500.26 });
+    expect(store.getProject().settings.burstDepthCm).toBe(1500.3); // round 0.1 cm
+
+    store.updateSettings({ burstDepthCm: null });
+    expect(store.getProject().settings.burstDepthCm).toBeUndefined();
+
+    // Resolvers de conveniência espelham os de launch depth
+    expect(store.getEffectiveProjectBurstDepth().mode).toBe('auto');
+    store.updateSettings({ burstDepthCm: 1200 });
+    const eff = store.getEffectiveLayerBurstDepth(store.getProject().layers[0].id);
+    expect(eff.mode).toBe('fixed');
+    expect(eff.source).toBe('project');
+    expect(eff.effectiveCm).toBe(1200);
+  });
+
+  it('setLayerBurstDepth mirrors setLayerLaunchDepth (reject missing layer, no-op when equal, null inherits)', () => {
+    const store = new ShowStore();
+    const l1 = store.getProject().layers[0].id;
+
+    // Camada inexistente => recusa
+    expect(store.setLayerBurstDepth('layer-inexistente', 900)).toBe(false);
+
+    // Define override próprio
+    expect(store.setLayerBurstDepth(l1, 2800)).toBe(true);
+    expect(store.getLayerById(l1)?.burstDepthCm).toBe(2800);
+
+    // Valor igual => no-op (sem entrada nova no undo)
+    expect(store.setLayerBurstDepth(l1, 2800)).toBe(false);
+
+    // Clamp segue sanitizeLaunchDepthCm
+    expect(store.setLayerBurstDepth(l1, 250000)).toBe(true);
+    expect(store.getLayerById(l1)?.burstDepthCm).toBe(100000);
+
+    // null => delete/inherit
+    expect(store.setLayerBurstDepth(l1, null)).toBe(true);
+    expect(store.getLayerById(l1)?.burstDepthCm).toBeUndefined();
+    expect(store.setLayerBurstDepth(l1, null)).toBe(false); // já estava herdados
+
+    // Camada inexistente com null também recusa
+    expect(store.setLayerBurstDepth('layer-inexistente', null)).toBe(false);
+
+    const eff = store.getEffectiveLayerBurstDepth(l1);
+    expect(eff.source).toBe('launch-plane');
+  });
+
+  it('setLayerBurstDepth refuses audio layers (FR-002 parity with launch depth guard)', () => {
+    const store = new ShowStore();
+    const audio = store.addLayer('Trilha', { kind: 'audio' })!;
+    expect(store.setLayerBurstDepth(audio.layer.id, 1500)).toBe(false);
+    expect(store.getLayerById(audio.layer.id)?.burstDepthCm).toBeUndefined();
+    expect(store.setLayerBurstDepth(audio.layer.id, null)).toBe(false);
+  });
+
+  it('updateCue clamps explosionScalePct (25..400) without rejecting and null removes the field', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const cue = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 1.0 })!;
+
+    expect(cue.explosionScalePct).toBeUndefined(); // ausente => 100% por resolução
+
+    store.updateCue(cue.id, { explosionScalePct: 200 });
+    expect(store.getProject().cues.find((c) => c.id === cue.id)?.explosionScalePct).toBe(200);
+
+    // Fora da faixa => clamp silencioso (comportamento de UI/arraste), nunca rejeita
+    store.updateCue(cue.id, { explosionScalePct: 5 });
+    expect(store.getProject().cues.find((c) => c.id === cue.id)?.explosionScalePct).toBe(25);
+    store.updateCue(cue.id, { explosionScalePct: 999 });
+    expect(store.getProject().cues.find((c) => c.id === cue.id)?.explosionScalePct).toBe(400);
+
+    // Arredonda para inteiro
+    store.updateCue(cue.id, { explosionScalePct: 137.6 });
+    expect(store.getProject().cues.find((c) => c.id === cue.id)?.explosionScalePct).toBe(138);
+
+    // null => remove campo (volta a 100%)
+    store.updateCue(cue.id, { explosionScalePct: null });
+    expect(store.getProject().cues.find((c) => c.id === cue.id)?.explosionScalePct).toBeUndefined();
+  });
+
+  it('addCue accepts optional explosionScalePct with sanitization', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const cue = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 1.0, explosionScalePct: 150 })!;
+    expect(cue.explosionScalePct).toBe(150);
+
+    const cue2 = store.addCue({ trackId: t1, type: 'willow', colorPalette: 'gold', startTime: 5.0, explosionScalePct: -3 })!;
+    expect(cue2.explosionScalePct).toBe(25);
+
+    const cue3 = store.addCue({ trackId: t1, type: 'ring', colorPalette: 'gold', startTime: 9.0 })!;
+    expect(cue3.explosionScalePct).toBeUndefined();
+  });
+
+  it('clone/sanitization preserves the new fields (settings + layer) and drops non-finite values', () => {
+    const store = new ShowStore();
+    const raw = createDefaultShowProject();
+    raw.settings.burstDepthCm = 1500;
+    raw.layers[0].burstDepthCm = 2800;
+
+    store.loadProject(raw);
+    expect(store.getProject().settings.burstDepthCm).toBe(1500);
+    expect(store.getProject().layers[0].burstDepthCm).toBe(2800);
+
+    // loadProject sanitiza fora de faixa e descarta não-finito (padrão launch depth)
+    const raw2 = createDefaultShowProject();
+    raw2.settings.burstDepthCm = 90;
+    raw2.layers[0].burstDepthCm = Number.NaN;
+    store.loadProject(raw2);
+    expect(store.getProject().settings.burstDepthCm).toBe(250);
+    expect(store.getProject().layers[0].burstDepthCm).toBeUndefined();
+
+    // cloneShowProject preserva ambos
+    const p = store.getProject();
+    p.settings.burstDepthCm = 1200;
+    p.layers[0].burstDepthCm = 3400;
+    const cloned = cloneShowProject(p);
+    expect(cloned.settings.burstDepthCm).toBe(1200);
+    expect(cloned.layers[0].burstDepthCm).toBe(3400);
   });
 });
