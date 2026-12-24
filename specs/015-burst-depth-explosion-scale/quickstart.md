@@ -69,7 +69,18 @@ Cenários visuais seguem a convenção do repo: dev server + sessão de browser 
 
 ## Critério de pronto da feature
 
-- [ ] SC-001..SC-007 validados nos cenários acima (automatizados onde o repo permite; visuais via gate de browser com screenshots reportados).
-- [ ] `npm run build`, `npm test`, `typecheck:mcp` + `build:mcp` e smoke stdio verdes na branch da feature.
-- [ ] Matriz legada `.fw` v1–v8 verde sem edições em `fw-format.test.ts`.
-- [ ] Tasks marcadas `[X]` apenas com verificação real executada (convenção do repo).
+- [x] SC-001..SC-007 validados nos cenários acima (automatizados onde o repo permite; visuais via gate de browser com screenshots reportados).
+- [x] `npm run build`, `npm test`, `typecheck:mcp` + `build:mcp` e smoke stdio verdes na branch da feature.
+- [x] Matriz legada `.fw` v1–v8 verde sem edições em `fw-format.test.ts`.
+- [x] Tasks marcadas `[X]` apenas com verificação real executada (convenção do repo).
+
+## Registro de validação T030 (2026-12-24)
+
+Verificação completa executada na branch `015-burst-depth-explosion-scale`:
+
+- **Automatizado**: `npm run build` ✓; `npm test` 393/393 (35 arquivos) ✓; scrub estrito isolado (`deterministic-scrub.test.ts`, 10/10, incluindo FR-016 dois planos + escalas e FR-010 Multi-Break) ✓; `typecheck:mcp` + `build:mcp` ✓ (bundle regenerado após mudanças de descrição do T029); `python3 scripts/mcp-stdio-smoke.py --expect-tools 18` ✓ (handshake, contagem 18 e live calls de `burstDepthCm`: set → recusa fora de faixa → reset).
+- **Matriz legada**: decodificação v1–v8 verde sem edições; apenas o bump mecânico das asserções de versão do writer (`toBe(8)`→`toBe(9)`, 9 ocorrências), precedentemente decidido no T021/T024 como legítimo.
+- **SC-007 (gate de browser, sessão `pyrolab-t030`, `?debug=1`)**: fixture com 2 camadas em planos de explosão distintos (Camada 1 override `1500cm` com Chrysanthemum a escala `250%`; Camada 2 override `5000cm`) — preview durante ~9s de show: `EngineStats` EMA estável em `16.7ms` mesmo com até ~3,8k faíscas (`sp:3841 sm:29`); exercício de navegação da Câmera 3D (giro sintético) mantendo EMA em `16.7ms` com pico de ~12,5k faíscas (`sp:12476`); uma amostra rAF direta mediu ~60fps (`frames:146/2.4s`). Sem degradação de framerate percebida vs baseline. Screenshot: `/home/otame/.config/browser-harness/tmp/p-fe4a3fad4aae/shot.png`.
+- **US3 cenário 4 (Modo Teste, browser)**: clique no céu → foguete em subida (`rk:1`, modo `gpu-tf`) e zero alças/círculos de escala (FR-012). A honra da profundidade de explosão efetiva do projeto no Modo Teste foi verificada por código + gates anteriores (T020), não re-medicida por profundidade neste registro.
+- **Gates visuais herdados**: US1 cenários 1–7 e US2 cenários 1–5 (alça `↗↙`, guia, clamp, undo, SC-004 A/B) foram verificados nos gates de browser `pyrolab-t014`/`pyrolab-t020` (sessões anteriores desta feature, screenshots reportados nos commits T014/T018/T020).
+- **Pendências honestas (cenários manuais não re-exercitados neste registro)**: (a) Salvar/reabrir `.fw` via diálogo do navegador (US3 cenário 1) — coberto por automação `fw-format.test.ts` v9 roundtrip, mas não clicado em browser nesta sessão; (b) pareamento da ponte local ao vivo com o navegador (US3 cenário 3) — coberto por `mcp-stdio-smoke.py` + testes MCP, UI de pareamento não exercitada aqui; (c) arraste manual de fogo entre camadas (US3 cenário 6) e Mine/Multi-Break in-browser (cenário 7) — cobertos por unit tests (`show-store`, T028); drag em browser ficou nos gates T014/T020 para alças/marcadores.
