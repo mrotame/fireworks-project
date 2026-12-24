@@ -168,7 +168,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const headerView = new DataView(buf);
 
     expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('PYFW');
-    expect(headerView.getUint16(4, true)).toBe(8);
+    expect(headerView.getUint16(4, true)).toBe(9);
     const n = bytes.length;
     expect(
       String.fromCharCode(bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1])
@@ -220,7 +220,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
 
     // Re-saving upgrades cleanly to v8
     const reEncoded = encodeFwFile(decoded);
-    expect(new DataView(reEncoded).getUint16(4, true)).toBe(8);
+    expect(new DataView(reEncoded).getUint16(4, true)).toBe(9);
     expect(decodeFwFile(reEncoded)).toEqual(decoded);
   });
 
@@ -308,7 +308,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     p.cues[3].swayIntensity = 1;
 
     const encoded = encodeFwFile(p);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(8);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
     const decoded = decodeFwFile(encoded);
 
     expect(decoded.cues[2].launchX).toBe(0.22);
@@ -351,7 +351,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     };
 
     const encodedBeach = encodeFwFile(beachShow);
-    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(8);
+    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(9);
     const decodedBeach = decodeFwFile(encodedBeach);
     expect(decodedBeach).toEqual(beachShow);
     expect(decodedBeach.settings.scenario).toBe('night-beach');
@@ -508,7 +508,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     delete show.layers[1].launchDepthCm;
 
     const encoded = encodeFwFile(show);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(8);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
     const decoded = decodeFwFile(encoded);
     expect(decoded).toEqual(show);
     expect(decoded.settings.launchDepthCm).toBe(1850.5);
@@ -610,7 +610,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     expect(decodedV5.settings.scenario).toBe('night-beach');
     expect(decodedV5.settings.launchDepthCm).toBeUndefined();
     expect(decodedV5.layers[0].launchDepthCm).toBeUndefined();
-    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(8);
+    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(9);
 
     // v5 with reserved settings bit 0x20 rejected as INVALID_DATA
     try {
@@ -781,7 +781,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       expect(noSel.view.selectedCueIds).toEqual([]);
 
       // Re-saving upgrades the legacy file cleanly to v8.
-      expect(new DataView(encodeFwFile(withSel)).getUint16(4, true)).toBe(8);
+      expect(new DataView(encodeFwFile(withSel)).getUint16(4, true)).toBe(9);
       expect(decodeFwFile(encodeFwFile(withSel))).toEqual(withSel);
     }
   });
@@ -793,7 +793,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     show.view.selectedCueIds = ['cue-3', 'cue-1'];
 
     const buf = encodeFwFile(show);
-    expect(new DataView(buf).getUint16(4, true)).toBe(8);
+    expect(new DataView(buf).getUint16(4, true)).toBe(9);
     const decoded = decodeFwFile(buf);
     expect(decoded.view.activeLayerId).toBe('layer-2');
     expect(decoded.view.selectedCueIds).toEqual(['cue-3', 'cue-1']);
@@ -877,7 +877,7 @@ describe('FwFormat v8 — audio layers, assets and blocks (feature 014 / T024)',
     const blobs = new Map<string, Uint8Array>([['blob-1', rawBytes]]);
 
     const encoded = encodeFwFile(project, blobs);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(8);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
 
     const { project: decoded, audioBlobs } = decodeFwFileWithBlobs(encoded);
     const decodedAudioLayer = decoded.layers.find((l) => l.id === 'layer-audio');
@@ -1112,13 +1112,14 @@ describe('FwFormat v9 — profundidade de explosão e escala (feature 015 / T021
 
   it('decodes handcrafted v9 buffers: audio-layer burst bit ignored, out-of-range values rejected', () => {
     // Bit LAYER_FLAG_CUSTOM_BURST_DEPTH (0x10) em camada de áudio (0x08) é
-    // estado inválido mas inofensivo: decoder ignora o bit e aplica default
-    // (contract §4.3) — SEM recusar o arquivo.
+    // estado inválido mas inofensivo: decoder consome o float64 e ignora o
+    // valor, aplicando default (contract §4.3, paridade com launch depth) —
+    // SEM recusar o arquivo.
     const audioTolerant = buildRawFwV9({
       settingsFlags: 0x01,
       settingsBurstCm: null,
       layerFlags: 0x02 | 0x08 | 0x10, // visible + audio + burst bit
-      layerBurstCm: null,
+      layerBurstCm: 3200, // float presente no wire; valor descartado p/ áudio
       cueFlags: 0x00,
       cueScalePct: null,
     });

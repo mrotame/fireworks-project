@@ -37,6 +37,7 @@ const FORMAT_VERSION_V5 = 5;
 const FORMAT_VERSION_V6 = 6;
 const FORMAT_VERSION_V7 = 7;
 const FORMAT_VERSION_V8 = 8;
+const FORMAT_VERSION_V9 = 9;
 const AUDIO_FORMAT_ORDER: readonly AudioFormatId[] = ['mp3', 'wav', 'ogg', 'm4a', 'flac'];
 const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
@@ -49,17 +50,23 @@ const FLAG_MUTED = 0x04;
 const FLAG_SNAP = 0x08;
 const FLAG_CUSTOM_CAMERA = 0x10;
 const FLAG_CUSTOM_LAUNCH_DEPTH = 0x20;
+const FLAG_CUSTOM_BURST_DEPTH = 0x40;
 const FLAGS_V5_MASK =
   FLAG_WATER | FLAG_LOOP | FLAG_MUTED | FLAG_SNAP | FLAG_CUSTOM_CAMERA;
 const FLAGS_V6_MASK = FLAGS_V5_MASK | FLAG_CUSTOM_LAUNCH_DEPTH;
+// v9 (feature 015 / T024): project-level burst depth override.
+const FLAGS_V9_MASK = FLAGS_V6_MASK | FLAG_CUSTOM_BURST_DEPTH;
 
 const LAYER_FLAG_COLLAPSED = 0x01;
 const LAYER_FLAG_VISIBLE = 0x02;
 const LAYER_FLAG_CUSTOM_LAUNCH_DEPTH = 0x04;
 const LAYER_FLAG_KIND_AUDIO = 0x08;
+// v9: per-layer burst depth override — never emitted for audio layers.
+const LAYER_FLAG_CUSTOM_BURST_DEPTH = 0x10;
 const LAYER_FLAGS_V6_MASK =
   LAYER_FLAG_COLLAPSED | LAYER_FLAG_VISIBLE | LAYER_FLAG_CUSTOM_LAUNCH_DEPTH;
 const LAYER_FLAGS_V8_MASK = LAYER_FLAGS_V6_MASK | LAYER_FLAG_KIND_AUDIO;
+const LAYER_FLAGS_V9_MASK = LAYER_FLAGS_V8_MASK | LAYER_FLAG_CUSTOM_BURST_DEPTH;
 
 const CUE_FLAG_CUSTOM_ASCENT = 0x01;
 const CUE_FLAG_CUSTOM_AFTERGLOW = 0x02;
@@ -67,6 +74,8 @@ const CUE_FLAG_CUSTOM_COLOR = 0x04;
 const CUE_FLAG_CUSTOM_LAUNCH_X = 0x08;
 const CUE_FLAG_CUSTOM_LAUNCH_ANGLE = 0x10;
 const CUE_FLAG_CUSTOM_SWAY = 0x20;
+// v9: manual explosion scale factor (integer percent, 25..400).
+const CUE_FLAG_EXPLOSION_SCALE = 0x40;
 const CUE_FLAGS_V3_MASK =
   CUE_FLAG_CUSTOM_ASCENT | CUE_FLAG_CUSTOM_AFTERGLOW | CUE_FLAG_CUSTOM_COLOR;
 const CUE_FLAGS_V4_MASK =
@@ -74,6 +83,7 @@ const CUE_FLAGS_V4_MASK =
   CUE_FLAG_CUSTOM_LAUNCH_X |
   CUE_FLAG_CUSTOM_LAUNCH_ANGLE |
   CUE_FLAG_CUSTOM_SWAY;
+const CUE_FLAGS_V9_MASK = CUE_FLAGS_V4_MASK | CUE_FLAG_EXPLOSION_SCALE;
 
 export type FwFileErrorCode =
   | 'INVALID_SIZE'
@@ -395,10 +405,10 @@ export function encodeFwFile(
   audioByteEstimate += audioCues.length * 64;
 
   const payload = new BinaryWriter(
-    512 +
-      project.layers.length * 32 +
+    520 +
+      project.layers.length * 40 +
       project.tracks.length * 32 +
-      project.cues.length * 64 +
+      project.cues.length * 72 +
       audioByteEstimate
   );
 
@@ -423,6 +433,13 @@ export function encodeFwFile(
     assertData(isValidLaunchDepthCm(customProjectDepth));
   }
 
+  // v9 (feature 015 / T024): project-level burst depth override. Same limits
+  // and sanitization as launch depth — the two planes stay identical by construction.
+  const customProjectBurstDepth = project.settings.burstDepthCm;
+  if (customProjectBurstDepth !== undefined) {
+    assertData(isValidLaunchDepthCm(customProjectBurstDepth));
+  }
+
   let flags = 0;
   if (project.settings.waterEnabled) flags |= FLAG_WATER;
   if (project.settings.loopShow) flags |= FLAG_LOOP;
@@ -430,6 +447,7 @@ export function encodeFwFile(
   if (project.view.snapEnabled) flags |= FLAG_SNAP;
   if (customCamera !== undefined) flags |= FLAG_CUSTOM_CAMERA;
   if (customProjectDepth !== undefined) flags |= FLAG_CUSTOM_LAUNCH_DEPTH;
+  if (customProjectBurstDepth !== undefined) flags |= FLAG_CUSTOM_BURST_DEPTH;
   payload.writeUint8(flags);
   payload.writeFloat64(project.view.playheadSec);
   payload.writeFloat64(project.view.zoomPxPerSec);
@@ -457,12 +475,18 @@ export function encodeFwFile(
   if (customProjectDepth !== undefined) {
     payload.writeFloat64(customProjectDepth);
   }
+  if (customProjectBurstDepth !== undefined) {
+    payload.writeFloat64(customProjectBurstDepth);
+  }
 
   // 3. Layers (v6)
   payload.writeUint16(project.layers.length);
   for (const layer of project.layers) {
     if (layer.launchDepthCm !== undefined) {
       assertData(isValidLaunchDepthCm(layer.launchDepthCm));
+    }
+    if (layer.burstDepthCm !== undefined) {
+      assertData(isValidLaunchDepthCm(layer.burstDepthCm));
     }
     payload.writeString(layer.id);
     payload.writeString(layer.name);
@@ -473,10 +497,17 @@ export function encodeFwFile(
     if (!isAudioLayer && layer.launchDepthCm !== undefined) {
       layerFlags |= LAYER_FLAG_CUSTOM_LAUNCH_DEPTH;
     }
+    // Burst depth is never emitted for audio layers (parity with launch depth).
+    if (!isAudioLayer && layer.burstDepthCm !== undefined) {
+      layerFlags |= LAYER_FLAG_CUSTOM_BURST_DEPTH;
+    }
     if (isAudioLayer) layerFlags |= LAYER_FLAG_KIND_AUDIO;
     payload.writeUint8(layerFlags);
     if (!isAudioLayer && layer.launchDepthCm !== undefined) {
       payload.writeFloat64(layer.launchDepthCm);
+    }
+    if (!isAudioLayer && layer.burstDepthCm !== undefined) {
+      payload.writeFloat64(layer.burstDepthCm);
     }
   }
 
@@ -522,6 +553,16 @@ export function encodeFwFile(
       cue.swayIntensity
     );
 
+    // v9 (feature 015): manual explosion scale — validated at the encode edge
+    // (out-of-range is refused atomically, never silently clamped here).
+    if (cue.explosionScalePct !== undefined) {
+      assertData(
+        Number.isFinite(cue.explosionScalePct) &&
+          cue.explosionScalePct >= SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT &&
+          cue.explosionScalePct <= SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT
+      );
+    }
+
     payload.writeString(cue.id);
     payload.writeUint16(trackIndex!);
     payload.writeUint8(typeCode);
@@ -538,6 +579,9 @@ export function encodeFwFile(
     if (cue.launchX !== undefined) cueFlags |= CUE_FLAG_CUSTOM_LAUNCH_X;
     if (cue.launchAngleDeg !== undefined) cueFlags |= CUE_FLAG_CUSTOM_LAUNCH_ANGLE;
     if (cue.swayIntensity !== undefined) cueFlags |= CUE_FLAG_CUSTOM_SWAY;
+    if (cue.explosionScalePct !== undefined) {
+      cueFlags |= CUE_FLAG_EXPLOSION_SCALE;
+    }
     payload.writeUint8(cueFlags);
 
     if (cue.customAscentSec !== undefined) {
@@ -560,6 +604,10 @@ export function encodeFwFile(
     }
     if (cue.swayIntensity !== undefined) {
       payload.writeFloat64(cue.swayIntensity);
+    }
+    // v9: explosion scale float64 goes AFTER the trajectory conditionals (§3.3).
+    if (cue.explosionScalePct !== undefined) {
+      payload.writeFloat64(cue.explosionScalePct);
     }
   }
 
@@ -623,8 +671,8 @@ export function encodeFwFile(
   out[2] = MAGIC[2];
   out[3] = MAGIC[3];
 
-  // Header metadata bytes 4..11
-  headerView.setUint16(4, FORMAT_VERSION_V8, true);
+  // Header metadata bytes 4..11 — the writer always emits v9 (feature 015).
+  headerView.setUint16(4, FORMAT_VERSION_V9, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -781,7 +829,8 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V5
     | typeof FORMAT_VERSION_V6
     | typeof FORMAT_VERSION_V7
-    | typeof FORMAT_VERSION_V8,
+    | typeof FORMAT_VERSION_V8
+    | typeof FORMAT_VERSION_V9,
   audioBlobsOut: Map<string, Uint8Array>
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
@@ -790,6 +839,7 @@ function decodePayloadV2OrHigher(
   const hasV6Fields = version >= FORMAT_VERSION_V6;
   const hasV7Fields = version >= FORMAT_VERSION_V7;
   const hasV8Fields = version >= FORMAT_VERSION_V8;
+  const hasV9Fields = version >= FORMAT_VERSION_V9;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -826,9 +876,15 @@ function decodePayloadV2OrHigher(
   let scenario: ScenarioId = DEFAULT_SCENARIO_ID;
   let camera: CameraPose | undefined;
   let projectLaunchDepthCm: number | undefined;
+  let projectBurstDepthCm: number | undefined;
   if (hasV5Fields) {
     assertData(
-      (boolFlags & ~(hasV6Fields ? FLAGS_V6_MASK : FLAGS_V5_MASK)) === 0
+      (boolFlags &
+        ~(hasV9Fields
+          ? FLAGS_V9_MASK
+          : hasV6Fields
+            ? FLAGS_V6_MASK
+            : FLAGS_V5_MASK)) === 0
     );
     const scenarioCode = reader.readUint8();
     assertData(scenarioCode < SCENARIO_ORDER.length);
@@ -847,6 +903,11 @@ function decodePayloadV2OrHigher(
     if (hasV6Fields && (boolFlags & FLAG_CUSTOM_LAUNCH_DEPTH) !== 0) {
       projectLaunchDepthCm = reader.readFloat64();
       assertData(isValidLaunchDepthCm(projectLaunchDepthCm));
+    }
+    // v9 (§3.1): project burst depth float64 follows the launch-depth slot.
+    if (hasV9Fields && (boolFlags & FLAG_CUSTOM_BURST_DEPTH) !== 0) {
+      projectBurstDepthCm = reader.readFloat64();
+      assertData(isValidLaunchDepthCm(projectBurstDepthCm));
     }
   }
 
@@ -876,8 +937,28 @@ function decodePayloadV2OrHigher(
     assertData(id.length > 0 && !layerIds.has(id));
     assertData(name.trim().length > 0 && name.length <= SHOW_LIMITS.MAX_LAYER_NAME_LEN);
     let layerLaunchDepthCm: number | undefined;
+    let layerBurstDepthCm: number | undefined;
     const isAudioLayer = hasV8Fields && (layerFlags & LAYER_FLAG_KIND_AUDIO) !== 0;
-    if (hasV8Fields) {
+    if (hasV9Fields) {
+      assertData((layerFlags & ~LAYER_FLAGS_V9_MASK) === 0);
+      if ((layerFlags & LAYER_FLAG_CUSTOM_LAUNCH_DEPTH) !== 0) {
+        const readDepth = reader.readFloat64();
+        // Per contract §2: audio layer + CUSTOM_LAUNCH_DEPTH ignores depth.
+        if (!isAudioLayer) {
+          assertData(isValidLaunchDepthCm(readDepth));
+          layerLaunchDepthCm = readDepth;
+        }
+      }
+      if ((layerFlags & LAYER_FLAG_CUSTOM_BURST_DEPTH) !== 0) {
+        // Contract §4.3: burst bit on an audio layer is invalid-but-harmless —
+        // ignored tolerantly (no float64 is ever emitted for audio layers).
+        const readBurst = reader.readFloat64();
+        if (!isAudioLayer) {
+          assertData(isValidLaunchDepthCm(readBurst));
+          layerBurstDepthCm = readBurst;
+        }
+      }
+    } else if (hasV8Fields) {
       assertData((layerFlags & ~LAYER_FLAGS_V8_MASK) === 0);
       if ((layerFlags & LAYER_FLAG_CUSTOM_LAUNCH_DEPTH) !== 0) {
         const readDepth = reader.readFloat64();
@@ -903,6 +984,9 @@ function decodePayloadV2OrHigher(
       visible: (layerFlags & LAYER_FLAG_VISIBLE) !== 0,
       ...(layerLaunchDepthCm !== undefined
         ? { launchDepthCm: layerLaunchDepthCm }
+        : {}),
+      ...(layerBurstDepthCm !== undefined
+        ? { burstDepthCm: layerBurstDepthCm }
         : {}),
     });
   }
@@ -966,7 +1050,7 @@ function decodePayloadV2OrHigher(
     );
     assertData(seed >= SHOW_LIMITS.MIN_SEED && seed <= SHOW_LIMITS.MAX_SEED);
     if (hasV4Fields) {
-      assertData((cueFlags & ~CUE_FLAGS_V4_MASK) === 0);
+      assertData((cueFlags & ~(hasV9Fields ? CUE_FLAGS_V9_MASK : CUE_FLAGS_V4_MASK)) === 0);
     } else if (hasV3Fields) {
       assertData((cueFlags & ~CUE_FLAGS_V3_MASK) === 0);
     }
@@ -979,6 +1063,7 @@ function decodePayloadV2OrHigher(
     let launchX: number | undefined;
     let launchAngleDeg: number | undefined;
     let swayIntensity: number | undefined;
+    let explosionScalePct: number | undefined;
 
     if ((cueFlags & CUE_FLAG_CUSTOM_ASCENT) !== 0) {
       customAscentSec = reader.readFloat64();
@@ -1010,6 +1095,24 @@ function decodePayloadV2OrHigher(
       }
     }
 
+    // v9 (§3.3): explosion scale float64 after the trajectory conditionals.
+    // Out-of-range/non-finite is refused atomically — never silently clamped;
+    // in-range values are rounded to integer (the writer sanitizes first).
+    if (hasV9Fields && (cueFlags & CUE_FLAG_EXPLOSION_SCALE) !== 0) {
+      const rawScale = reader.readFloat64();
+      if (
+        !Number.isFinite(rawScale) ||
+        rawScale < SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT ||
+        rawScale > SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT
+      ) {
+        throw new FwFileError(
+          'INVALID_DATA',
+          'Escala de explosão fora da faixa segura (25%–400%) no arquivo .fw.'
+        );
+      }
+      explosionScalePct = Math.round(rawScale);
+    }
+
     validateCustomCueTiming(type, customAscentSec, customAfterglowSec);
     validateCustomCueTrajectory(type, launchX, launchAngleDeg, swayIntensity);
 
@@ -1030,6 +1133,7 @@ function decodePayloadV2OrHigher(
     if (launchX !== undefined) cue.launchX = launchX;
     if (launchAngleDeg !== undefined) cue.launchAngleDeg = launchAngleDeg;
     if (swayIntensity !== undefined) cue.swayIntensity = swayIntensity;
+    if (explosionScalePct !== undefined) cue.explosionScalePct = explosionScalePct;
     cues.push(cue);
   }
 
@@ -1169,6 +1273,9 @@ function decodePayloadV2OrHigher(
       ...(projectLaunchDepthCm !== undefined
         ? { launchDepthCm: projectLaunchDepthCm }
         : {}),
+      ...(projectBurstDepthCm !== undefined
+        ? { burstDepthCm: projectBurstDepthCm }
+        : {}),
     },
     layers,
     tracks,
@@ -1224,7 +1331,8 @@ export function decodeFwFileWithBlobs(buffer: ArrayBuffer): {
     version !== FORMAT_VERSION_V5 &&
     version !== FORMAT_VERSION_V6 &&
     version !== FORMAT_VERSION_V7 &&
-    version !== FORMAT_VERSION_V8
+    version !== FORMAT_VERSION_V8 &&
+    version !== FORMAT_VERSION_V9
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',
