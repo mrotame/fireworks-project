@@ -241,14 +241,14 @@ export class McpBridgeClient {
       if (!res.ok) {
         this.setState(
           'disconnected',
-          'Não foi possível conectar ao MCP local. Abrir/arrastar arquivos .fw continua disponível.'
+          'Não foi possível conectar ao MCP local. Abrir/arrastar arquivos .fw/.fwc continua disponível.'
         );
         return false;
       }
     } catch {
       this.setState(
         'disconnected',
-        'MCP local não encontrado em 127.0.0.1. Abrir/arrastar arquivos .fw continua 100% disponível.'
+        'MCP local não encontrado em 127.0.0.1. Abrir/arrastar arquivos .fw/.fwc continua 100% disponível.'
       );
       return false;
     }

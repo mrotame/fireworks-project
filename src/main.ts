@@ -414,7 +414,7 @@ new FileDropOverlay({
   },
   onRejectInvalidFile: (filename) => {
     toast.showToast(
-      `Formato inválido ("${filename}"): arraste um arquivo de show ".fw" do PyroLab.`,
+      `Formato inválido ("${filename}"): arraste um arquivo de show ".fw" ou ".fwc" do PyroLab.`,
       'error',
       4200
     );
@@ -1881,6 +1881,40 @@ async function writeToFileHandle(
   await writable.close();
 }
 
+/**
+ * Feature 016 (FR-016/SC-010): assets in the stash WITHOUT content (blob absent
+ * or `byteLength === 0` — data-model §1.1 invariant, e.g. a light `.fw` reopened
+ * without the original files). Names are derived from the live blob registry.
+ */
+function findAudioAssetsWithoutContent(): string[] {
+  const project = store.getProject();
+  const blobs = store.getAudioBlobs();
+  const pending: string[] = [];
+  for (const asset of project.audioAssets ?? []) {
+    const bytes = blobs.get(asset.blobId);
+    if (!bytes || bytes.byteLength === 0) pending.push(asset.name);
+  }
+  return pending;
+}
+
+/**
+ * Feature 016 (FR-016): never write a silently-incomplete `.fwc`. Lists the
+ * pending items and offers "Prosseguir mesmo assim" (writes with them marked as
+ * pending) or cancel (reimport first). Resolves true when the user accepts.
+ */
+async function confirmIncompleteFwcSave(): Promise<boolean> {
+  const pending = findAudioAssetsWithoutContent();
+  if (pending.length === 0) return true;
+  const listed = pending.map((n) => `• ${n}`).join('\n');
+  const choice = await toast.chooseAction(
+    'Salvar .fwc incompleto',
+    `Estas músicas não têm conteúdo embutido e serão gravadas como pendentes (o arquivo .fwc não as restaurará): ${listed} Reimporte os arquivos originais antes, ou prossiga mesmo assim.`,
+    ['Prosseguir mesmo assim'],
+    'Cancelar'
+  );
+  return choice === 'Prosseguir mesmo assim';
+}
+
 async function handleSaveFile(): Promise<void> {
   try {
     const project = store.getProject();
@@ -1892,6 +1926,8 @@ async function handleSaveFile(): Promise<void> {
       currentSaveFormat = chosen;
     }
     const format = currentSaveFormat;
+    // FR-016: a complete package with pending items must warn BEFORE writing.
+    if (format === 'fwc' && !(await confirmIncompleteFwcSave())) return;
     // FR-001/FR-002: `.fwc` embeds audio bytes; the light `.fw` never does.
     const buffer =
       format === 'fwc'
@@ -2001,7 +2037,7 @@ async function handleOpenFile(file: File): Promise<void> {
   if (store.isDirty()) {
     const ok = await toast.confirmAction(
       'Descartar alterações não salvas?',
-      'Você possui alterações não salvas no show atual. Deseja abrir o novo arquivo .fw mesmo assim?',
+      'Você possui alterações não salvas no show atual. Deseja abrir o novo arquivo .fw/.fwc mesmo assim?',
       'Abrir arquivo',
       'Cancelar'
     );
@@ -2055,7 +2091,7 @@ async function handleOpenFile(file: File): Promise<void> {
     const msg =
       err instanceof FwFileError
         ? err.message
-        : 'Arquivo inválido: não foi possível abrir este arquivo .fw.';
+        : 'Arquivo inválido: não foi possível abrir este arquivo .fw/.fwc.';
     toast.showToast(msg, 'error', 4800);
   }
 }

@@ -321,7 +321,7 @@ export class TopBar {
             <div class="mcp-pop-section">
               <div class="mcp-section-title">Sincronização ao vivo (127.0.0.1)</div>
               <p class="mcp-pop-desc">
-                Opcional e desligada por padrão. Conecte com o código gerado pelo seu agente de IA local ou arraste arquivos <code>.fw</code> offline.
+                Opcional e desligada por padrão. Conecte com o código gerado pelo seu agente de IA local ou arraste arquivos <code>.fw</code>/<code>.fwc</code> offline.
               </p>
 
               <div class="mcp-form-row">
@@ -419,7 +419,7 @@ export class TopBar {
             </button>
             <button id="tb-open-btn" class="file-menu-item" type="button" role="menuitem">
               <span class="file-menu-label">Abrir existente…</span>
-              <span class="file-menu-shortcut">.fw</span>
+              <span class="file-menu-shortcut">.fw/.fwc</span>
             </button>
             <button id="tb-save-btn" class="file-menu-item" type="button" role="menuitem">
               <span class="file-menu-label">Salvar</span>
@@ -436,7 +436,7 @@ export class TopBar {
             </button>
           </div>
         </div>
-        <input id="tb-file-input" type="file" accept=".fw" hidden />
+        <input id="tb-file-input" type="file" accept=".fw,.fwc" hidden />
 
         <button id="tb-playshow-btn" class="tb-btn tb-btn-show" type="button" title="Apresentar show em tela cheia sem HUD (ESC 2x para sair)">
           <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
