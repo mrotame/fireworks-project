@@ -9,6 +9,9 @@ import {
   ScenarioId,
 } from './ScenarioCatalog';
 import {
+  AudioAsset,
+  AudioCue,
+  AudioFormatId,
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
   SHOW_LIMITS,
@@ -33,6 +36,8 @@ const FORMAT_VERSION_V4 = 4;
 const FORMAT_VERSION_V5 = 5;
 const FORMAT_VERSION_V6 = 6;
 const FORMAT_VERSION_V7 = 7;
+const FORMAT_VERSION_V8 = 8;
+const AUDIO_FORMAT_ORDER: readonly AudioFormatId[] = ['mp3', 'wav', 'ogg', 'm4a', 'flac'];
 const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
 const SENTINEL_SIZE = 4;
@@ -51,8 +56,10 @@ const FLAGS_V6_MASK = FLAGS_V5_MASK | FLAG_CUSTOM_LAUNCH_DEPTH;
 const LAYER_FLAG_COLLAPSED = 0x01;
 const LAYER_FLAG_VISIBLE = 0x02;
 const LAYER_FLAG_CUSTOM_LAUNCH_DEPTH = 0x04;
+const LAYER_FLAG_KIND_AUDIO = 0x08;
 const LAYER_FLAGS_V6_MASK =
   LAYER_FLAG_COLLAPSED | LAYER_FLAG_VISIBLE | LAYER_FLAG_CUSTOM_LAUNCH_DEPTH;
+const LAYER_FLAGS_V8_MASK = LAYER_FLAGS_V6_MASK | LAYER_FLAG_KIND_AUDIO;
 
 const CUE_FLAG_CUSTOM_ASCENT = 0x01;
 const CUE_FLAG_CUSTOM_AFTERGLOW = 0x02;
@@ -168,6 +175,12 @@ class BinaryWriter {
     this.offset += encoded.length;
   }
 
+  public writeBytes(bytes: Uint8Array): void {
+    this.ensure(bytes.length);
+    this.buf.set(bytes, this.offset);
+    this.offset += bytes.length;
+  }
+
   public toUint8Array(): Uint8Array {
     return this.buf.subarray(0, this.offset);
   }
@@ -222,6 +235,13 @@ class BinaryReader {
     const v = this.view.getFloat64(this.offset, true);
     this.offset += 8;
     return v;
+  }
+
+  public readBytes(len: number): Uint8Array {
+    this.requireBytes(len);
+    const slice = this.bytes.slice(this.offset, this.offset + len);
+    this.offset += len;
+    return slice;
   }
 
   public readString(): string {
@@ -307,7 +327,10 @@ function validateCustomCueTrajectory(
   }
 }
 
-export function encodeFwFile(project: ShowProject): ArrayBuffer {
+export function encodeFwFile(
+  project: ShowProject,
+  audioBlobs?: ReadonlyMap<string, Uint8Array>
+): ArrayBuffer {
   assertData(
     project.title.trim().length > 0 && project.title.length <= SHOW_LIMITS.MAX_TITLE_LEN
   );
@@ -362,8 +385,21 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     assertData(trackCountByLayer[i] >= SHOW_LIMITS.MIN_TRACKS_PER_LAYER);
   }
 
+  const audioAssets = project.audioAssets ?? [];
+  const audioCues = project.audioCues ?? [];
+  let audioByteEstimate = 16;
+  for (const asset of audioAssets) {
+    const raw = audioBlobs?.get(asset.blobId);
+    audioByteEstimate += 64 + (raw ? raw.byteLength : 0);
+  }
+  audioByteEstimate += audioCues.length * 64;
+
   const payload = new BinaryWriter(
-    512 + project.layers.length * 32 + project.tracks.length * 32 + project.cues.length * 64
+    512 +
+      project.layers.length * 32 +
+      project.tracks.length * 32 +
+      project.cues.length * 64 +
+      audioByteEstimate
   );
 
   // 1. Show Metadata
@@ -430,14 +466,16 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     }
     payload.writeString(layer.id);
     payload.writeString(layer.name);
+    const isAudioLayer = layer.kind === 'audio';
     let layerFlags = 0;
     if (layer.collapsed) layerFlags |= LAYER_FLAG_COLLAPSED;
     if (layer.visible) layerFlags |= LAYER_FLAG_VISIBLE;
-    if (layer.launchDepthCm !== undefined) {
+    if (!isAudioLayer && layer.launchDepthCm !== undefined) {
       layerFlags |= LAYER_FLAG_CUSTOM_LAUNCH_DEPTH;
     }
+    if (isAudioLayer) layerFlags |= LAYER_FLAG_KIND_AUDIO;
     payload.writeUint8(layerFlags);
-    if (layer.launchDepthCm !== undefined) {
+    if (!isAudioLayer && layer.launchDepthCm !== undefined) {
       payload.writeFloat64(layer.launchDepthCm);
     }
   }
@@ -525,6 +563,55 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
     }
   }
 
+  // 6. Audio Assets table (v8 appended — contracts/fw-format-v8.md §3.1)
+  payload.writeUint32(audioAssets.length);
+  const audioAssetDurationById = new Map<string, number>();
+  for (const asset of audioAssets) {
+    assertData(asset.id.length > 0 && !audioAssetDurationById.has(asset.id));
+    assertData(
+      asset.name.trim().length > 0 && asset.name.length <= SHOW_LIMITS.MAX_AUDIO_NAME_LEN
+    );
+    const formatCode = AUDIO_FORMAT_ORDER.indexOf(asset.format);
+    assertData(formatCode >= 0);
+    assertData(Number.isFinite(asset.durationSec) && asset.durationSec > 0);
+    const rawBytes = audioBlobs?.get(asset.blobId) ?? new Uint8Array(0);
+    payload.writeString(asset.id);
+    payload.writeString(asset.name);
+    payload.writeUint8(formatCode);
+    payload.writeFloat64(asset.durationSec);
+    payload.writeUint32(rawBytes.byteLength);
+    payload.writeBytes(rawBytes);
+    audioAssetDurationById.set(asset.id, asset.durationSec);
+  }
+
+  // 7. Audio Cues table (v8 appended — contracts/fw-format-v8.md §3.2)
+  payload.writeUint32(audioCues.length);
+  const seenAudioCueIds = new Set<string>();
+  const layerById = new Map(project.layers.map((l) => [l.id, l]));
+  const trackById = new Map(project.tracks.map((t) => [t.id, t]));
+  for (const acue of audioCues) {
+    assertData(acue.id.length > 0 && !seenAudioCueIds.has(acue.id));
+    seenAudioCueIds.add(acue.id);
+    const track = trackById.get(acue.trackId);
+    assertData(track !== undefined && layerById.get(track!.layerId)?.kind === 'audio');
+    const assetDur = audioAssetDurationById.get(acue.assetId);
+    assertData(assetDur !== undefined);
+    assertData(Number.isFinite(acue.startTime) && acue.startTime >= 0);
+    assertData(
+      Number.isFinite(acue.trimStartSec) &&
+        Number.isFinite(acue.trimEndSec) &&
+        acue.trimStartSec >= 0 &&
+        acue.trimEndSec <= assetDur! + 1e-6 &&
+        acue.trimEndSec - acue.trimStartSec >= SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC - 1e-6
+    );
+    payload.writeString(acue.id);
+    payload.writeString(acue.trackId);
+    payload.writeString(acue.assetId);
+    payload.writeFloat64(acue.startTime);
+    payload.writeFloat64(acue.trimStartSec);
+    payload.writeFloat64(acue.trimEndSec);
+  }
+
   const payloadBytes = payload.toUint8Array();
   const totalBytes = HEADER_SIZE + payloadBytes.length + SENTINEL_SIZE;
   const out = new Uint8Array(totalBytes);
@@ -537,7 +624,7 @@ export function encodeFwFile(project: ShowProject): ArrayBuffer {
   out[3] = MAGIC[3];
 
   // Header metadata bytes 4..11
-  headerView.setUint16(4, FORMAT_VERSION_V7, true);
+  headerView.setUint16(4, FORMAT_VERSION_V8, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -694,12 +781,15 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V5
     | typeof FORMAT_VERSION_V6
     | typeof FORMAT_VERSION_V7
+    | typeof FORMAT_VERSION_V8,
+  audioBlobsOut: Map<string, Uint8Array>
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
   const hasV4Fields = version >= FORMAT_VERSION_V4;
   const hasV5Fields = version >= FORMAT_VERSION_V5;
   const hasV6Fields = version >= FORMAT_VERSION_V6;
   const hasV7Fields = version >= FORMAT_VERSION_V7;
+  const hasV8Fields = version >= FORMAT_VERSION_V8;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -786,7 +876,18 @@ function decodePayloadV2OrHigher(
     assertData(id.length > 0 && !layerIds.has(id));
     assertData(name.trim().length > 0 && name.length <= SHOW_LIMITS.MAX_LAYER_NAME_LEN);
     let layerLaunchDepthCm: number | undefined;
-    if (hasV6Fields) {
+    const isAudioLayer = hasV8Fields && (layerFlags & LAYER_FLAG_KIND_AUDIO) !== 0;
+    if (hasV8Fields) {
+      assertData((layerFlags & ~LAYER_FLAGS_V8_MASK) === 0);
+      if ((layerFlags & LAYER_FLAG_CUSTOM_LAUNCH_DEPTH) !== 0) {
+        const readDepth = reader.readFloat64();
+        // Per contract §2: audio layer + CUSTOM_LAUNCH_DEPTH ignores depth.
+        if (!isAudioLayer) {
+          assertData(isValidLaunchDepthCm(readDepth));
+          layerLaunchDepthCm = readDepth;
+        }
+      }
+    } else if (hasV6Fields) {
       assertData((layerFlags & ~LAYER_FLAGS_V6_MASK) === 0);
       if ((layerFlags & LAYER_FLAG_CUSTOM_LAUNCH_DEPTH) !== 0) {
         layerLaunchDepthCm = reader.readFloat64();
@@ -797,6 +898,7 @@ function decodePayloadV2OrHigher(
     layers.push({
       id,
       name,
+      ...(isAudioLayer ? { kind: 'audio' as const } : {}),
       collapsed: (layerFlags & LAYER_FLAG_COLLAPSED) !== 0,
       visible: (layerFlags & LAYER_FLAG_VISIBLE) !== 0,
       ...(layerLaunchDepthCm !== undefined
@@ -931,6 +1033,101 @@ function decodePayloadV2OrHigher(
     cues.push(cue);
   }
 
+  // 6 & 7. Audio Assets + Audio Cues (v8 appended only; v1–v7 never read)
+  let audioAssets: AudioAsset[] | undefined;
+  let audioCues: AudioCue[] | undefined;
+  if (hasV8Fields) {
+    const assetCount = reader.readUint32();
+    const decodedAssets: AudioAsset[] = [];
+    const assetById = new Map<string, AudioAsset>();
+    for (let i = 0; i < assetCount; i++) {
+      const id = reader.readString();
+      const name = reader.readString();
+      const formatCode = reader.readUint8();
+      const durationSec = reader.readFloat64();
+      const byteLength = reader.readUint32();
+      const rawBytes = reader.readBytes(byteLength);
+      if (formatCode >= AUDIO_FORMAT_ORDER.length) {
+        throw new FwFileError(
+          'INVALID_DATA',
+          'Formato de áudio inválido no arquivo .fw.'
+        );
+      }
+      assertData(id.length > 0 && !assetById.has(id));
+      assertData(
+        name.trim().length > 0 && name.length <= SHOW_LIMITS.MAX_AUDIO_NAME_LEN
+      );
+      assertData(Number.isFinite(durationSec) && durationSec > 0);
+      const blobId = `blob-fw-${i + 1}-${id}`;
+      audioBlobsOut.set(blobId, rawBytes);
+      const asset: AudioAsset = {
+        id,
+        name,
+        format: AUDIO_FORMAT_ORDER[formatCode],
+        durationSec,
+        blobId,
+      };
+      decodedAssets.push(asset);
+      assetById.set(id, asset);
+    }
+
+    const audioCueCount = reader.readUint32();
+    const decodedAudioCues: AudioCue[] = [];
+    const seenAudioCueIds = new Set<string>();
+    const layerById = new Map(layers.map((l) => [l.id, l]));
+    const trackById = new Map(tracks.map((t) => [t.id, t]));
+    for (let i = 0; i < audioCueCount; i++) {
+      const id = reader.readString();
+      const trackId = reader.readString();
+      const assetId = reader.readString();
+      const startTime = reader.readFloat64();
+      const trimStartSec = reader.readFloat64();
+      const trimEndSec = reader.readFloat64();
+
+      assertData(id.length > 0 && !seenAudioCueIds.has(id));
+      seenAudioCueIds.add(id);
+      const asset = assetById.get(assetId);
+      if (!asset) {
+        throw new FwFileError(
+          'INVALID_DATA',
+          'Bloco de áudio referencia uma música ausente no arquivo .fw.'
+        );
+      }
+      const track = trackById.get(trackId);
+      if (!track || layerById.get(track.layerId)?.kind !== 'audio') {
+        throw new FwFileError(
+          'INVALID_DATA',
+          'Bloco de áudio referencia uma faixa que não é de áudio no arquivo .fw.'
+        );
+      }
+      if (
+        !Number.isFinite(startTime) ||
+        startTime < 0 ||
+        !Number.isFinite(trimStartSec) ||
+        !Number.isFinite(trimEndSec) ||
+        trimStartSec < 0 ||
+        trimEndSec > asset.durationSec + 1e-6 ||
+        trimEndSec - trimStartSec < SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC - 1e-6
+      ) {
+        throw new FwFileError(
+          'INVALID_DATA',
+          'Trecho de áudio aparado inválido no arquivo .fw.'
+        );
+      }
+      decodedAudioCues.push({
+        id,
+        trackId,
+        assetId,
+        startTime,
+        trimStartSec,
+        trimEndSec,
+      });
+    }
+
+    if (decodedAssets.length > 0) audioAssets = decodedAssets;
+    if (decodedAudioCues.length > 0) audioCues = decodedAudioCues;
+  }
+
   // Must consume payload completely with zero trailing junk bytes
   assertData(reader.remaining() === 0);
 
@@ -976,6 +1173,8 @@ function decodePayloadV2OrHigher(
     layers,
     tracks,
     cues,
+    ...(audioAssets !== undefined ? { audioAssets } : {}),
+    ...(audioCues !== undefined ? { audioCues } : {}),
     view: {
       playheadSec,
       zoomPxPerSec,
@@ -988,6 +1187,13 @@ function decodePayloadV2OrHigher(
 }
 
 export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
+  return decodeFwFileWithBlobs(buffer).project;
+}
+
+export function decodeFwFileWithBlobs(buffer: ArrayBuffer): {
+  project: ShowProject;
+  audioBlobs: Map<string, Uint8Array>;
+} {
   if (buffer.byteLength < MIN_FILE_SIZE) {
     throw new FwFileError(
       'INVALID_SIZE',
@@ -1017,7 +1223,8 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
     version !== FORMAT_VERSION_V4 &&
     version !== FORMAT_VERSION_V5 &&
     version !== FORMAT_VERSION_V6 &&
-    version !== FORMAT_VERSION_V7
+    version !== FORMAT_VERSION_V7 &&
+    version !== FORMAT_VERSION_V8
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',
@@ -1059,11 +1266,15 @@ export function decodeFwFile(buffer: ArrayBuffer): ShowProject {
   }
 
   const reader = new BinaryReader(bytes.subarray(HEADER_SIZE, HEADER_SIZE + payloadLength));
+  const audioBlobs = new Map<string, Uint8Array>();
 
   if (version === FORMAT_VERSION_V1) {
-    return decodePayloadV1(reader);
+    return { project: decodePayloadV1(reader), audioBlobs };
   }
-  return decodePayloadV2OrHigher(reader, version);
+  return {
+    project: decodePayloadV2OrHigher(reader, version, audioBlobs),
+    audioBlobs,
+  };
 }
 
 export function buildFwFilename(title: string): string {

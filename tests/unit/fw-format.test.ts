@@ -4,6 +4,7 @@ import {
   buildFwFilename,
   computeCrc32,
   decodeFwFile,
+  decodeFwFileWithBlobs,
   encodeFwFile,
 } from '../../src/show/FwFormat';
 import { deriveLegacyCueSeed } from '../../src/show/SeededRandom';
@@ -167,7 +168,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const headerView = new DataView(buf);
 
     expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('PYFW');
-    expect(headerView.getUint16(4, true)).toBe(7);
+    expect(headerView.getUint16(4, true)).toBe(8);
     const n = bytes.length;
     expect(
       String.fromCharCode(bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1])
@@ -217,9 +218,9 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       timelineHeightPx: SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX,
     });
 
-    // Re-saving upgrades cleanly to v7
+    // Re-saving upgrades cleanly to v8
     const reEncoded = encodeFwFile(decoded);
-    expect(new DataView(reEncoded).getUint16(4, true)).toBe(7);
+    expect(new DataView(reEncoded).getUint16(4, true)).toBe(8);
     expect(decodeFwFile(reEncoded)).toEqual(decoded);
   });
 
@@ -307,7 +308,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     p.cues[3].swayIntensity = 1;
 
     const encoded = encodeFwFile(p);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(7);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(8);
     const decoded = decodeFwFile(encoded);
 
     expect(decoded.cues[2].launchX).toBe(0.22);
@@ -350,7 +351,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     };
 
     const encodedBeach = encodeFwFile(beachShow);
-    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(7);
+    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(8);
     const decodedBeach = decodeFwFile(encodedBeach);
     expect(decodedBeach).toEqual(beachShow);
     expect(decodedBeach.settings.scenario).toBe('night-beach');
@@ -507,7 +508,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     delete show.layers[1].launchDepthCm;
 
     const encoded = encodeFwFile(show);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(7);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(8);
     const decoded = decodeFwFile(encoded);
     expect(decoded).toEqual(show);
     expect(decoded.settings.launchDepthCm).toBe(1850.5);
@@ -609,7 +610,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     expect(decodedV5.settings.scenario).toBe('night-beach');
     expect(decodedV5.settings.launchDepthCm).toBeUndefined();
     expect(decodedV5.layers[0].launchDepthCm).toBeUndefined();
-    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(7);
+    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(8);
 
     // v5 with reserved settings bit 0x20 rejected as INVALID_DATA
     try {
@@ -779,8 +780,8 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       // '' selection decodes to an empty list (no selection).
       expect(noSel.view.selectedCueIds).toEqual([]);
 
-      // Re-saving upgrades the legacy file cleanly to v7.
-      expect(new DataView(encodeFwFile(withSel)).getUint16(4, true)).toBe(7);
+      // Re-saving upgrades the legacy file cleanly to v8.
+      expect(new DataView(encodeFwFile(withSel)).getUint16(4, true)).toBe(8);
       expect(decodeFwFile(encodeFwFile(withSel))).toEqual(withSel);
     }
   });
@@ -792,7 +793,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     show.view.selectedCueIds = ['cue-3', 'cue-1'];
 
     const buf = encodeFwFile(show);
-    expect(new DataView(buf).getUint16(4, true)).toBe(7);
+    expect(new DataView(buf).getUint16(4, true)).toBe(8);
     const decoded = decodeFwFile(buf);
     expect(decoded.view.activeLayerId).toBe('layer-2');
     expect(decoded.view.selectedCueIds).toEqual(['cue-3', 'cue-1']);
@@ -835,5 +836,110 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     } catch (err) {
       expect((err as FwFileError).code).toBe('CHECKSUM_MISMATCH');
     }
+  });
+});
+
+describe('FwFormat v8 — audio layers, assets and blocks (feature 014 / T024)', () => {
+  it('round-trips v8 audio layers, embedded bytes, assets, and trimmed audioCues', () => {
+    const project = makeRichV2Project();
+    project.layers.push({
+      id: 'layer-audio',
+      name: 'Trilha Sonora',
+      kind: 'audio',
+      collapsed: false,
+      visible: true,
+    });
+    project.tracks.push({
+      id: 'track-a1',
+      layerId: 'layer-audio',
+      name: 'Faixa 1',
+    });
+    const rawBytes = new Uint8Array([1, 2, 3, 4, 5, 250, 251, 252]);
+    project.audioAssets = [
+      {
+        id: 'audio-1',
+        name: 'abertura.mp3',
+        format: 'mp3',
+        durationSec: 12.5,
+        blobId: 'blob-1',
+      },
+    ];
+    project.audioCues = [
+      {
+        id: 'acue-1',
+        trackId: 'track-a1',
+        assetId: 'audio-1',
+        startTime: 2.0,
+        trimStartSec: 1.5,
+        trimEndSec: 8.25,
+      },
+    ];
+    const blobs = new Map<string, Uint8Array>([['blob-1', rawBytes]]);
+
+    const encoded = encodeFwFile(project, blobs);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(8);
+
+    const { project: decoded, audioBlobs } = decodeFwFileWithBlobs(encoded);
+    const decodedAudioLayer = decoded.layers.find((l) => l.id === 'layer-audio');
+    expect(decodedAudioLayer?.kind).toBe('audio');
+    expect(decoded.audioAssets).toHaveLength(1);
+    expect(decoded.audioAssets![0].id).toBe('audio-1');
+    expect(decoded.audioAssets![0].name).toBe('abertura.mp3');
+    expect(decoded.audioAssets![0].format).toBe('mp3');
+    expect(decoded.audioAssets![0].durationSec).toBeCloseTo(12.5, 6);
+    expect(audioBlobs.get(decoded.audioAssets![0].blobId)).toEqual(rawBytes);
+
+    expect(decoded.audioCues).toEqual([
+      {
+        id: 'acue-1',
+        trackId: 'track-a1',
+        assetId: 'audio-1',
+        startTime: 2.0,
+        trimStartSec: 1.5,
+        trimEndSec: 8.25,
+      },
+    ]);
+  });
+
+  it('rejects orphan assetId, non-audio trackId, and out-of-range trim on encode', () => {
+    const base = (): ShowProject => {
+      const p = makeRichV2Project();
+      p.layers.push({
+        id: 'layer-audio',
+        name: 'Áudio',
+        kind: 'audio',
+        collapsed: false,
+        visible: true,
+      });
+      p.tracks.push({ id: 'track-a1', layerId: 'layer-audio', name: 'Faixa 1' });
+      p.audioAssets = [
+        {
+          id: 'audio-1',
+          name: 'song.wav',
+          format: 'wav',
+          durationSec: 5.0,
+          blobId: 'b1',
+        },
+      ];
+      return p;
+    };
+
+    const orphan = base();
+    orphan.audioCues = [
+      { id: 'acue-1', trackId: 'track-a1', assetId: 'missing', startTime: 0, trimStartSec: 0, trimEndSec: 2 },
+    ];
+    expect(() => encodeFwFile(orphan)).toThrow(FwFileError);
+
+    const wrongTrack = base();
+    wrongTrack.audioCues = [
+      { id: 'acue-1', trackId: wrongTrack.tracks[0].id, assetId: 'audio-1', startTime: 0, trimStartSec: 0, trimEndSec: 2 },
+    ];
+    expect(() => encodeFwFile(wrongTrack)).toThrow(FwFileError);
+
+    const badTrim = base();
+    badTrim.audioCues = [
+      { id: 'acue-1', trackId: 'track-a1', assetId: 'audio-1', startTime: 0, trimStartSec: 0, trimEndSec: 9.0 },
+    ];
+    expect(() => encodeFwFile(badTrim)).toThrow(FwFileError);
   });
 });

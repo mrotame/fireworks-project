@@ -71,6 +71,17 @@ export class MusicPlayer {
     }
   }
 
+  /** Peaks cache keyed by asset id — derived from decode for timeline waveform (R10). */
+  private readonly peaksCache = new Map<string, Float32Array>();
+
+  /** Isolated audition state (FR-018 / Q11 / R12). */
+  private previewSource: AudioBufferSourceNode | null = null;
+  private previewCueId: string | null = null;
+  private previewOnEnded: (() => void) | null = null;
+
+  /** Active polyphonic show-playback nodes keyed by AudioCue.id (Q8 / T022). */
+  private readonly activeBlockSources = new Map<string, AudioBufferSourceNode>();
+
   /** Raw AudioContext clock for future lookahead scheduling (T022/R4). */
   public get currentTime(): number {
     return this.ctx ? this.ctx.currentTime : 0;
@@ -122,26 +133,181 @@ export class MusicPlayer {
   /** Caches a decoded buffer under an asset id (called after successful import). */
   public cacheBuffer(assetId: string, buffer: AudioBuffer): void {
     this.bufferCache.set(assetId, buffer);
+    this.peaksCache.set(assetId, computePeaks(buffer, AUDIO_PEAK_BUCKETS));
   }
 
   public getCachedBuffer(assetId: string): AudioBuffer | null {
     return this.bufferCache.get(assetId) ?? null;
   }
 
+  public getCachedPeaks(assetId: string): Float32Array | null {
+    return this.peaksCache.get(assetId) ?? null;
+  }
+
   /** Drops one cached buffer (asset removed/replaced) or ALL (project swap). */
   public dropCachedBuffer(assetId?: string): void {
     if (assetId === undefined) {
+      this.stopPreview();
+      this.stopAllBlocks();
       this.bufferCache.clear();
+      this.peaksCache.clear();
       return;
     }
     this.bufferCache.delete(assetId);
+    this.peaksCache.delete(assetId);
   }
 
   /** Replaces cache contents after loading a .fw with embedded audio (T026). */
   public resetCache(entries: Iterable<[string, AudioBuffer]>): void {
+    this.stopPreview();
+    this.stopAllBlocks();
     this.bufferCache.clear();
+    this.peaksCache.clear();
     for (const [assetId, buffer] of entries) {
       this.bufferCache.set(assetId, buffer);
+      this.peaksCache.set(assetId, computePeaks(buffer, AUDIO_PEAK_BUCKETS));
+    }
+  }
+
+  // =========================================================================
+  // Isolated block audition (FR-018 / Q11 / R12)
+  // =========================================================================
+
+  public getPreviewingCueId(): string | null {
+    return this.previewCueId;
+  }
+
+  /**
+   * Plays a single trimmed audio segment in isolation from the context menu.
+   * Stops any previous audition first. Returns false if the buffer is missing.
+   */
+  public playPreview(
+    cueId: string,
+    assetId: string,
+    trimStartSec: number,
+    trimEndSec: number,
+    onEnded?: () => void
+  ): boolean {
+    this.stopPreview();
+    this.unlock();
+    const ctx = this.ctx;
+    const output = this.masterGain;
+    const buffer = this.bufferCache.get(assetId);
+    if (!ctx || !output || !buffer) return false;
+
+    const safeStart = Math.max(0, Math.min(trimStartSec, buffer.duration));
+    const safeEnd = Math.max(safeStart, Math.min(trimEndSec, buffer.duration));
+    const duration = safeEnd - safeStart;
+    if (duration <= 0.01) return false;
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(output);
+    this.previewSource = source;
+    this.previewCueId = cueId;
+    this.previewOnEnded = onEnded ?? null;
+
+    source.onended = () => {
+      if (this.previewSource !== source) return;
+      const cb = this.previewOnEnded;
+      this.previewSource = null;
+      this.previewCueId = null;
+      this.previewOnEnded = null;
+      cb?.();
+    };
+
+    try {
+      source.start(ctx.currentTime, safeStart, duration);
+    } catch {
+      this.previewSource = null;
+      this.previewCueId = null;
+      this.previewOnEnded = null;
+      return false;
+    }
+    return true;
+  }
+
+  /** Immediately halts any active isolated audition (FR-018). */
+  public stopPreview(): void {
+    const source = this.previewSource;
+    const cb = this.previewOnEnded;
+    this.previewSource = null;
+    this.previewCueId = null;
+    this.previewOnEnded = null;
+    if (source) {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {
+        // Already stopped.
+      }
+      source.disconnect();
+      cb?.();
+    }
+  }
+
+  // =========================================================================
+  // Polyphonic Show Playback (feature 014 / T022 / Q8 / SC-004)
+  // =========================================================================
+
+  /**
+   * Starts a dedicated AudioBufferSourceNode for one scheduled AudioCue at the
+   * exact trim offset. Multiple tracks play simultaneously with full polyphony.
+   */
+  public startBlock(
+    cueId: string,
+    assetId: string,
+    offsetSec: number,
+    trimEndSec: number
+  ): boolean {
+    this.stopBlock(cueId);
+    this.unlock();
+    const ctx = this.ctx;
+    const output = this.masterGain;
+    const buffer = this.bufferCache.get(assetId);
+    if (!ctx || !output || !buffer) return false;
+
+    const safeStart = Math.max(0, Math.min(offsetSec, buffer.duration));
+    const safeEnd = Math.max(safeStart, Math.min(trimEndSec, buffer.duration));
+    const duration = safeEnd - safeStart;
+    if (duration <= 0.01) return false;
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(output);
+    this.activeBlockSources.set(cueId, source);
+    source.onended = () => {
+      if (this.activeBlockSources.get(cueId) === source) {
+        this.activeBlockSources.delete(cueId);
+      }
+      source.disconnect();
+    };
+    try {
+      source.start(ctx.currentTime, safeStart, duration);
+    } catch {
+      this.activeBlockSources.delete(cueId);
+      source.disconnect();
+      return false;
+    }
+    return true;
+  }
+
+  public stopBlock(cueId: string): void {
+    const source = this.activeBlockSources.get(cueId);
+    if (!source) return;
+    this.activeBlockSources.delete(cueId);
+    source.onended = null;
+    try {
+      source.stop();
+    } catch {
+      // Already stopped.
+    }
+    source.disconnect();
+  }
+
+  public stopAllBlocks(): void {
+    for (const cueId of Array.from(this.activeBlockSources.keys())) {
+      this.stopBlock(cueId);
     }
   }
 }

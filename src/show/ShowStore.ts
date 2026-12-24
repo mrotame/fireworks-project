@@ -557,7 +557,13 @@ export class ShowStore {
     this.emit();
   }
 
-  public loadProject(loaded: ShowProject): void {
+  public loadProject(
+    loaded: ShowProject,
+    audioBlobs?: ReadonlyMap<string, Uint8Array>
+  ): void {
+    if (audioBlobs) {
+      this.audioBlobs = new Map(audioBlobs);
+    }
     const cloned = cloneShowProject(loaded);
     if (!isValidScenarioId(cloned.settings.scenario)) {
       cloned.settings.scenario = DEFAULT_SCENARIO_ID;
@@ -1108,9 +1114,11 @@ export class ShowStore {
       name: this.uniqueLayerName(
         sanitizeLayerName(`${src.name} cópia`, src.name)
       ),
+      ...(src.kind === 'audio' ? { kind: 'audio' as const } : {}),
       collapsed: src.collapsed,
       visible: src.visible,
-      ...(src.launchDepthCm !== undefined &&
+      ...(src.kind !== 'audio' &&
+      src.launchDepthCm !== undefined &&
       Number.isFinite(src.launchDepthCm)
         ? { launchDepthCm: src.launchDepthCm }
         : {}),
@@ -1195,6 +1203,31 @@ export class ShowStore {
     }
     this.project.cues.splice(insertAfter + 1, 0, ...clonedCues);
 
+    // Clone audio cues when duplicating an audio layer (shared stash, NO binary clone).
+    if (src.kind === 'audio' && (this.project.audioCues?.length ?? 0) > 0) {
+      const existingAudioIds = new Set(
+        (this.project.audioCues ?? []).map((c) => c.id)
+      );
+      const clonedAudioCues: AudioCue[] = [];
+      for (const ac of this.project.audioCues ?? []) {
+        if (!srcTrackIdSet.has(ac.trackId)) continue;
+        const nextId = this.generateUniqueId('acue', existingAudioIds);
+        existingAudioIds.add(nextId);
+        clonedAudioCues.push({
+          id: nextId,
+          trackId: trackIdMap.get(ac.trackId)!,
+          assetId: ac.assetId,
+          startTime: ac.startTime,
+          trimStartSec: ac.trimStartSec,
+          trimEndSec: ac.trimEndSec,
+        });
+      }
+      if (clonedAudioCues.length > 0) {
+        this.ensureAudioArrays();
+        this.project.audioCues!.push(...clonedAudioCues);
+      }
+    }
+
     this.touch();
     this.emit();
     return newLayer;
@@ -1243,6 +1276,11 @@ export class ShowStore {
 
   public getAudioBlob(blobId: string): Uint8Array | null {
     return this.audioBlobs.get(blobId) ?? null;
+  }
+
+  /** Read-only view of the parallel blob registry for `.fw` v8 encoding (T025). */
+  public getAudioBlobs(): ReadonlyMap<string, Uint8Array> {
+    return this.audioBlobs;
   }
 
   /**

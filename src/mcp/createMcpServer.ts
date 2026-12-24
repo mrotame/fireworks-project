@@ -388,6 +388,10 @@ export function createPyroLabMcpServer(
           .string()
           .optional()
           .describe('Nome da camada (1..40 caracteres; obrigatório em rename, opcional em create)'),
+        kind: z
+          .enum(['fireworks', 'audio'])
+          .optional()
+          .describe('Tipo da camada em create (padrão: "fireworks"; imutável após criação)'),
         visible: z
           .boolean()
           .optional()
@@ -415,6 +419,7 @@ export function createPyroLabMcpServer(
           const result = session.manageLayer({
             action: 'create',
             name: args.name,
+            kind: args.kind,
             visible: args.visible,
             collapsed: args.collapsed,
             launchDepthCm: args.launchDepthCm,

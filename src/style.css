@@ -2428,6 +2428,91 @@ select:focus-visible,
   background: #ffffff;
 }
 
+/* Feature 014 / T017 — Audio blocks & dual trim handles (no peak/stretch) */
+.tl-clip-audio {
+  background: linear-gradient(
+    180deg,
+    rgba(77, 166, 255, 0.24) 0%,
+    rgba(28, 56, 92, 0.42) 100%
+  );
+  border-color: rgba(110, 185, 255, 0.55);
+}
+
+.tl-clip-audio.previewing {
+  box-shadow: 0 0 0 2px #4da6ff, 0 0 14px rgba(77, 166, 255, 0.45);
+}
+
+.tl-trim-left,
+.tl-trim-right {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: ew-resize;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tl-trim-left {
+  left: -2px;
+  border-top-left-radius: 8px;
+  border-bottom-left-radius: 8px;
+}
+
+.tl-trim-right {
+  right: -2px;
+  border-top-right-radius: 8px;
+  border-bottom-right-radius: 8px;
+}
+
+.tl-trim-left::after,
+.tl-trim-right::after {
+  content: '';
+  width: 2.5px;
+  height: 16px;
+  border-radius: 99px;
+  background: rgba(180, 220, 255, 0.45);
+  transition: background 0.12s ease, height 0.12s ease;
+}
+
+.tl-clip-audio:hover .tl-trim-left::after,
+.tl-clip-audio:hover .tl-trim-right::after {
+  background: rgba(210, 236, 255, 0.9);
+}
+
+.tl-trim-left:hover::after,
+.tl-trim-right:hover::after {
+  height: 22px;
+  background: #ffffff;
+}
+
+.ltb-badge-audio {
+  background: rgba(77, 166, 255, 0.2);
+  color: #8cc8ff;
+  border-color: rgba(77, 166, 255, 0.4);
+  margin-right: 4px;
+}
+
+.ccm-audio-header {
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ccm-audio-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.ccm-audio-dur {
+  font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-muted);
+}
+
 .tl-drag-tooltip {
   position: fixed;
   padding: 5px 9px;
@@ -4887,10 +4972,32 @@ select:focus-visible,
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid transparent;
+  cursor: grab; /* parity with .fw-btn (fireworks library drag UX) */
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .stash-item:hover {
   background: rgba(255, 255, 255, 0.07);
+}
+
+/* While a stash item is being pointer-dragged, the whole app shows `grabbing`
+   (matches the sky-marker / camera drag feedback convention). */
+body.audio-asset-dragging,
+body.audio-asset-dragging * {
+  cursor: grabbing !important;
+}
+
+/* Audio drag ghost reuses .fw-drag-ghost chrome with a music-blue accent. */
+.audio-drag-ghost {
+  --ghost-color: #4da6ff; /* same clip color as the timeline audio drop ghost */
+  max-width: 240px;
+}
+
+.audio-drag-ghost span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .stash-item-icon {

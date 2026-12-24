@@ -89,6 +89,7 @@ export type ManageLayerInput =
   | {
       action: 'create';
       name?: string;
+      kind?: 'fireworks' | 'audio';
       visible?: boolean;
       collapsed?: boolean;
       launchDepthCm?: number | null;
@@ -498,7 +499,7 @@ export class McpShowSession {
   }
 
   public encodeToFwBase64(): string {
-    const buf = encodeFwFile(this.store.getProject());
+    const buf = encodeFwFile(this.store.getProject(), this.store.getAudioBlobs());
     return Buffer.from(buf).toString('base64');
   }
 
@@ -727,13 +728,29 @@ export class McpShowSession {
             );
           }
         }
+        const kind = input.kind === 'audio' ? 'audio' : 'fireworks';
+        if (
+          kind === 'audio' &&
+          input.launchDepthCm !== undefined &&
+          input.launchDepthCm !== null
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'Profundidade de disparo é exclusiva de camadas de fogos e não se aplica a camadas de áudio.'
+          );
+        }
         const validatedDepth =
-          input.launchDepthCm !== undefined && input.launchDepthCm !== null
+          kind !== 'audio' &&
+          input.launchDepthCm !== undefined &&
+          input.launchDepthCm !== null
             ? validateLaunchDepthCmOrThrow(input.launchDepthCm)
             : undefined;
         const created = this.store.addLayer(
           input.name?.trim(),
-          validatedDepth !== undefined ? { launchDepthCm: validatedDepth } : undefined
+          {
+            kind,
+            ...(validatedDepth !== undefined ? { launchDepthCm: validatedDepth } : {}),
+          }
         );
         if (!created) {
           throw new McpDomainError(
@@ -832,6 +849,12 @@ export class McpShowSession {
             'LAYER_NOT_FOUND',
             `Camada "${input.layerId}" não encontrada.`,
             'Use inspect_show para listar os IDs de camadas existentes.'
+          );
+        }
+        if (layer.kind === 'audio') {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'Profundidade de disparo é exclusiva de camadas de fogos e não se aplica a camadas de áudio.'
           );
         }
         const nextCm =
@@ -1214,6 +1237,13 @@ export class McpShowSession {
       input.layerName,
       input.createLayerIfMissing ?? true
     );
+    if (targetLayer.kind === 'audio') {
+      throw new McpDomainError(
+        'INVALID_INPUT',
+        'Conteúdo de camada de áudio é criado apenas pela interface web.',
+        'Escolha uma camada de fogos (kind: "fireworks") para adicionar fogos.'
+      );
+    }
 
     const warnings: string[] = [];
     if (!explicitLayerRequested && !targetLayer.visible) {

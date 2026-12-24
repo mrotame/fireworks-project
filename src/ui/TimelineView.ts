@@ -17,6 +17,7 @@ import {
 import { resolveCueTrajectory } from '../show/RocketTrajectory';
 import { getSnapStepSec, snapTime } from '../show/ShowStore';
 import {
+  AudioCue,
   CueTimingProfile,
   LayerKind,
   SHOW_LIMITS,
@@ -81,6 +82,16 @@ export interface TimelineViewCallbacks {
   onRemoveTrack(trackId: string): void;
   onChangeDuration(durationSec: number): void;
   onResizeTimelineHeight(heightPx: number, commit: boolean): void;
+  // Feature 014 / T017–T018 — Audio timeline callbacks
+  onDropNewAudioCue?(assetId: string, target: TimelineDropTarget, startTime: number): void;
+  onMoveAudioCue?(cueId: string, trackId: string, startTime: number): void;
+  onResizeAudioCueTrim?(cueId: string, trimStartSec: number, trimEndSec: number): void;
+  onDuplicateAudioCue?(cueId: string): void;
+  onDeleteAudioCue?(cueId: string): void;
+  onOpenAudioCueContextMenu?(cueId: string, clientX: number, clientY: number): void;
+  onCrossTypeDropRejected?(message: string): void;
+  getAudioPeaks?(assetId: string): Float32Array | null;
+  getPreviewingAudioCueId?(): string | null;
 }
 
 /**
@@ -152,6 +163,21 @@ export class TimelineView {
   // External drag (sidebar -> timeline) state
   private extDragType: FireworkTypeId | null = null;
   private extDragColor: ColorPaletteId = 'authentic';
+  private extDragAudioAssetId: string | null = null;
+
+  // Internal audio clip drag & trim states (FR-009 / Q2 — no peak/stretch)
+  private audioClipDrag: {
+    cueId: string;
+    offsetSec: number;
+  } | null = null;
+  private audioTrimDrag: {
+    cueId: string;
+    edge: 'left' | 'right';
+    origStartTime: number;
+    origTrimStartSec: number;
+    origTrimEndSec: number;
+    assetDurationSec: number;
+  } | null = null;
 
   // Internal clip drag states
   private clipDrag: {
@@ -661,6 +687,16 @@ export class TimelineView {
         return;
       }
 
+      if (this.audioTrimDrag && this.currentProject) {
+        this.handleAudioTrimDragMove(e.clientX, e.clientY, e.altKey);
+        return;
+      }
+
+      if (this.audioClipDrag && this.currentProject) {
+        this.handleAudioClipDragMove(e.clientX, e.clientY, e.altKey);
+        return;
+      }
+
       if (this.clipDrag && this.currentProject) {
         this.handleClipDragMove(e.clientX, e.clientY, e.altKey);
       }
@@ -681,6 +717,8 @@ export class TimelineView {
       }
       this.scrubbing = false;
       this.clipDrag = null;
+      this.audioClipDrag = null;
+      this.audioTrimDrag = null;
       this.groupDrag = null;
       this.peakDrag = null;
       this.stretchDrag = null;
@@ -988,6 +1026,11 @@ export class TimelineView {
       this.dropGhostEl.hidden = true;
       return;
     }
+    const activeLayer = this.resolveActiveLayer(this.currentProject);
+    if (activeLayer?.kind === 'audio') {
+      this.dropGhostEl.hidden = true;
+      return;
+    }
     this.autoScrollEdge(clientX);
     const rawTime = this.clientXToTime(clientX);
     const time = snapTime(
@@ -1038,6 +1081,13 @@ export class TimelineView {
     // always that layer's track; with no rows (empty active layer) the store
     // allocates/creates a track inside the same layer, never across layers.
     const activeLayer = this.resolveActiveLayer(this.currentProject);
+    if (activeLayer?.kind === 'audio') {
+      // FR-012: reject fireworks dropped on an audio layer timeline.
+      this.callbacks.onCrossTypeDropRejected?.(
+        'Fogos não podem ser adicionados em uma camada de áudio.'
+      );
+      return true;
+    }
     const target: TimelineDropTarget = row
       ? { trackId: row.track.id, layerId: row.layer.id }
       : activeLayer
@@ -1051,6 +1101,100 @@ export class TimelineView {
 
   public cancelExternalDrag(): void {
     this.extDragType = null;
+    this.dropGhostEl.hidden = true;
+    this.container.classList.remove('drop-active');
+  }
+
+  // =========================================================================
+  // External Audio Stash Drag API (feature 014 / T017)
+  // =========================================================================
+
+  public startExternalAudioDrag(assetId: string): void {
+    this.extDragAudioAssetId = assetId;
+    this.container.classList.add('drop-active');
+  }
+
+  public updateExternalAudioDrag(
+    clientX: number,
+    clientY: number,
+    altKey: boolean
+  ): void {
+    if (!this.extDragAudioAssetId || !this.currentProject) return;
+    if (!this.isInsideDropZone(clientX, clientY)) {
+      this.dropGhostEl.hidden = true;
+      return;
+    }
+    const activeLayer = this.resolveActiveLayer(this.currentProject);
+    if (!activeLayer || activeLayer.kind !== 'audio') {
+      this.dropGhostEl.hidden = true;
+      return;
+    }
+    const asset = (this.currentProject.audioAssets ?? []).find(
+      (a) => a.id === this.extDragAudioAssetId
+    );
+    if (!asset) {
+      this.dropGhostEl.hidden = true;
+      return;
+    }
+    this.autoScrollEdge(clientX);
+    const rawTime = this.clientXToTime(clientX);
+    const time = snapTime(
+      rawTime,
+      this.currentProject.view.snapEnabled,
+      this.currentProject.view.zoomPxPerSec,
+      altKey
+    );
+    const row = this.hitTestRow(clientY);
+    if (!row) {
+      this.dropGhostEl.hidden = true;
+      return;
+    }
+    const zoom = this.currentProject.view.zoomPxPerSec;
+    const ghostTop = RULER_HEIGHT + row.topPx + 4;
+    const ghostHeight = TRACK_ROW_HEIGHT - 8;
+    this.dropGhostEl.hidden = false;
+    this.dropGhostEl.style.left = `${time * zoom}px`;
+    this.dropGhostEl.style.top = `${ghostTop}px`;
+    this.dropGhostEl.style.height = `${ghostHeight}px`;
+    this.dropGhostEl.style.width = `${Math.max(40, asset.durationSec * zoom)}px`;
+    this.dropGhostEl.style.setProperty('--clip-color', '#4da6ff');
+    this.dropGhostEl.textContent = `${asset.name} (${time.toFixed(1)}s)`;
+  }
+
+  public finishExternalAudioDrag(
+    clientX: number,
+    clientY: number,
+    altKey: boolean
+  ): boolean {
+    const assetId = this.extDragAudioAssetId;
+    this.cancelExternalAudioDrag();
+    if (!assetId || !this.currentProject) return false;
+    if (!this.isInsideDropZone(clientX, clientY)) return false;
+
+    const activeLayer = this.resolveActiveLayer(this.currentProject);
+    if (!activeLayer || activeLayer.kind !== 'audio') {
+      this.callbacks.onCrossTypeDropRejected?.(
+        'Músicas só podem ser adicionadas em uma camada de áudio.'
+      );
+      return false;
+    }
+    const rawTime = this.clientXToTime(clientX);
+    const time = snapTime(
+      rawTime,
+      this.currentProject.view.snapEnabled,
+      this.currentProject.view.zoomPxPerSec,
+      altKey
+    );
+    const row = this.hitTestRow(clientY);
+    const target: TimelineDropTarget = row
+      ? { trackId: row.track.id, layerId: row.layer.id }
+      : { layerId: activeLayer.id };
+    this.callbacks.onDropNewAudioCue?.(assetId, target, time);
+    return true;
+  }
+
+  public cancelExternalAudioDrag(): void {
+    this.extDragAudioAssetId = null;
     this.dropGhostEl.hidden = true;
     this.container.classList.remove('drop-active');
   }
@@ -1161,7 +1305,11 @@ export class TimelineView {
         : null;
 
     if (!cue) {
-      this.inspectorEl.innerHTML = `<span class="tl-inspector-empty">Arraste um fogo para a timeline · Arraste o pico ou a borda direita para ajustar o tempo</span>`;
+      const activeLayer = this.resolveActiveLayer(project);
+      this.inspectorEl.innerHTML =
+        activeLayer?.kind === 'audio'
+          ? `<span class="tl-inspector-empty">Arraste uma música do stash para a timeline · Arraste as bordas para aparar</span>`
+          : `<span class="tl-inspector-empty">Arraste um fogo para a timeline · Arraste o pico ou a borda direita para ajustar o tempo</span>`;
       return;
     }
 
@@ -1522,6 +1670,16 @@ export class TimelineView {
       ? `Profundidade própria da camada: ${formatLaunchDepthCm(resolvedDepth.effectiveCm)} — clique para editar ou arrastar no palco`
       : `Herdando profundidade do projeto (${formatLaunchDepthCm(resolvedDepth.effectiveCm)}) — clique para personalizar esta camada`;
 
+    const isAudio = layer.kind === 'audio';
+    const depthBtnHtml = isAudio
+      ? ''
+      : `<button
+        type="button"
+        class="tl-layer-depth-btn${depthIsFixed ? ' is-fixed' : ''}"
+        title="${escapeHtml(depthChipTitle)}"
+        aria-label="Profundidade da camada ${escapeHtml(layer.name)}: ${escapeHtml(depthChipLabel)}"
+      >${depthChipLabel}</button>`;
+
     this.activeLayerBarEl.innerHTML = `
       <button
         type="button"
@@ -1533,12 +1691,7 @@ export class TimelineView {
 
       <span class="tl-layer-name" title="${escapeHtml(layer.name)} (${trackCount} faixa${trackCount === 1 ? '' : 's'}) — duplo clique para renomear">${escapeHtml(layer.name)}</span>
 
-      <button
-        type="button"
-        class="tl-layer-depth-btn${depthIsFixed ? ' is-fixed' : ''}"
-        title="${escapeHtml(depthChipTitle)}"
-        aria-label="Profundidade da camada ${escapeHtml(layer.name)}: ${escapeHtml(depthChipLabel)}"
-      >${depthChipLabel}</button>
+      ${depthBtnHtml}
 
       <div class="tl-row-actions">
         <button
@@ -1566,8 +1719,8 @@ export class TimelineView {
       );
     const depthBtn = this.activeLayerBarEl.querySelector<HTMLButtonElement>(
       '.tl-layer-depth-btn'
-    )!;
-    depthBtn.addEventListener('click', (e) => {
+    );
+    depthBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.openLayerDepthPopover(layer, depthBtn);
     });
@@ -1645,6 +1798,27 @@ export class TimelineView {
       trackVisualIndex++;
     }
 
+    const activeLayer = this.resolveActiveLayer(project);
+    if (activeLayer?.kind === 'audio') {
+      const assetById = new Map((project.audioAssets ?? []).map((a) => [a.id, a]));
+      const previewingId = this.callbacks.getPreviewingAudioCueId?.() ?? null;
+      for (const acue of project.audioCues ?? []) {
+        const lane = trackRowMap.get(acue.trackId);
+        if (!lane) continue;
+        const asset = assetById.get(acue.assetId);
+        if (!asset) continue;
+        const clip = this.createAudioClipElement(
+          acue,
+          asset.name,
+          asset.durationSec,
+          zoom,
+          acue.id === previewingId
+        );
+        lane.appendChild(clip);
+      }
+      return;
+    }
+
     const selectedIds = new Set(project.view.selectedCueIds);
     // Primary selection = last clicked id (stable order, FR-013) — gets the
     // reinforced ring; every other selected clip gets the standard highlight.
@@ -1661,6 +1835,218 @@ export class TimelineView {
         isSelected && cue.id === primaryId
       );
       lane.appendChild(clip);
+    }
+  }
+
+  private handleAudioClipDragMove(
+    clientX: number,
+    clientY: number,
+    altKey: boolean
+  ): void {
+    if (!this.audioClipDrag || !this.currentProject) return;
+    this.autoScrollEdge(clientX);
+    const rawTime = Math.max(
+      0,
+      this.clientXToTime(clientX) - this.audioClipDrag.offsetSec
+    );
+    const time = snapTime(
+      rawTime,
+      this.currentProject.view.snapEnabled,
+      this.currentProject.view.zoomPxPerSec,
+      altKey
+    );
+    const moving = (this.currentProject.audioCues ?? []).find(
+      (c) => c.id === this.audioClipDrag?.cueId
+    );
+    const trackId = this.resolveTargetTrackFromY(clientY) ?? moving?.trackId;
+    if (!trackId) return;
+    this.callbacks.onMoveAudioCue?.(this.audioClipDrag.cueId, trackId, time);
+  }
+
+  private handleAudioTrimDragMove(
+    clientX: number,
+    clientY: number,
+    altKey: boolean
+  ): void {
+    if (!this.audioTrimDrag || !this.currentProject) return;
+    const td = this.audioTrimDrag;
+    this.autoScrollEdge(clientX);
+    const pointerTime = this.clientXToTime(clientX);
+    const snapped =
+      this.currentProject.view.snapEnabled && !altKey
+        ? snapTime(
+            pointerTime,
+            true,
+            Math.max(this.currentProject.view.zoomPxPerSec, 130),
+            false
+          )
+        : Math.round(pointerTime * 100) / 100;
+
+    if (td.edge === 'right') {
+      const nextEnd = Math.max(
+        td.origTrimStartSec + SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC,
+        Math.min(td.assetDurationSec, td.origTrimStartSec + (snapped - td.origStartTime))
+      );
+      this.callbacks.onResizeAudioCueTrim?.(td.cueId, td.origTrimStartSec, nextEnd);
+      const dur = nextEnd - td.origTrimStartSec;
+      this.showDragTooltip(
+        `Trecho ${td.origTrimStartSec.toFixed(1)}s–${nextEnd.toFixed(1)}s (${dur.toFixed(1)}s)`,
+        clientX,
+        clientY
+      );
+    } else {
+      const delta = snapped - td.origStartTime;
+      const nextTrimStart = Math.max(
+        0,
+        Math.min(
+          td.origTrimEndSec - SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC,
+          td.origTrimStartSec + delta
+        )
+      );
+      const appliedDelta = nextTrimStart - td.origTrimStartSec;
+      const nextStartTime = Math.max(0, td.origStartTime + appliedDelta);
+      this.callbacks.onResizeAudioCueTrim?.(td.cueId, nextTrimStart, td.origTrimEndSec);
+      const cue = (this.currentProject.audioCues ?? []).find((c) => c.id === td.cueId);
+      if (cue && Math.abs(nextStartTime - cue.startTime) > 1e-4) {
+        this.callbacks.onMoveAudioCue?.(td.cueId, cue.trackId, nextStartTime);
+      }
+      const dur = td.origTrimEndSec - nextTrimStart;
+      this.showDragTooltip(
+        `Trecho ${nextTrimStart.toFixed(1)}s–${td.origTrimEndSec.toFixed(1)}s (${dur.toFixed(1)}s)`,
+        clientX,
+        clientY
+      );
+    }
+  }
+
+  /**
+   * Renders an audio block on the timeline (T017 / FR-009 / Q2 / R10):
+   * width proportional to trimmed duration, simplified peak waveform,
+   * left & right trim handles — NO explosion peak handle and NO slow-mo stretch.
+   */
+  private createAudioClipElement(
+    cue: AudioCue,
+    assetName: string,
+    assetDurationSec: number,
+    zoom: number,
+    isPreviewing: boolean
+  ): HTMLDivElement {
+    const usedSec = Math.max(0, cue.trimEndSec - cue.trimStartSec);
+    const widthPx = Math.max(24, usedSec * zoom);
+    const leftPx = cue.startTime * zoom;
+
+    const clip = document.createElement('div');
+    clip.className = isPreviewing
+      ? 'tl-clip tl-clip-audio previewing'
+      : 'tl-clip tl-clip-audio';
+    clip.style.left = `${leftPx}px`;
+    clip.style.width = `${widthPx}px`;
+    clip.style.setProperty('--clip-color', '#4da6ff');
+    clip.dataset.audioCueId = cue.id;
+    clip.title = `${assetName} · Início: ${cue.startTime.toFixed(2)}s · Trecho: ${cue.trimStartSec.toFixed(1)}s–${cue.trimEndSec.toFixed(1)}s (${usedSec.toFixed(1)}s)`;
+
+    clip.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacks.onOpenAudioCueContextMenu?.(cue.id, e.clientX, e.clientY);
+    });
+
+    const header = document.createElement('div');
+    header.className = 'tl-clip-header';
+    header.innerHTML = `
+      <span class="tl-clip-icon" aria-hidden="true">♪</span>
+      <span class="tl-clip-name">${escapeHtml(assetName)}</span>
+      <span class="tl-clip-dur">${usedSec.toFixed(1)}s</span>
+    `;
+
+    const wfCanvas = document.createElement('canvas');
+    wfCanvas.className = 'tl-clip-wave';
+    const canvasW = Math.max(20, Math.round(widthPx - 6));
+    const canvasH = 20;
+    wfCanvas.width = canvasW;
+    wfCanvas.height = canvasH;
+    this.drawAudioWaveform(
+      wfCanvas,
+      this.callbacks.getAudioPeaks?.(cue.assetId) ?? null,
+      cue.trimStartSec / Math.max(0.01, assetDurationSec),
+      cue.trimEndSec / Math.max(0.01, assetDurationSec)
+    );
+
+    const trimLeft = document.createElement('div');
+    trimLeft.className = 'tl-trim-left';
+    trimLeft.title = 'Arraste a borda esquerda para aparar o início';
+    trimLeft.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.audioTrimDrag = {
+        cueId: cue.id,
+        edge: 'left',
+        origStartTime: cue.startTime,
+        origTrimStartSec: cue.trimStartSec,
+        origTrimEndSec: cue.trimEndSec,
+        assetDurationSec,
+      };
+    });
+
+    const trimRight = document.createElement('div');
+    trimRight.className = 'tl-trim-right';
+    trimRight.title = 'Arraste a borda direita para aparar o fim';
+    trimRight.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.audioTrimDrag = {
+        cueId: cue.id,
+        edge: 'right',
+        origStartTime: cue.startTime,
+        origTrimStartSec: cue.trimStartSec,
+        origTrimEndSec: cue.trimEndSec,
+        assetDurationSec,
+      };
+    });
+
+    clip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      const pointerTime = this.clientXToTime(e.clientX);
+      this.audioClipDrag = {
+        cueId: cue.id,
+        offsetSec: Math.max(0, pointerTime - cue.startTime),
+      };
+    });
+
+    clip.append(header, wfCanvas, trimLeft, trimRight);
+    return clip;
+  }
+
+  private drawAudioWaveform(
+    canvas: HTMLCanvasElement,
+    peaks: Float32Array | null,
+    startRatio: number,
+    endRatio: number
+  ): void {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    const midY = h * 0.5;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(0, midY - 0.5, w, 1);
+    if (!peaks || peaks.length === 0) return;
+
+    const barCount = Math.max(8, Math.min(160, Math.floor(w / 3)));
+    const step = w / barCount;
+    const barW = Math.max(1.2, Math.min(2.6, step * 0.58));
+    const span = Math.max(1e-4, endRatio - startRatio);
+    ctx.fillStyle = 'rgba(130, 198, 255, 0.85)';
+    for (let i = 0; i < barCount; i += 1) {
+      const r = startRatio + ((i + 0.5) / barCount) * span;
+      const idx = Math.max(0, Math.min(peaks.length - 1, Math.floor(r * peaks.length)));
+      const amp = peaks[idx];
+      const barH = Math.max(2, amp * (h - 2));
+      ctx.fillRect(i * step + (step - barW) * 0.5, midY - barH * 0.5, barW, barH);
     }
   }
 

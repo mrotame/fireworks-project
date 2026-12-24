@@ -1279,4 +1279,71 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(inspected.totalCues).toBe(total);
     expect(total).toBeGreaterThan(2000);
   });
+
+  it('supports structural audio layers while refusing fireworks content and launch depth (feature 014 / T027)', async () => {
+    const tools = await client.listTools();
+    expect(tools.tools).toHaveLength(18);
+
+    await client.callTool({
+      name: 'create_show',
+      arguments: { title: 'Show com Camada de Áudio', durationSec: 30 },
+    });
+
+    const createdRes = await client.callTool({
+      name: 'manage_layer',
+      arguments: {
+        action: 'create',
+        name: 'Trilha Sonora',
+        kind: 'audio',
+      },
+    });
+    expect(createdRes.isError).toBeFalsy();
+    const createdLayer = parseToolJson(createdRes).layer as { id: string; kind: string };
+    expect(createdLayer.kind).toBe('audio');
+
+    // Launch depth is fireworks-only (FR-013)
+    const depthRes = await client.callTool({
+      name: 'manage_layer',
+      arguments: {
+        action: 'set_launch_depth',
+        layerId: createdLayer.id,
+        launchDepthCm: 1500,
+      },
+    });
+    expect(depthRes.isError).toBe(true);
+    expect(JSON.stringify(parseToolJson(depthRes))).toContain('camadas de áudio');
+
+    // Adding fireworks cues into an audio layer is refused (Q7)
+    const addRes = await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        layerId: createdLayer.id,
+        cues: [{ type: 'peony', colorPalette: 'gold', startTime: 1, x: 0.5, y: 0.3 }],
+      },
+    });
+    expect(addRes.isError).toBe(true);
+    expect(JSON.stringify(parseToolJson(addRes))).toContain('interface web');
+
+    // duplicate_layer is symmetric for audio layers
+    const dupRes = await client.callTool({
+      name: 'duplicate_layer',
+      arguments: { layerId: createdLayer.id },
+    });
+    expect(dupRes.isError).toBeFalsy();
+    const dupLayer = parseToolJson(dupRes).layer as { id: string; kind: string };
+    expect(dupLayer.kind).toBe('audio');
+
+    // inspect_show reports kind per layer and audio counts
+    const inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    ) as {
+      audioAssetCount: number;
+      audioCueCount: number;
+      layers: Array<{ id: string; kind: string }>;
+    };
+    expect(inspected.audioAssetCount).toBe(0);
+    expect(inspected.audioCueCount).toBe(0);
+    expect(inspected.layers.find((l) => l.id === createdLayer.id)?.kind).toBe('audio');
+    expect(inspected.layers.find((l) => l.id === dupLayer.id)?.kind).toBe('audio');
+  });
 });

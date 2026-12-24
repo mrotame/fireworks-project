@@ -361,6 +361,10 @@ export class LayerTabsBar {
           .filter(Boolean)
           .join(' ');
 
+        const isAudio = layer.kind === 'audio';
+        const kindBadge = isAudio
+          ? '<span class="ltb-badge ltb-badge-audio" title="Camada de áudio">♪</span>'
+          : '';
         const badge = isDisabled
           ? '<span class="ltb-badge ltb-badge-disabled">desativada</span>'
           : isPreviewHidden
@@ -369,13 +373,16 @@ export class LayerTabsBar {
 
         return `<div class="${classes}" role="tab" draggable="true" tabindex="${
           isActive ? '0' : '-1'
-        }" data-layer-id="${escapeHtml(layer.id)}" ${
+        }" data-layer-id="${escapeHtml(layer.id)}" data-layer-kind="${
+          isAudio ? 'audio' : 'fireworks'
+        }" ${
           isSelected ? 'data-layer-selected="true"' : ''
         } aria-selected="${isActive ? 'true' : 'false'}" title="${escapeHtml(
           layer.name
         )} — duplo clique renomeia · botão direito abre o menu">
           <div class="ltb-tab-head">
             <div class="ltb-tab-title">
+              ${kindBadge}
               <span class="ltb-tab-name">${escapeHtml(layer.name)}</span>
               ${badge}
             </div>

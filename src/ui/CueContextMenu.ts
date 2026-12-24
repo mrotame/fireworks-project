@@ -1,7 +1,7 @@
 import { COLOR_OPTIONS, FIREWORK_PRESETS } from '../engine/presets';
 import { resolveCueTrajectory } from '../show/RocketTrajectory';
 import { DEFAULT_CUSTOM_COLOR_HEX, generateRandomSeed, sanitizeSeed } from '../show/SeededRandom';
-import { SHOW_LIMITS, ShowCue } from '../show/ShowTypes';
+import { SHOW_LIMITS, ShowCue, AudioCue } from '../show/ShowTypes';
 import { ColorPaletteId, FireworkTypeId } from '../types';
 
 export interface CueContextMenuCallbacks {
@@ -298,7 +298,111 @@ export class CueContextMenu {
     const wasOpen = this.menuEl !== null;
     this.menuEl?.remove();
     this.menuEl = null;
-    this.cueId = null;
+    if (wasOpen && notify) this.callbacks.onClose();
+  }
+}
+
+export interface AudioCueContextMenuCallbacks {
+  getAudioCue(cueId: string): AudioCue | null;
+  getAssetName(assetId: string): string;
+  isPreviewing(cueId: string): boolean;
+  onTogglePreview(cueId: string): void;
+  onDuplicate(cueId: string): void;
+  onDelete(cueId: string): void;
+  onClose(): void;
+}
+
+/**
+ * Context menu for audio timeline blocks (FR-018 / Q11 / R12): isolated
+ * audition ("Ouvir" / "Parar"), duplicate and delete.
+ */
+export class AudioCueContextMenu {
+  private menuEl: HTMLDivElement | null = null;
+  private readonly callbacks: AudioCueContextMenuCallbacks;
+  private readonly onDocPointerDown = (e: PointerEvent): void => {
+    if (this.menuEl && !this.menuEl.contains(e.target as Node)) this.close();
+  };
+  private readonly onDocKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.close();
+    }
+  };
+
+  constructor(callbacks: AudioCueContextMenuCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  public isOpen(): boolean {
+    return this.menuEl !== null;
+  }
+
+  public open(cueId: string, clientX: number, clientY: number): void {
+    this.close(false);
+    const cue = this.callbacks.getAudioCue(cueId);
+    if (!cue) return;
+
+    const name = this.callbacks.getAssetName(cue.assetId);
+    const usedSec = Math.max(0, cue.trimEndSec - cue.trimStartSec);
+    const playing = this.callbacks.isPreviewing(cueId);
+
+    const menu = document.createElement('div');
+    menu.className = 'cue-context-menu audio-cue-context-menu';
+    menu.setAttribute('role', 'menu');
+    menu.addEventListener('contextmenu', (e) => e.preventDefault());
+    menu.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    const safeName = name
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+    menu.innerHTML = `
+      <div class="ccm-row ccm-audio-header">
+        <strong class="ccm-audio-name" title="${safeName}">${safeName}</strong>
+        <span class="ccm-audio-dur">${usedSec.toFixed(1)}s</span>
+      </div>
+      <div class="ccm-actions">
+        <button id="accm-play" class="tl-btn tl-btn-accent" type="button">${playing ? 'Parar' : 'Ouvir'}</button>
+        <button id="accm-dup" class="tl-btn" type="button">Duplicar</button>
+        <button id="accm-del" class="tl-btn tl-btn-danger" type="button">Excluir</button>
+      </div>
+    `;
+
+    document.body.appendChild(menu);
+    this.menuEl = menu;
+    const margin = 8;
+    const x = Math.max(margin, Math.min(clientX, window.innerWidth - menu.offsetWidth - margin));
+    const y = Math.max(margin, Math.min(clientY, window.innerHeight - menu.offsetHeight - margin));
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+
+    menu.querySelector<HTMLButtonElement>('#accm-play')!.addEventListener('click', () => {
+      this.callbacks.onTogglePreview(cueId);
+      this.close();
+    });
+    menu.querySelector<HTMLButtonElement>('#accm-dup')!.addEventListener('click', () => {
+      this.callbacks.onDuplicate(cueId);
+      this.close();
+    });
+    menu.querySelector<HTMLButtonElement>('#accm-del')!.addEventListener('click', () => {
+      this.callbacks.onDelete(cueId);
+      this.close();
+    });
+
+    window.setTimeout(() => {
+      document.addEventListener('pointerdown', this.onDocPointerDown, true);
+      document.addEventListener('keydown', this.onDocKeyDown, true);
+    }, 0);
+  }
+
+  public close(notify = true): void {
+    document.removeEventListener('pointerdown', this.onDocPointerDown, true);
+    document.removeEventListener('keydown', this.onDocKeyDown, true);
+    const wasOpen = this.menuEl !== null;
+    this.menuEl?.remove();
+    this.menuEl = null;
     if (wasOpen && notify) this.callbacks.onClose();
   }
 }

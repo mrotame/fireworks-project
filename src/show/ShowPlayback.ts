@@ -1,9 +1,19 @@
-import { PlaybackState, ShowCue, ShowProject } from './ShowTypes';
+import { AudioCue, PlaybackState, ShowCue, ShowProject } from './ShowTypes';
 
 export type PlaybackMode = 'preview' | 'play-show';
 
+export interface ActiveAudioBlock {
+  cue: AudioCue;
+  /** Offset into the underlying AudioBuffer at the queried show timestamp. */
+  offsetSec: number;
+  /** Seconds remaining until trimEndSec. */
+  remainingSec: number;
+}
+
 export interface ShowPlaybackCallbacks {
   onFireCue(cue: ShowCue): void;
+  onAudioBlockStart?(cue: AudioCue, offsetSec: number): void;
+  onAudioBlockStop?(cueId: string): void;
   onTimeUpdate?(timeSec: number): void;
   onStateChange?(state: PlaybackState, mode: PlaybackMode | null): void;
   onPreviewEnded?(resetPlayheadSec: number): void;
@@ -24,14 +34,88 @@ export function getVisibleShowCues(project: ShowProject): ShowCue[] {
     .sort((a, b) => a.startTime - b.startTime || a.id.localeCompare(b.id));
 }
 
+/**
+ * Visible audio cues (FR-015): mirrors getVisibleShowCues filtering tracks
+ * whose layer is both `visible === true` and `kind === 'audio'`.
+ */
+export function getVisibleAudioCues(project: ShowProject): AudioCue[] {
+  const audioCues = project.audioCues ?? [];
+  if (audioCues.length === 0) return [];
+  const visibleAudioLayerIds = new Set(
+    project.layers
+      .filter((l) => l.visible && l.kind === 'audio')
+      .map((l) => l.id)
+  );
+  const activeTrackIds = new Set(
+    project.tracks
+      .filter((t) => visibleAudioLayerIds.has(t.layerId))
+      .map((t) => t.id)
+  );
+  return audioCues
+    .filter((c) => activeTrackIds.has(c.trackId))
+    .sort((a, b) => a.startTime - b.startTime || a.id.localeCompare(b.id));
+}
+
+function audioCueEndSec(cue: AudioCue): number {
+  return cue.startTime + Math.max(0, cue.trimEndSec - cue.trimStartSec);
+}
+
+/**
+ * Computes every visible audio block active at `timeSec` with exact trim
+ * offset (Q6/Q8: deterministic seek + full polyphony across tracks).
+ */
+export function activeAudioPlanAt(
+  project: ShowProject,
+  timeSec: number
+): ActiveAudioBlock[] {
+  return activeAudioPlanFromList(getVisibleAudioCues(project), timeSec);
+}
+
+function activeAudioPlanFromList(
+  audioCues: AudioCue[],
+  timeSec: number
+): ActiveAudioBlock[] {
+  const result: ActiveAudioBlock[] = [];
+  for (const cue of audioCues) {
+    const used = Math.max(0, cue.trimEndSec - cue.trimStartSec);
+    if (used <= 0) continue;
+    const end = cue.startTime + used;
+    if (timeSec + 1e-6 >= cue.startTime && timeSec < end - 1e-6) {
+      const elapsed = Math.max(0, timeSec - cue.startTime);
+      result.push({
+        cue,
+        offsetSec: cue.trimStartSec + elapsed,
+        remainingSec: Math.max(0, used - elapsed),
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Effective show end (Q4 / R6): max of project durationSec and the end of the
+ * last visible audio block so Play Show / Loop waits for music to finish.
+ */
+export function computeEffectiveEndSec(project: ShowProject): number {
+  let end = project.durationSec;
+  for (const cue of getVisibleAudioCues(project)) {
+    const cueEnd = audioCueEndSec(cue);
+    if (cueEnd > end) end = cueEnd;
+  }
+  return end;
+}
+
 export class ShowPlayback {
   private state: PlaybackState = 'stopped';
   private mode: PlaybackMode | null = null;
   private sortedCues: ShowCue[] = [];
+  private sortedAudioCues: AudioCue[] = [];
+  private activeAudioIds = new Set<string>();
   private nextCueIndex = 0;
   private currentTimeSec = 0;
   private previewOriginSec = 0;
   private durationSec = 30;
+  private effectiveEndSec = 30;
   private loopShow = false;
   private clearDelaySec = 0;
   private readonly callbacks: ShowPlaybackCallbacks;
@@ -66,9 +150,45 @@ export class ShowPlayback {
     return getVisibleShowCues(project);
   }
 
+  private syncAudioBlocks(timeSec: number): void {
+    const plan = activeAudioPlanFromList(this.sortedAudioCues, timeSec);
+    const shouldBeActive = new Set(plan.map((b) => b.cue.id));
+
+    for (const id of Array.from(this.activeAudioIds)) {
+      if (!shouldBeActive.has(id)) {
+        this.activeAudioIds.delete(id);
+        this.callbacks.onAudioBlockStop?.(id);
+      }
+    }
+
+    for (const entry of plan) {
+      if (!this.activeAudioIds.has(entry.cue.id)) {
+        this.activeAudioIds.add(entry.cue.id);
+        this.callbacks.onAudioBlockStart?.(entry.cue, entry.offsetSec);
+      }
+    }
+  }
+
+  private stopAllAudioBlocks(): void {
+    for (const id of Array.from(this.activeAudioIds)) {
+      this.callbacks.onAudioBlockStop?.(id);
+    }
+    this.activeAudioIds.clear();
+  }
+
+  private computeEffectiveEndFromState(): number {
+    let end = this.durationSec;
+    for (const cue of this.sortedAudioCues) {
+      const cueEnd = audioCueEndSec(cue);
+      if (cueEnd > end) end = cueEnd;
+    }
+    return end;
+  }
+
   public startPreview(project: ShowProject, fromSec = 0): boolean {
     const activeCues = this.prepareSortedCues(project);
-    if (activeCues.length === 0) return false;
+    const activeAudio = getVisibleAudioCues(project);
+    if (activeCues.length === 0 && activeAudio.length === 0) return false;
     const clampedStart = Math.max(0, Math.min(fromSec, project.durationSec));
     const effectiveStart = clampedStart >= project.durationSec ? 0 : clampedStart;
 
@@ -79,6 +199,9 @@ export class ShowPlayback {
     this.currentTimeSec = effectiveStart;
     this.clearDelaySec = 0;
     this.sortedCues = activeCues;
+    this.sortedAudioCues = activeAudio;
+    this.effectiveEndSec = this.computeEffectiveEndFromState();
+    this.activeAudioIds.clear();
     this.nextCueIndex = 0;
     while (
       this.nextCueIndex < this.sortedCues.length &&
@@ -89,13 +212,15 @@ export class ShowPlayback {
 
     this.setState('playing');
     this.fireDueCues();
+    this.syncAudioBlocks(this.currentTimeSec);
     this.callbacks.onTimeUpdate?.(this.currentTimeSec);
     return true;
   }
 
   public startPlayShow(project: ShowProject): boolean {
     const activeCues = this.prepareSortedCues(project);
-    if (activeCues.length === 0) return false;
+    const activeAudio = getVisibleAudioCues(project);
+    if (activeCues.length === 0 && activeAudio.length === 0) return false;
 
     this.mode = 'play-show';
     this.durationSec = project.durationSec;
@@ -104,16 +229,21 @@ export class ShowPlayback {
     this.currentTimeSec = 0;
     this.clearDelaySec = 0;
     this.sortedCues = activeCues;
+    this.sortedAudioCues = activeAudio;
+    this.effectiveEndSec = this.computeEffectiveEndFromState();
+    this.activeAudioIds.clear();
     this.nextCueIndex = 0;
 
     this.setState('playing');
     this.fireDueCues();
+    this.syncAudioBlocks(0);
     this.callbacks.onTimeUpdate?.(this.currentTimeSec);
     return true;
   }
 
   public pause(): void {
     if (this.mode !== 'preview' || this.state !== 'playing') return;
+    this.stopAllAudioBlocks();
     this.setState('paused');
   }
 
@@ -122,6 +252,8 @@ export class ShowPlayback {
     if (project) {
       this.durationSec = project.durationSec;
       this.sortedCues = this.prepareSortedCues(project);
+      this.sortedAudioCues = getVisibleAudioCues(project);
+      this.effectiveEndSec = this.computeEffectiveEndFromState();
       this.nextCueIndex = 0;
       while (
         this.nextCueIndex < this.sortedCues.length &&
@@ -131,6 +263,7 @@ export class ShowPlayback {
       }
     }
     this.setState('playing');
+    this.syncAudioBlocks(this.currentTimeSec);
   }
 
   public seekPreview(timeSec: number, project?: ShowProject): void {
@@ -138,8 +271,10 @@ export class ShowPlayback {
     if (project) {
       this.durationSec = project.durationSec;
       this.sortedCues = this.prepareSortedCues(project);
+      this.sortedAudioCues = getVisibleAudioCues(project);
+      this.effectiveEndSec = this.computeEffectiveEndFromState();
     }
-    const clamped = Math.max(0, Math.min(timeSec, this.durationSec));
+    const clamped = Math.max(0, Math.min(timeSec, this.effectiveEndSec));
     this.currentTimeSec = clamped;
     this.nextCueIndex = 0;
     while (
@@ -148,12 +283,18 @@ export class ShowPlayback {
     ) {
       this.nextCueIndex++;
     }
+    this.stopAllAudioBlocks();
+    if (this.state === 'playing') {
+      this.syncAudioBlocks(clamped);
+    }
     this.callbacks.onTimeUpdate?.(this.currentTimeSec);
   }
 
   public stop(): number {
     const returnTime = this.mode === 'preview' ? this.previewOriginSec : this.currentTimeSec;
+    this.stopAllAudioBlocks();
     this.sortedCues = [];
+    this.sortedAudioCues = [];
     this.nextCueIndex = 0;
     this.clearDelaySec = 0;
     this.mode = null;
@@ -172,6 +313,13 @@ export class ShowPlayback {
     }
   }
 
+  private hasPendingOrActiveAudio(): boolean {
+    if (this.activeAudioIds.size > 0) return true;
+    return this.sortedAudioCues.some(
+      (c) => audioCueEndSec(c) > this.currentTimeSec + 1e-6
+    );
+  }
+
   public step(dt: number, isEngineIdle: () => boolean): void {
     if (this.state === 'stopped' || this.state === 'paused' || this.state === 'finished-dark') {
       return;
@@ -182,18 +330,20 @@ export class ShowPlayback {
     if (this.state === 'playing') {
       this.currentTimeSec += safeDt;
       this.fireDueCues();
+      this.syncAudioBlocks(this.currentTimeSec);
       this.callbacks.onTimeUpdate?.(this.currentTimeSec);
 
       const allFired = this.nextCueIndex >= this.sortedCues.length;
+      const audioDone = !this.hasPendingOrActiveAudio();
 
       if (this.mode === 'preview') {
-        if (allFired && this.currentTimeSec >= this.durationSec) {
+        if (allFired && audioDone && this.currentTimeSec >= this.effectiveEndSec) {
           const origin = this.previewOriginSec;
           this.stop();
           this.callbacks.onPreviewEnded?.(origin);
         }
       } else if (this.mode === 'play-show') {
-        if (allFired) {
+        if (allFired && audioDone) {
           if (this.loopShow) {
             this.clearDelaySec = 0;
             this.setState('waiting-clear');
@@ -206,7 +356,7 @@ export class ShowPlayback {
     }
 
     if (this.state === 'waiting-clear') {
-      if (isEngineIdle()) {
+      if (isEngineIdle() && this.activeAudioIds.size === 0) {
         this.clearDelaySec = 0;
         this.setState('waiting-loop-delay');
       }
@@ -214,8 +364,8 @@ export class ShowPlayback {
     }
 
     if (this.state === 'waiting-loop-delay') {
-      if (!isEngineIdle()) {
-        // Still some residual effect; wait until completely dark again
+      if (!isEngineIdle() || this.activeAudioIds.size > 0) {
+        // Still some residual effect or audio; wait until completely dark/quiet again
         this.clearDelaySec = 0;
         this.setState('waiting-clear');
         return;
@@ -225,9 +375,11 @@ export class ShowPlayback {
         this.clearDelaySec = 0;
         this.currentTimeSec = 0;
         this.nextCueIndex = 0;
+        this.activeAudioIds.clear();
         this.setState('playing');
         this.callbacks.onLoopRestart?.();
         this.fireDueCues();
+        this.syncAudioBlocks(0);
         this.callbacks.onTimeUpdate?.(0);
       }
     }

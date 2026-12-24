@@ -85,6 +85,7 @@ export interface InspectedTrackSummary {
 export interface InspectedLayerSummary {
   id: string;
   name: string;
+  kind: 'fireworks' | 'audio';
   visible: boolean;
   collapsed: boolean;
   launchDepth: ResolvedLayerLaunchDepth;
@@ -140,6 +141,9 @@ export interface ShowInspectionSummary {
   sourceFilePath?: string | null;
   isDirty: boolean;
   totalCues: number;
+  audioAssetCount: number;
+  audioCueCount: number;
+  audioAssets?: Array<{ id: string; name: string; format: string; durationSec: number }>;
   layers: InspectedLayerSummary[];
   timelineBuckets: TimelineBucketSummary[];
   cues?: InspectedCueDetail[];
@@ -212,6 +216,7 @@ export function inspectShow(
     return {
       id: layer.id,
       name: layer.name,
+      kind: layer.kind === 'audio' ? 'audio' : 'fireworks',
       visible: layer.visible,
       collapsed: layer.collapsed,
       launchDepth: resolveLayerLaunchDepth(project, layer),
@@ -298,6 +303,18 @@ export function inspectShow(
       : {}),
     isDirty: Boolean(options.isDirty),
     totalCues: entries.length,
+    audioAssetCount: (project.audioAssets ?? []).length,
+    audioCueCount: (project.audioCues ?? []).length,
+    ...((project.audioAssets ?? []).length > 0
+      ? {
+          audioAssets: (project.audioAssets ?? []).map((a) => ({
+            id: a.id,
+            name: a.name,
+            format: a.format,
+            durationSec: round2(a.durationSec),
+          })),
+        }
+      : {}),
     layers,
     timelineBuckets,
   };

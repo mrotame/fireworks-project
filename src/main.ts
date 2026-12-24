@@ -19,7 +19,7 @@ import { getScenarioDefinition } from './show/ScenarioCatalog';
 import {
   FwFileError,
   buildFwFilename,
-  decodeFwFile,
+  decodeFwFileWithBlobs,
   encodeFwFile,
 } from './show/FwFormat';
 import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
@@ -39,7 +39,7 @@ import { AppMode, ColorPaletteId, FireworkTypeId } from './types';
 import { AudioStashPanel } from './ui/AudioStashPanel';
 import { CameraController3D } from './ui/CameraController3D';
 import { FileDropOverlay } from './ui/FileDropOverlay';
-import { CueContextMenu } from './ui/CueContextMenu';
+import { AudioCueContextMenu, CueContextMenu } from './ui/CueContextMenu';
 import { LayerTabsBar } from './ui/LayerTabsBar';
 import { DepthDragTarget, LaunchDepthOverlay } from './ui/LaunchDepthOverlay';
 import {
@@ -527,6 +527,14 @@ const playback = new ShowPlayback({
       usesClassicScreenBase: depth.usesClassicScreenBase,
     });
   },
+  onAudioBlockStart: (cue, offsetSec) => {
+    // Sandbox never schedules layer audio (R5 / US3).
+    if (appMode === 'sandbox') return;
+    musicPlayer.startBlock(cue.id, cue.assetId, offsetSec, cue.trimEndSec);
+  },
+  onAudioBlockStop: (cueId) => {
+    musicPlayer.stopBlock(cueId);
+  },
   onTimeUpdate: (timeSec) => {
     if (appMode === 'builder') {
       timeline.setPlayheadFast(timeSec);
@@ -551,6 +559,7 @@ const playback = new ShowPlayback({
   },
   onLoopRestart: () => {
     simAccumulator = 0;
+    musicPlayer.stopAllBlocks();
     engine.reset(0);
   },
 });
@@ -791,6 +800,72 @@ const timeline = new TimelineView({
       writeStoredTimelineHeight(heightPx);
     }
   },
+  // Feature 014 / T017–T018 — Audio timeline wiring
+  onDropNewAudioCue: (assetId, target, startTime) => {
+    const project = store.getProject();
+    const asset = (project.audioAssets ?? []).find((a) => a.id === assetId);
+    if (!asset) return;
+    let trackId = target.trackId;
+    if (!trackId) {
+      const layerId = target.layerId ?? store.getActiveLayerId();
+      if (!layerId) return;
+      const alloc = store.findAudioTrackForDrop(layerId, startTime, asset.durationSec);
+      if (!alloc) return;
+      trackId = alloc.trackId;
+    }
+    const captured = captureGestureEdit('adicionar música na timeline');
+    if (!store.addAudioCue({ trackId, assetId, startTime })) {
+      discardGestureCapture(captured);
+    }
+  },
+  onMoveAudioCue: (cueId, trackId, startTime) => {
+    const before = store.getAudioCueById(cueId);
+    if (!before) return;
+    const prevTrackId = before.trackId;
+    const prevStart = before.startTime;
+    const captured = captureGestureEdit('mover música');
+    store.moveAudioCue(cueId, trackId, startTime);
+    const after = store.getAudioCueById(cueId);
+    if (
+      captured &&
+      (!after || (after.trackId === prevTrackId && after.startTime === prevStart))
+    ) {
+      discardGestureCapture(true);
+    }
+  },
+  onResizeAudioCueTrim: (cueId, trimStartSec, trimEndSec) => {
+    const before = store.getAudioCueById(cueId);
+    if (!before) return;
+    const prevStart = before.trimStartSec;
+    const prevEnd = before.trimEndSec;
+    const captured = captureGestureEdit('aparar música');
+    store.resizeAudioCueTrim(cueId, trimStartSec, trimEndSec);
+    const after = store.getAudioCueById(cueId);
+    if (
+      captured &&
+      (!after || (after.trimStartSec === prevStart && after.trimEndSec === prevEnd))
+    ) {
+      discardGestureCapture(true);
+    }
+  },
+  onDuplicateAudioCue: (cueId) => {
+    const captured = captureGestureEdit('duplicar música');
+    if (!store.duplicateAudioCue(cueId)) discardGestureCapture(captured);
+  },
+  onDeleteAudioCue: (cueId) => {
+    if (musicPlayer.getPreviewingCueId() === cueId) musicPlayer.stopPreview();
+    const captured = captureGestureEdit('excluir música');
+    if (!store.removeAudioCue(cueId)) discardGestureCapture(captured);
+  },
+  onOpenAudioCueContextMenu: (cueId, clientX, clientY) => {
+    if (appMode !== 'builder') return;
+    audioCueContextMenu.open(cueId, clientX, clientY);
+  },
+  onCrossTypeDropRejected: (message) => {
+    toast.showToast(message, 'warning', 3200);
+  },
+  getAudioPeaks: (assetId) => musicPlayer.getCachedPeaks(assetId),
+  getPreviewingAudioCueId: () => musicPlayer.getPreviewingCueId(),
 });
 
 const cueContextMenu = new CueContextMenu({
@@ -843,6 +918,62 @@ const cueContextMenu = new CueContextMenu({
     previewOverrideCueId = null;
     syncBuilderSkyToPlayhead(true);
   },
+});
+
+const audioCueContextMenu = new AudioCueContextMenu({
+  getAudioCue: (cueId) => store.getAudioCueById(cueId),
+  getAssetName: (assetId) =>
+    (store.getProject().audioAssets ?? []).find((a) => a.id === assetId)?.name ??
+    'Áudio',
+  isPreviewing: (cueId) => musicPlayer.getPreviewingCueId() === cueId,
+  onTogglePreview: (cueId) => {
+    if (musicPlayer.getPreviewingCueId() === cueId) {
+      musicPlayer.stopPreview();
+      timeline.render(store.getProject());
+      return;
+    }
+    const cue = store.getAudioCueById(cueId);
+    if (!cue) return;
+    const ok = musicPlayer.playPreview(
+      cue.id,
+      cue.assetId,
+      cue.trimStartSec,
+      cue.trimEndSec,
+      () => {
+        if (appMode === 'builder') timeline.render(store.getProject());
+      }
+    );
+    if (!ok) {
+      toast.showToast(
+        'Não foi possível tocar este trecho — reimporte a música se necessário.',
+        'warning',
+        3400
+      );
+      return;
+    }
+    timeline.render(store.getProject());
+  },
+  onDuplicate: (cueId) => {
+    const captured = captureGestureEdit('duplicar música');
+    if (!store.duplicateAudioCue(cueId)) discardGestureCapture(captured);
+  },
+  onDelete: (cueId) => {
+    if (musicPlayer.getPreviewingCueId() === cueId) musicPlayer.stopPreview();
+    const captured = captureGestureEdit('excluir música');
+    if (!store.removeAudioCue(cueId)) discardGestureCapture(captured);
+  },
+  onClose: () => {
+    // Keep isolated audition running until re-toggled, outside pointerdown, or Play.
+  },
+});
+
+// FR-018: clicking outside stops any active isolated audio audition.
+document.addEventListener('pointerdown', (e) => {
+  if (!musicPlayer.getPreviewingCueId()) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('.audio-cue-context-menu')) return;
+  musicPlayer.stopPreview();
+  if (appMode === 'builder') timeline.render(store.getProject());
 });
 
 // Feature 013 — Vertical Layers Panel docked right of the timeline inside .tl-body.
@@ -1252,6 +1383,19 @@ const audioStashPanel = new AudioStashPanel(
     onDeleteAsset: (assetId) => {
       handleDeleteAudioAsset(assetId);
     },
+    onAssetDragStart: (assetId, clientX, clientY) => {
+      timeline.startExternalAudioDrag(assetId);
+      timeline.updateExternalAudioDrag(clientX, clientY, false);
+    },
+    onAssetDragMove: (clientX, clientY, altKey) => {
+      timeline.updateExternalAudioDrag(clientX, clientY, altKey);
+    },
+    onAssetDragEnd: (clientX, clientY, altKey) => {
+      timeline.finishExternalAudioDrag(clientX, clientY, altKey);
+    },
+    onAssetDragCancel: () => {
+      timeline.cancelExternalAudioDrag();
+    },
   }
 );
 
@@ -1354,7 +1498,8 @@ function handlePlayPreviewToggle(): void {
     return;
   }
   if (st === 'paused') {
-    audio.unlock();
+    musicPlayer.stopPreview(); // FR-018: guided playback cancels isolated audition.
+  audio.unlock();
     simAccumulator = 0;
     const project = store.getProject();
     // Ensure deterministic engine matches current playhead before resuming
@@ -1369,14 +1514,16 @@ function handlePlayPreviewToggle(): void {
   }
 
   const project = store.getProject();
-  if (project.cues.length === 0) {
+  // Elementos em geral: fogos OU músicas bastam para iniciar (feature 014).
+  if (project.cues.length === 0 && (project.audioCues?.length ?? 0) === 0) {
     toast.showToast(
-      'Adicione pelo menos um fogo na timeline antes de pré-visualizar.',
+      'Adicione pelo menos um fogo ou uma música na timeline antes de pré-visualizar.',
       'warning'
     );
     return;
   }
 
+  musicPlayer.stopPreview(); // FR-018: guided playback cancels isolated audition.
   audio.unlock();
   simAccumulator = 0;
   const startAt =
@@ -1394,7 +1541,7 @@ function handlePlayPreviewToggle(): void {
   const started = playback.startPreview(project, startAt);
   if (!started) {
     toast.showToast(
-      'Todos os fogos estão em camadas desativadas. Ative o ícone de olho de pelo menos uma camada.',
+      'Todos os elementos (fogos e músicas) estão em camadas desativadas. Ative o ícone de olho de pelo menos uma camada.',
       'warning'
     );
     syncBuilderSkyToPlayhead(true);
@@ -1416,9 +1563,10 @@ function handleStopPreview(): void {
 
 function startPlayShow(): void {
   const project = store.getProject();
-  if (project.cues.length === 0) {
+  // Elementos em geral: fogos OU músicas bastam para apresentar (feature 014).
+  if (project.cues.length === 0 && (project.audioCues?.length ?? 0) === 0) {
     toast.showToast(
-      'Adicione pelo menos um fogo na timeline antes de apresentar o show.',
+      'Adicione pelo menos um fogo ou uma música na timeline antes de apresentar o show.',
       'warning'
     );
     return;
@@ -1432,7 +1580,7 @@ function startPlayShow(): void {
   const started = playback.startPlayShow(project);
   if (!started) {
     toast.showToast(
-      'Todos os fogos estão em camadas desativadas. Ative o ícone de olho de pelo menos uma camada.',
+      'Todos os elementos (fogos e músicas) estão em camadas desativadas. Ative o ícone de olho de pelo menos uma camada.',
       'warning'
     );
     return;
@@ -1441,6 +1589,7 @@ function startPlayShow(): void {
   preShowPlayheadSec = project.view.playheadSec;
   playback.stop();
   engine.reset();
+  musicPlayer.stopPreview(); // FR-018: guided playback cancels isolated audition.
   audio.unlock();
   toast.setEscConfirmationVisible(false);
   escGuard.activate();
@@ -1521,7 +1670,7 @@ async function writeToFileHandle(
 async function handleSaveFile(): Promise<void> {
   try {
     const project = store.getProject();
-    const buffer = encodeFwFile(project);
+    const buffer = encodeFwFile(project, store.getAudioBlobs());
     if (currentFileHandle) {
       try {
         await writeToFileHandle(currentFileHandle, buffer);
@@ -1571,7 +1720,7 @@ async function handleSaveFileAs(): Promise<void> {
             },
           ],
         });
-        const buffer = encodeFwFile(project);
+        const buffer = encodeFwFile(project, store.getAudioBlobs());
         await writeToFileHandle(handle, buffer);
         currentFileHandle = handle;
         store.markSaved();
@@ -1599,7 +1748,7 @@ async function handleSaveFileAs(): Promise<void> {
     const finalName = chosen.toLowerCase().endsWith('.fw')
       ? chosen
       : `${chosen}.fw`;
-    const buffer = encodeFwFile(project);
+    const buffer = encodeFwFile(project, store.getAudioBlobs());
     currentFileHandle = null;
     triggerBrowserDownload(buffer, finalName);
     store.markSaved();
@@ -1624,14 +1773,28 @@ async function handleOpenFile(file: File): Promise<void> {
 
   try {
     const buffer = await file.arrayBuffer();
-    const loaded = decodeFwFile(buffer);
+    const { project: loaded, audioBlobs } = decodeFwFileWithBlobs(buffer);
     if (playback.isRunning()) {
       playback.stop();
     }
     currentFileHandle = null;
     engine.reset();
-    store.loadProject(loaded);
     musicPlayer.dropCachedBuffer(); // Decoded buffers belong to the OLD project.
+    store.loadProject(loaded, audioBlobs);
+    const assetsToDecode = loaded.audioAssets ?? [];
+    if (assetsToDecode.length > 0) {
+      void (async () => {
+        for (const asset of assetsToDecode) {
+          const bytes = audioBlobs.get(asset.blobId);
+          if (!bytes || bytes.byteLength === 0) continue;
+          const decoded = await musicPlayer.decode(bytes);
+          if ('buffer' in decoded) {
+            musicPlayer.cacheBuffer(asset.id, decoded.buffer);
+          }
+        }
+        if (appMode === 'builder') timeline.render(store.getProject());
+      })();
+    }
     clearTransientLayerUiStates();
     // T016 (FR-008): troca de show reinicia o histórico de undo. O mesmo
     // handler serve ao drag-and-drop de .fw (FileDropOverlay → handleOpenFile).
@@ -1767,8 +1930,8 @@ function handleMcpPreviewCommand(
     };
   }
 
-  // play_preview
-  if (project.cues.length === 0) {
+  // play_preview — fogos OU músicas bastam para iniciar (feature 014).
+  if (project.cues.length === 0 && (project.audioCues?.length ?? 0) === 0) {
     return {
       applied: false,
       reason: 'empty-show',
@@ -1800,6 +1963,7 @@ function handleMcpPreviewCommand(
     engine.reset(Math.round(startAt / FIXED_SIM_DT) * FIXED_SIM_DT);
   }
 
+  musicPlayer.stopPreview(); // FR-018: guided playback cancels isolated audition.
   audio.unlock();
   const audioNeedsGesture = !audio.isUnlocked();
   const started = playback.startPreview(project, startAt);
@@ -2090,6 +2254,7 @@ function spawnClickRipple(x: number, y: number): void {
 
 function triggerSandboxLaunch(clientX: number, clientY: number): void {
   if (appMode !== 'sandbox') return;
+  musicPlayer.stopPreview(); // FR-018: guided playback cancels isolated audition.
   audio.unlock();
   if (!hasLaunchedSandboxOnce) {
     hasLaunchedSandboxOnce = true;
