@@ -36,6 +36,7 @@ import {
 import { ShowStore, snapTime } from './show/ShowStore';
 import {
   SaveFormat,
+  SAVE_FORMAT_EXTENSIONS,
   buildSaveFilename,
   formatFromFileName,
 } from './show/SaveFormat';
@@ -1913,8 +1914,13 @@ function findAudioAssetsWithoutContent(): string[] {
  * Feature 016 (FR-016): never write a silently-incomplete `.fwc`. Lists the
  * pending items and offers "Prosseguir mesmo assim" (writes with them marked as
  * pending) or cancel (reimport first). Resolves true when the user accepts.
+ * `format` lets callers scope the guard: a light `.fw` legitimately omits the
+ * audio bytes (FR-003), so it never triggers this warning.
  */
-async function confirmIncompleteFwcSave(): Promise<boolean> {
+async function confirmIncompleteFwcSave(
+  format?: SaveFormat
+): Promise<boolean> {
+  if (format === 'fw') return true; // FR-016 applies only to `.fwc`.
   const pending = findAudioAssetsWithoutContent();
   if (pending.length === 0) return true;
   const listed = pending.map((n) => `• ${n}`).join('\n');
@@ -1925,6 +1931,20 @@ async function confirmIncompleteFwcSave(): Promise<boolean> {
     'Cancelar'
   );
   return choice === 'Prosseguir mesmo assim';
+}
+
+/**
+ * Feature 016 (FR-001/FR-002): single encoding decision per save format —
+ * `.fwc` embeds the live audio blobs; the light `.fw` never does. Used by both
+ * "Salvar" and "Salvar como…" so semantics can never diverge between flows.
+ */
+function encodeProjectForFormat(
+  project: ShowProject,
+  format: SaveFormat
+): ArrayBuffer {
+  return format === 'fwc'
+    ? encodeFwFile(project, store.getAudioBlobs())
+    : encodeFwFile(project);
 }
 
 async function handleSaveFile(): Promise<void> {
@@ -1956,12 +1976,9 @@ async function handleSaveFile(): Promise<void> {
       if (choice !== 'Continuar') return;
     }
     // FR-016: a complete package with pending items must warn BEFORE writing.
-    if (format === 'fwc' && !(await confirmIncompleteFwcSave())) return;
+    if (!(await confirmIncompleteFwcSave(format))) return;
     // FR-001/FR-002: `.fwc` embeds audio bytes; the light `.fw` never does.
-    const buffer =
-      format === 'fwc'
-        ? encodeFwFile(project, store.getAudioBlobs())
-        : encodeFwFile(project);
+    const buffer = encodeProjectForFormat(project, format);
     if (currentFileHandle) {
       try {
         await writeToFileHandle(currentFileHandle, buffer);
@@ -1997,14 +2014,20 @@ async function handleSaveFile(): Promise<void> {
 async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
   try {
     const project = store.getProject();
-    // Feature 016 (T016 → T020 passthrough): the FR-014 discard confirmation may
-    // arrive with a preselected format ("Salvar como .fwc") so the flow never
-    // re-asks it. The full "always ask format + destination" rewrite (FR-007)
-    // lands in T020; for now the preselection only seeds the suggested name.
-    const suggestedName = buildSaveFilename(
-      project.title,
-      preselectedFormat ?? currentSaveFormat ?? 'fw'
-    );
+    // Feature 016 (T020/FR-007): "Salvar como…" SEMPRE pergunta formato +
+    // destino em qualquer estado do projeto — o diálogo T007 é a fonte única
+    // da verdade, pulado apenas quando `preselectedFormat` veio da confirmação
+    // de descarte FR-014 (T016), que já escolheu ".fwc" de propósito.
+    const format = preselectedFormat ?? (await chooseSaveFormat());
+    if (!format) return; // Cancelar aborta sem gravar nem alterar o projeto.
+    // FR-008: a escolha vira o formato corrente dos "Salvar" subsequentes.
+    currentSaveFormat = format;
+    const ext = SAVE_FORMAT_EXTENSIONS[format];
+    const suggestedName = buildSaveFilename(project.title, format);
+
+    // Guards de conteúdo antes de gravar (mesma semântica do handleSaveFile).
+    if (!(await confirmIncompleteFwcSave(format))) return;
+
     const winWithPicker = window as unknown as {
       showSaveFilePicker?: (opts: {
         suggestedName?: string;
@@ -2019,14 +2042,35 @@ async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
       try {
         const handle = await winWithPicker.showSaveFilePicker({
           suggestedName,
+          // Contract §3.5: types RESTRITO apenas à extensão escolhida — impede
+          // gravar conteúdo leve com `.fwc` ou vice-versa no seletor do SO.
           types: [
             {
-              description: 'Show Pirotécnico PyroLab (.fw)',
-              accept: { 'application/octet-stream': ['.fw'] },
+              description: `Show Pirotécnico PyroLab (${ext})`,
+              accept: { 'application/octet-stream': [ext] },
             },
           ],
         });
-        const buffer = encodeFwFile(project, store.getAudioBlobs());
+        // Se o usuário ainda assim alterar manualmente a extensão em
+        // handle.name, revalida contra FR-014/FR-016 antes de gravar.
+        const nameFormat = formatFromFileName(handle.name ?? suggestedName);
+        if (nameFormat !== format) {
+          currentSaveFormat = nameFormat;
+          if (!(await confirmIncompleteFwcSave(nameFormat))) return;
+          // FR-014: o destino pode ser um arquivo com músicas embutidas — com
+          // formato leve, confirmar antes de descartar (destino já escolhido,
+          // então Continuar/Cancelar sem re-perguntar formato).
+          if (nameFormat === 'fw' && openedFileHadEmbeddedAudio) {
+            const choice = await toast.chooseAction(
+              'As músicas sairiam do arquivo',
+              'O destino escolhido tem extensão .fw e este show contém músicas: gravar como projeto simples remove o áudio do arquivo de destino (o show continua intacto). Para preservar tudo, cancele e escolha .fwc.',
+              ['Continuar'],
+              'Cancelar'
+            );
+            if (choice !== 'Continuar') return;
+          }
+        }
+        const buffer = encodeProjectForFormat(project, nameFormat);
         await writeToFileHandle(handle, buffer);
         currentFileHandle = handle;
         store.markSaved();
@@ -2044,24 +2088,24 @@ async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
     }
 
     const chosen = await toast.promptText(
-      'Salvar show como (.fw)',
-      'Informe o nome do novo arquivo .fw para salvar uma cópia deste show:',
+      `Salvar show como (${ext})`,
+      `Informe o nome do novo arquivo ${ext} para salvar uma cópia deste show:`,
       suggestedName,
       'Salvar cópia',
       'Cancelar'
     );
     if (!chosen) return;
-    const finalName = chosen.toLowerCase().endsWith('.fw')
+    const finalName = chosen.toLowerCase().endsWith(ext)
       ? chosen
-      : `${chosen}.fw`;
-    const buffer = encodeFwFile(project, store.getAudioBlobs());
+      : `${chosen}${ext}`;
+    const buffer = encodeProjectForFormat(project, format);
     currentFileHandle = null;
     triggerBrowserDownload(buffer, finalName);
     store.markSaved();
     toast.showToast(`Show salvo em ${finalName}`, 'success');
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : 'Não foi possível salvar o arquivo .fw.';
+      err instanceof Error ? err.message : 'Não foi possível salvar o arquivo (.fw/.fwc).';
     toast.showToast(msg, 'error');
   }
 }
