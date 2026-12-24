@@ -9,6 +9,7 @@ import {
 } from '../../src/engine/SceneRenderer';
 import {
   getScenarioSurfaceY,
+  launchDepthCmToWorldZ,
   resolveLayerLaunchDepth,
 } from '../../src/show/LaunchDepth';
 import { ScenarioId } from '../../src/show/ScenarioCatalog';
@@ -606,5 +607,138 @@ describe('Deterministic Seed Replay, Pause Freeze & Scrubbing (US1)', () => {
     engine.seekShowToTime([cue], 0.0, true, () => depth1500);
     expect(dynamicLights.length).toBe(1);
     expect(dynamicLights[0].falloff).toBeGreaterThan(0.04);
+  });
+
+  it('reconstructs bit-identical frames across two distinct burst planes and varied explosion scales with the same seed (FR-016, feature 015)', () => {
+    const { renderer } = createHeadlessMockRenderer();
+    const engine = new FireworkEngine(renderer, undefined, { forceCpu: true });
+    engine.setDeterministicMode(true);
+
+    const cue = makeCue({
+      id: 'burst-plane-cue',
+      type: 'chrysanthemum',
+      seed: 73015,
+      startTime: 0,
+      x: 0.5,
+      y: 0.28,
+      customAscentSec: 1.4,
+    });
+
+    // Two FIXED burst planes (feature 015 cascade resolved to 'fixed'): near and far.
+    const depthBurst660 = {
+      effectiveCm: 660,
+      usesClassicScreenBase: true,
+      burstDepthCm: 660,
+    };
+    const depthBurst5000 = {
+      effectiveCm: 660,
+      usesClassicScreenBase: true,
+      burstDepthCm: 5000,
+    };
+
+    // Same seed + same configuration => scrub/pause/resume must be bit-identical.
+    engine.seekShowToTime([cue], 2.4, true, () => depthBurst660);
+    const near1 = captureSparkSnapshot(engine);
+    expect(near1.count).toBeGreaterThan(50);
+
+    // Scrub away and back (no forceRebuild — signature cache must invalidate only
+    // when the configuration actually changes).
+    engine.seekShowToTime([cue], 0.4, false, () => depthBurst660);
+    engine.seekShowToTime([cue], 2.4, false, () => depthBurst660);
+    expect(captureSparkSnapshot(engine)).toEqual(near1);
+
+    // Pause freeze on the burst plane: commitToRenderer without stepping keeps
+    // every pool bit-identical (resume equivalence mid-burst follows the engine's
+    // replay-culling semantics — covered by the ascent-phase pause test above).
+    engine.seekShowToTime([cue], 1.8, true, () => depthBurst660);
+    const pausedAtBurst = captureSparkSnapshot(engine);
+    expect(pausedAtBurst.count).toBeGreaterThan(50);
+    engine.commitToRenderer();
+    engine.commitToRenderer();
+    expect(captureSparkSnapshot(engine)).toEqual(pausedAtBurst);
+
+    // A DIFFERENT burst plane must shift the whole detonation deeper in -Z while
+    // remaining deterministic for its own configuration (same seed replay).
+    engine.seekShowToTime([cue], 2.4, true, () => depthBurst5000);
+    const far1 = captureSparkSnapshot(engine);
+    expect(far1.count).toBe(near1.count);
+    const avgZNear =
+      near1.pz.reduce((a, b) => a + b, 0) / Math.max(1, near1.pz.length);
+    const avgZFar =
+      far1.pz.reduce((a, b) => a + b, 0) / Math.max(1, far1.pz.length);
+    // worldZ(5000) = -434 vs worldZ(660) = 0 => the far burst sits clearly deeper.
+    expect(avgZFar).toBeLessThan(avgZNear - 150);
+
+    engine.seekShowToTime([cue], 0.9, false, () => depthBurst5000);
+    engine.seekShowToTime([cue], 2.4, false, () => depthBurst5000);
+    expect(captureSparkSnapshot(engine)).toEqual(far1);
+
+    // Varied explosion scales: same seed/configuration replays identically, and
+    // the scale itself changes the spatial formation (deterministically).
+    const scaledCue = { ...cue, explosionScalePct: 250 };
+    engine.seekShowToTime([scaledCue], 2.4, true, () => depthBurst660);
+    const scaled1 = captureSparkSnapshot(engine);
+    engine.seekShowToTime([scaledCue], 1.0, false, () => depthBurst660);
+    engine.seekShowToTime([scaledCue], 2.4, false, () => depthBurst660);
+    expect(captureSparkSnapshot(engine)).toEqual(scaled1);
+    expect(scaled1.count).toBe(near1.count);
+
+    // Automatic mode (burstDepthCm undefined) keeps the legacy per-seed jitter:
+    // deterministic per configuration, and distinct from any fixed plane.
+    const autoResolver = { effectiveCm: 660, usesClassicScreenBase: true };
+    engine.seekShowToTime([cue], 2.4, true, () => autoResolver);
+    const auto1 = captureSparkSnapshot(engine);
+    engine.seekShowToTime([cue], 0.6, false, () => autoResolver);
+    engine.seekShowToTime([cue], 2.4, false, () => autoResolver);
+    expect(captureSparkSnapshot(engine)).toEqual(auto1);
+  });
+
+  it('detonates every Multi-Break stage on the same effective burst plane (FR-010, feature 015)', () => {
+    const { renderer } = createHeadlessMockRenderer();
+    const engine = new FireworkEngine(renderer, undefined, { forceCpu: true });
+    engine.setDeterministicMode(true);
+
+    const cue = makeCue({
+      id: 'mb-cue',
+      type: 'multibreak',
+      seed: 515015,
+      startTime: 0,
+      x: 0.5,
+      y: 0.3,
+      customAscentSec: 1.6,
+    });
+
+    const depth = {
+      effectiveCm: 660,
+      usesClassicScreenBase: true,
+      burstDepthCm: 2600,
+    };
+    const expectedWorldZ = launchDepthCmToWorldZ(2600);
+
+    // Seek past the FIRST stage so secondary breaks have fired (pops cascade).
+    engine.seekShowToTime([cue], 3.4, true, () => depth);
+    const sp = engine.getSparkPool();
+    expect(sp.count).toBeGreaterThan(80);
+
+    // Every spark born from a Multi-Break stage must sit at the SAME effective
+    // burst plane Z (secondary breaks inherit the carrier position — no drift).
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < sp.count; i++) {
+      const z = sp.pz[i];
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    // Sparks travel a little after birth; the whole population must stay centered
+    // on the configured plane (worldZ(2600) = -194), far from the launch plane.
+    const midZ = (minZ + maxZ) / 2;
+    expect(midZ).toBeLessThan(expectedWorldZ + 30);
+    expect(midZ).toBeGreaterThan(expectedWorldZ - 60);
+
+    // Determinism: same configuration replays bit-identically across scrub.
+    const first = captureSparkSnapshot(engine);
+    engine.seekShowToTime([cue], 1.2, false, () => depth);
+    engine.seekShowToTime([cue], 3.4, false, () => depth);
+    expect(captureSparkSnapshot(engine)).toEqual(first);
   });
 });

@@ -15,7 +15,11 @@ import {
   resolveLayerLaunchDepth,
   resolveProjectLaunchDepth,
 } from './show/LaunchDepth';
-import { resolveCueBurstDepth, resolveLayerBurstDepth } from './show/BurstDepth';
+import {
+  resolveCueBurstDepth,
+  resolveLayerBurstDepth,
+  resolveProjectBurstDepth,
+} from './show/BurstDepth';
 import { getScenarioDefinition } from './show/ScenarioCatalog';
 import {
   FwFileError,
@@ -2375,13 +2379,21 @@ function triggerSandboxLaunch(clientX: number, clientY: number): void {
   spawnClickRipple(clientX, clientY);
   const forcedSpectrumIndex =
     activeColor === 'random' ? sandboxRandomColorDeck.nextIndex() : undefined;
-  const projectDepth = resolveProjectLaunchDepth(store.getProject().settings);
+  const projectSettings = store.getProject().settings;
+  const projectDepth = resolveProjectLaunchDepth(projectSettings);
+  // Feature 015 (T027/FR-015): Modo Teste respeita a profundidade de explosão
+  // EFETIVA do projeto. Automatic mode leaves burstDepthCm undefined so the
+  // engine keeps the legacy behavior (burst on the launch plane with jitter);
+  // free launches always run at 100% scale (no explosionScalePct here).
+  const projectBurst = resolveProjectBurstDepth(projectSettings);
   engine.launchAtScreenPoint(clientX, clientY, activeType, activeColor, {
     seed: generateRandomSeed(),
     customColorHex: activeColor === 'custom' ? activeCustomColorHex : undefined,
     forcedSpectrumIndex,
     launchDepthCm: projectDepth.effectiveCm,
     usesClassicScreenBase: projectDepth.usesClassicScreenBase,
+    burstDepthCm:
+      projectBurst.mode === 'fixed' ? projectBurst.effectiveCm : undefined,
   });
 }
 
