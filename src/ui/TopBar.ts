@@ -20,6 +20,10 @@ export interface TopBarCallbacks {
   onReturnToBuilder(): void;
   onNewShow(): void;
   onOpenFile(file: File): void;
+  /** Feature 016 (T014/FR-006): "Abrir existente…" — allows the File System
+   * Access picker path (write handle) inside the click's user activation.
+   * When absent, TopBar falls back to the legacy hidden `<input type="file">`. */
+  onOpenFileRequest?: () => void;
   onSaveFile(): void;
   onSaveFileAs(): void;
   onOpenSettings(): void;
@@ -713,6 +717,15 @@ export class TopBar {
       .getElementById('tb-open-btn')!
       .addEventListener('click', () => {
         this.setFileMenuOpen(false);
+        // Feature 016 (T014/FR-006): when the host provides the picker path,
+        // delegate HERE — inside the click's user activation — so
+        // showOpenFilePicker can run and grant a write handle. The legacy
+        // <input type="file"> stays as the fallback (drag-and-drop also uses
+        // onOpenFile directly with no handle).
+        if (this.callbacks.onOpenFileRequest) {
+          this.callbacks.onOpenFileRequest();
+          return;
+        }
         this.fileInput.value = '';
         this.fileInput.click();
       });

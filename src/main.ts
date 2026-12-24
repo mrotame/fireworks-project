@@ -37,6 +37,7 @@ import { ShowStore, snapTime } from './show/ShowStore';
 import {
   SaveFormat,
   buildSaveFilename,
+  formatFromFileName,
 } from './show/SaveFormat';
 import {
   detectAudioFile,
@@ -2033,7 +2034,60 @@ async function handleSaveFileAs(): Promise<void> {
   }
 }
 
-async function handleOpenFile(file: File): Promise<void> {
+interface OpenableFileHandle extends WritableFileHandleLike {
+  getFile(): Promise<File>;
+}
+
+/**
+ * Feature 016 (T014/FR-006): "Abrir existente…" com handle de escrita. O picker
+ * roda DENTRO da user-activation do clique em `#tb-open-btn` (via callback
+ * `onOpenFileRequest` do TopBar) — fora de `handleOpenFile(file)`, onde o
+ * `<input type="file">` já consumiu a ativação. Cancelar (AbortError) é um
+ * no-op; o caller só existe quando `showOpenFilePicker` está disponível.
+ */
+async function handleOpenFileWithPicker(): Promise<void> {
+  const winWithPicker = window as unknown as {
+    showOpenFilePicker?: (opts: {
+      types?: Array<{ description: string; accept: Record<string, string[]> }>;
+    }) => Promise<OpenableFileHandle[]>;
+  };
+  if (typeof winWithPicker.showOpenFilePicker !== 'function') return;
+  let handle: OpenableFileHandle;
+  try {
+    const handles = await winWithPicker.showOpenFilePicker({
+      types: [
+        {
+          description: 'Show Pirotécnico PyroLab (.fw/.fwc)',
+          accept: { 'application/octet-stream': ['.fw', '.fwc'] },
+        },
+      ],
+    });
+    const first = handles[0];
+    if (!first) return;
+    handle = first;
+  } catch {
+    // AbortError = usuário cancelou o picker; outras falhas do picker também
+    // caem aqui silenciosamente — o fluxo legado (<input>/drag) segue disponível.
+    return;
+  }
+  try {
+    const file = await handle.getFile();
+    // Regra 3 (FR-006): o handle de escrita + o formato do nome do arquivo
+    // guiam os "Salvar" seguintes; o dirty-check acontece dentro de
+    // handleOpenFile antes de aplicar o projeto carregado.
+    await handleOpenFile(file, handle);
+  } catch {
+    toast.showToast(
+      'Não foi possível ler o arquivo selecionado (.fw/.fwc).',
+      'error'
+    );
+  }
+}
+
+async function handleOpenFile(
+  file: File,
+  writeHandle?: OpenableFileHandle | null
+): Promise<void> {
   if (store.isDirty()) {
     const ok = await toast.confirmAction(
       'Descartar alterações não salvas?',
@@ -2050,11 +2104,12 @@ async function handleOpenFile(file: File): Promise<void> {
     if (playback.isRunning()) {
       playback.stop();
     }
-    currentFileHandle = null;
-    // Feature 016 (data-model §3): project switch resets the save-format memory.
-    // The embedded-audio flag is derived from the decode here (T014 completes
-    // the session state with the write handle and the format-from-name rule).
-    currentSaveFormat = null;
+    // Feature 016 (T014/data-model §3, regra 3): com handle do picker, o
+    // handle de escrita + o formato derivado do NOME do arquivo abrem a sessão
+    // ("Salvar" seguinte mantém o formato sem perguntar). Sem handle (input
+    // file/drag-and-drop) o formato também vem do nome — só o handle fica nulo.
+    currentFileHandle = writeHandle ?? null;
+    currentSaveFormat = formatFromFileName(writeHandle?.name ?? file.name);
     openedFileHadEmbeddedAudio = false;
     for (const bytes of audioBlobs.values()) {
       if (bytes.byteLength > 0) {
@@ -2412,6 +2467,17 @@ const topBar = new TopBar({
   onOpenFile: (file) => {
     void handleOpenFile(file);
   },
+  // Feature 016 (T014): "Abrir existente…" — o picker (quando disponível) roda
+  // na user-activation do clique. Sem showOpenFilePicker (ex.: Firefox) o
+  // callback fica ABSENTE de propósito e o TopBar mantém o fallback
+  // <input type="file"> + drag-and-drop.
+  onOpenFileRequest:
+    typeof (window as unknown as { showOpenFilePicker?: unknown })
+      .showOpenFilePicker === 'function'
+      ? () => {
+          void handleOpenFileWithPicker();
+        }
+      : undefined,
   onSaveFile: () => {
     void handleSaveFile();
   },
