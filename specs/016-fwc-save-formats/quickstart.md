@@ -6,7 +6,10 @@ Guia de validação end-to-end. Contracts normativos: [contracts/fwc-save-format
 
 - Node.js local em `~/.local/node/bin` (convenção do repo — todos os comandos abaixo já exportam o PATH quando necessário; `./dev.sh` faz isso automaticamente).
 - Arquivos de áudio de teste na allowlist (ex.: um `.mp3` e um `.wav` quaisquer) para os cenários de importação/stash.
-- Um `.fw` legado qualquer (v8/v9 com músicas embutidas, gravado pela versão atual do app) para o cenário de descarte (FR-014).
+- Um `.fw` LEGADO com músicas embutidas (v8/v9) para o cenário de descarte (FR-014), o gate T018 e o cenário US3.3. **Atenção**: após implementados T008/T020/T027, nenhuma superfície grava mais áudio em `.fw` — o fixture NÃO pode ser gerado pelo app pós-feature. Gere-o antes da implementação ou por via externa:
+  - Opção A (recomendada): spec temporária do Vitest (não commitar) que importa `encodeFwFile` de `src/show/FwFormat.ts`, monta um projeto com 1 asset + bytes sintéticos e grava o `.fw` em `/tmp/legado-com-audio.fw`; rode com `PATH="$HOME/.local/node/bin:$PATH" npx vitest run <arquivo-da-spec>` e delete a spec em seguida.
+  - Opção B: build do pré-feature (`git worktree add /tmp/fw-pre-016 6217a15`, `npm install && npm run build` no worktree), servir o preview, importar música na UI e acionar "Salvar" como `.fw`.
+  - Conferir o fixture: abrir no app (deve reproduzir o áudio) e validar `byteLength > 0` na tabela de assets do binário.
 
 ## Setup e verificações automáticas
 
@@ -84,16 +87,16 @@ Via stdio puro (sem navegador), usando `python3 scripts/mcp-stdio-smoke.py` como
 ## Cenário bridge ao vivo (US5 cenário 4 — browser gate)
 
 1. App web + MCP pareados (popover MCP / `get_live_bridge_status`).
-2. Agente importa música via `manage_audio` → aba do navegador recebe `show_update`, faz pull dos blobs e o item aparece no stash **com conteúdo** (cache `musicPlayer` decodificado).
-3. Editar fogos na UI (debounce 150 ms) → NENHUM blob é retransmitido (canal binário só para ids faltantes).
-4. "Desfazer" da IA na aba → cache de áudio coerente com o projeto restaurado.
+2. Agente importa música via `manage_audio` → aba do navegador recebe `show_update` leve + `audioManifest`, faz pull apenas dos hashes ausentes e o item aparece no stash **com conteúdo** (cache `musicPlayer` decodificado).
+3. Editar fogos na UI (debounce 150 ms) → NENHUM blob é retransmitido (canal binário só para hashes faltantes).
+4. "Desfazer" da IA na aba → cache de áudio coerente com o projeto restaurado (músicas inalteradas não são redecodificadas).
 
 ## Critério de pronto da feature
 
 - [ ] `npm run build` verde; `npm test` completo verde (matriz legada sem edições).
 - [ ] `typecheck:mcp` + `build:mcp` verdes; smoke stdio com contagem **19** e live call de `manage_audio`.
 - [ ] SC-001..SC-010 mapeados a pelo menos um mecanismo de verificação (automação ou browser gate nomeado) no registro final.
-- [ ] Diálogos/visual em pt-BR minimalista; nenhum `.fw`/`.fwc` hardcoded remanescente nos 5 pontos do inventário (contract §4).
+- [ ] Diálogos/visual em pt-BR minimalista; nenhum `.fw`/`.fwc` hardcoded visível remanescente nos 15 pontos do inventário (contract §4 — com grep repo-afora em `src/ui/` e `src/main.ts`).
 
 ## Registro de validação
 

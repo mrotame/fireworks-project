@@ -14,7 +14,7 @@ No container binário, **não há nova versão de formato**: `.fwc` reusa o cont
 
 A superfície MCP local alcança paridade total: guard de extensão aceita `.fw`/`.fwc`; `save_fw_show` grava leve/completo conforme a extensão; `open_fw_show` preserva bytes quando presentes; **nova tool `manage_audio`** fecha a paridade 100% da edição de áudio (importar por caminho com extração offline de `durationSec`, substituir conteúdo, cascata de exclusão, posicionar/mover/aparar/excluir blocos) — contagem de tools 18 → 19. O bridge ao vivo passa a transportar música/binário com protocolo próprio: manifesto de áudio no caminho quente + canal dedicado de blobs sob demanda (sem re-upload total no debounce de 150 ms), com invalidação do cache `musicPlayer` em apply remoto e "Desfazer" da IA.
 
-Correção pré-requisito do bug existente: `ShowStore.loadProject` limpa o registro de blobs incondicionalmente (`src/show/ShowStore.ts:658`) após atribuir os recebidos (`:586-588`), e `handleOpenFile` (`src/main.ts:1942-1990`) não repassa registro — abrir um `.fw`/`.fwc` com áudio e salvar em seguida zera os bytes hoje (FR-017/SC-009).
+Correção pré-requisito do bug existente: `ShowStore.loadProject` limpa o registro de blobs incondicionalmente (`src/show/ShowStore.ts:658`) após atribuir os recebidos (`:586-588`) — e `handleOpenFile` (`src/main.ts:1942-1990`) JÁ repassa os blobs decodificados (`store.loadProject(loaded, audioBlobs)` em `:1962`), logo o clear é a única causa da perda: abrir um `.fw`/`.fwc` com áudio e salvar em seguida zera os bytes hoje (FR-017/SC-009).
 
 Abordagem técnica: extensão dos call-sites de salvamento/abertura em `src/main.ts` + diálogo de formato minimalista reusando padrões de overlay existentes; novo módulo puro `src/show/AudioMetadata.ts` (parsers offline de duração/integridade por formato, testado em Vitest com buffers sintéticos); extensão de `src/mcp/FwFileAccess.ts`/`ShowSession.ts`/`createMcpServer.ts` (guard `.fwc`, round-trip de blobs, tool `manage_audio`); protocolo de blobs no `LiveBridgeServer`/`McpBridgeClient`; sinalização visual de itens 0 bytes no `AudioStashPanel`. Toda lógica testável fica em `src/show/` e `src/mcp/` coberta por Vitest; DOM confinado a `src/ui/` e `src/main.ts`.
 
@@ -34,7 +34,7 @@ Abordagem técnica: extensão dos call-sites de salvamento/abertura em `src/main
 
 **Performance Goals**: abrir `.fwc` sem tempo perceptivelmente pior que o atual para tamanho comparável (SC-006); bridge: edições leves de fogos não retransmitem bytes de áudio (FR-013 iii); `durationSec` offline sem quebrar o bundle autossuficiente (FR-015)
 
-**Constraints**: zero assets/dependências externas no bundle MCP; `.fw` v1–v9 nunca invalidado (FR-011); bytes de áudio FORA do caminho `structuredClone` do `UndoHistory` (registro paralelo não-undo da 014 — snapshots permanecem baratos); UI pt-BR minimalista/discreta; allowlist de áudio inalterada (MP3/WAV/OGG/M4A/AAC/FLAC)
+**Constraints**: zero assets/dependências externas no bundle MCP; `.fw` v1–v9 nunca invalidado (FR-011); bytes de áudio FORA do caminho `structuredClone` do `UndoHistory` (registro paralelo não-undo da 014 — snapshots permanecem baratos); UI pt-BR minimalista/discreta; allowlist de áudio inalterada (MP3/WAV/OGG/OPUS/M4A/AAC/FLAC)
 
 **Scale/Scope**: ~6 arquivos de `src/show`+`src/mcp` tocados, ~5 de `src/ui`+`main.ts`, 1 módulo novo puro (`AudioMetadata.ts`), 1 tool MCP nova (19 no total), 7-8 arquivos de teste estendidos + 1 novo
 
@@ -77,24 +77,26 @@ specs/016-fwc-save-formats/
 ```text
 src/
 ├── show/
-│   ├── FwFormat.ts            # buildFwFilename(título, formato); SEM mudança de codec
+│   ├── SaveFormat.ts          # NOVO — SaveFormat, formatFromFileName, buildSaveFilename
+│   ├── FwFormat.ts            # buildFwFilename delega para buildSaveFilename (mantida por teste legado); SEM mudança de codec
 │   ├── ShowStore.ts           # FR-017: loadProject preserva/registra blobs condicionalmente
-│   └── AudioMetadata.ts       # NOVO — parsers offline (duração + integridade) por formato
+│   ├── ShowDiagnostics.ts     # inspectShow expõe audioCues[] e audioAssets[].hasContent
+│   └── AudioMetadata.ts       # NOVO — parsers offline (duração + integridade) por formato (AudioFormatId)
 ├── mcp/
 │   ├── FwFileAccess.ts        # guard .fw/.fwc; read com blobs; write leve/completo por extensão
-│   ├── ShowSession.ts         # loadProjectFromDisk/Browser com blobs; passthrough registerAudioBlob
-│   ├── createMcpServer.ts     # NOVA tool manage_audio (19 tools); descrições atualizadas
-│   └── LiveBridgeServer.ts    # endpoint POST /audio-blob + GET /audio-blob/:blobId; manifest no show_update
+│   ├── ShowSession.ts         # loadProjectFromDisk/Browser com blobs; encodeToFwBase64Light; isUntouchedEmptyDraft com áudio; passthrough blobs
+│   ├── createMcpServer.ts     # NOVA tool manage_audio (19 tools); descrições atualizadas; inspect_show recebe audioBlobs
+│   └── LiveBridgeServer.ts    # CORS X-PyroLab-Blob-Hash; POST /audio-blob + GET /audio-blob/:blobHash; fonte única session.store.audioBlobs + staging; syncToBrowser leve + audioManifest
 ├── ui/
-│   ├── McpBridgeClient.ts     # upload de blobs por diferença; download sob demanda; undo com registro
+│   ├── McpBridgeClient.ts     # FetchLike com json/arrayBuffer; push por diferença (SHA-256 audioManifest); pull/reconcile por assetId+blobHash
 │   ├── AudioStashPanel.ts     # marcação visual de itens sem bytes (FR-016/SC-010)
-│   ├── TopBar.ts              # input accept=".fw,.fwc"; menu inalterado
-│   └── FileDropOverlay.ts     # drop aceita .fw e .fwc
+│   ├── TopBar.ts              # input accept=".fw,.fwc"; label .fw/.fwc; showOpenFilePicker no clique de #tb-open-btn
+│   └── FileDropOverlay.ts     # drop aceita .fw e .fwc; texto atualizado
 ├── audio/
-│   └── MusicPlayer.ts         # sem mudança de API; call-sites passam a invalidar cache em apply/undo
-└── main.ts                    # estado de formato corrente; diálogos (formato/descarte/pendência);
-                               # handleOpenFile com handle de escrita quando disponível; fallback de
-                               # download com extensão correta; encode leve/completo por formato
+│   └── MusicPlayer.ts         # sem mudança de API; call-sites passam a invalidar cache seletivamente por blobHash em apply/undo
+└── main.ts                    # estado de formato corrente; diálogos (reuso ToastOverlay.chooseAction);
+                               # handleOpenFile + onOpenFileRequest com handle de escrita; fallback de
+                               # download com extensão correta; encode leve/completo por formato; preselectedFormat em Save As
 
 tests/unit/
 ├── audio-metadata.test.ts     # NOVO — parsers por formato (buffers sintéticos)

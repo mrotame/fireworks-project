@@ -10,7 +10,7 @@ Phase 1 do `/speckit-plan`. Citações verificadas por leitura direta na branch 
 |-------|------|-------------|
 | `id` | `string` | imutável; identidade interna |
 | `name` | `string` | nome ORIGINAL do arquivo — chave de identidade para reimportação (FR-003) |
-| `format` | `AudioFormat` | MP3/WAV/OGG/M4A/AAC/FLAC (`AUDIO_FORMAT_ORDER`) |
+| `format` | `AudioFormatId` | 5 formatos internos (`AudioFormatId` em `src/show/ShowTypes.ts:23`; `AUDIO_FORMAT_ORDER` em :26) a partir de 7 extensões aceitas (`.opus→'ogg'`, `.aac→'m4a'` via `detectAudioFile` em `src/show/AudioStash.ts`) |
 | `durationSec` | `number` | > 0 e finito; fonte autoritativa na UI = `decodeAudioData`; no MCP = parser offline (R4) |
 | `blobId` | `string` | chave imutável no registro paralelo `Map<blobId, Uint8Array>` fora do undo |
 
@@ -60,7 +60,7 @@ Nenhum desses estados entra em `ShowProject`, `UndoSnapshot` ou envelope de clip
 ```ts
 export interface AudioMetadataOk { ok: true; durationSec: number }
 export interface AudioMetadataErr { ok: false; message: string } // pt-BR pronto para toast/erro MCP
-export function parseAudioMetadata(bytes: Uint8Array, format: AudioFormat): AudioMetadataOk | AudioMetadataErr;
+export function parseAudioMetadata(bytes: Uint8Array, format: AudioFormatId): AudioMetadataOk | AudioMetadataErr;
 ```
 
 - Determinístico, sem I/O, sem dependências. Cobertura por formato conforme R4 (WAV/FLAC/OGG exatos por cabeçalho; MP3 via Xing/VBRI ou contagem de frames; M4A/AAC via `moov`/`mdhd` ou ADTS).
@@ -75,8 +75,8 @@ export function parseAudioMetadata(bytes: Uint8Array, format: AudioFormat): Audi
 
 ## 6. Estado do bridge (normativo em `contracts/live-bridge-binary.md`)
 
-- `LiveBridgeServer`: registro de sessão `Map<blobId, Uint8Array>` + endpoints `POST /audio-blob` (octet-stream cru, header `X-PyroLab-Blob-Id`, limite próprio por blob — não o `MAX_BODY_BYTES` de 2 MB do JSON de controle, `src/mcp/LiveBridgeServer.ts:53`) e `GET /audio-blob/:blobId`. Auth `X-PyroLab-Token` idêntica ao restante.
-- `McpBridgeClient`: push por diferença (lista de blobIds referenciados no `/state`; upload só do que falta no servidor) e pull pós-`show_update` (`GET` por asset sem bytes locais). `postState` continua codando o projeto SEM blobs (`src/ui/McpBridgeClient.ts:360`) — payload de controle leve.
+- `LiveBridgeServer`: **fonte única da verdade** = `session.store.audioBlobs` (não duplica mapa que se perde em `session_replaced`), mais apenas um staging transitório `Map<blobHash, Uint8Array>` para uploads que precedem o `/state`. Endpoints `POST /audio-blob` (octet-stream cru, header `X-PyroLab-Blob-Hash` SHA-256 hex, liberado em `Access-Control-Allow-Headers`!, limite próprio por blob — não o `MAX_BODY_BYTES` de 2 MB do JSON de controle, `src/mcp/LiveBridgeServer.ts:53`) e `GET /audio-blob/:blobHash`. Auth `X-PyroLab-Token` idêntica ao restante. `syncToBrowser()` usa `encodeToFwBase64Light()` + `audioManifest`.
+- `McpBridgeClient`: push por diferença usando `audioManifest: Array<{ assetId, blobHash, byteLength }>` (cache `WeakMap<Uint8Array, string>`) vs `knownBlobHashes` retornado pelo `/state`; upload só do que falta. Pull pós-`show_update` reconcilia por `assetId`/`blobHash` (`GET` só dos hashes ausentes localmente). `postState` continua codando o projeto SEM blobs (`src/ui/McpBridgeClient.ts:360`). `FetchLike` (`:35-38`) ganha `.json()` e `.arrayBuffer()`.
 - `AiUndoSnapshot` (`src/ui/McpBridgeClient.ts:13-15`): inalterado (projeto anterior apenas); os bytes permanecem no registro vivo por copy-on-write da 014.
 
 ## 7. Relações entre entidades

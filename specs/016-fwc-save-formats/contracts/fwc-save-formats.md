@@ -21,22 +21,30 @@ A tabela de audio assets v8 já é auto-descritiva por item (metadados + `byteLe
 
 Estado de sessão em `src/main.ts` (data-model §3): `currentSaveFormat: SaveFormat | null`, `openedFileHadEmbeddedAudio: boolean`.
 
-1. **Primeiro salvamento** (projeto nunca salvo, `currentSaveFormat === null`): diálogo de escolha entre "Projeto simples (.fw)" e "Projeto completo (.fwc)" + cancelar (aborta sem gravar nem alterar o projeto — US1 cenário 3). A escolha vira o formato corrente.
-2. **Salvamentos seguintes** com handle (`currentFileHandle`): sobrescreve via `writeToFileHandle` (`src/main.ts:1840-1847`) no formato corrente, sem diálogo. Se o formato corrente é leve e `openedFileHadEmbeddedAudio` ⇒ confirmação de descarte do FR-014 antes ("Continuar" ou "Salvar como .fwc").
+1. **Primeiro salvamento** (projeto nunca salvo, `currentSaveFormat === null`): diálogo de escolha entre "Projeto simples (.fw)" e "Projeto completo (.fwc)" + cancelar (aborta sem gravar nem alterar o projeto — US1 cenário 3), reusando `ToastOverlay.chooseAction()` já existente (`src/ui/ToastOverlay.ts:137-205`). A escolha vira o formato corrente.
+2. **Salvamentos seguintes** com handle (`currentFileHandle`): sobrescreve via `writeToFileHandle` (`src/main.ts:1840-1847`) no formato corrente, sem diálogo. Se o formato corrente é leve e `openedFileHadEmbeddedAudio` ⇒ confirmação de descarte do FR-014 antes ("Continuar" ou "Salvar como .fwc", passando `preselectedFormat: 'fwc'` ao "Salvar como…" para não perguntar o formato de novo).
 3. **Sem handle** (input file/drop não concedem escrita; permissão revogada — hoje o fallback silencia em `main.ts:1860-1863`): `triggerBrowserDownload` (`main.ts:1824-1836`) preservando a extensão do formato corrente + toast discreto informando que uma nova cópia foi baixada (FR-006).
-4. **Abrir existente…**: com `showOpenFilePicker` disponível, usar o picker (accept `.fw,.fwc`) e guardar handle + formato derivado de `handle.name`; fallback `<input type="file" accept=".fw,.fwc">` (hoje `src/ui/TopBar.ts:439` só `.fw`) e drag-and-drop (hoje `src/ui/FileDropOverlay.ts:96` rejeita não-`.fw`). Formato do arquivo aberto vira o corrente; `openedFileHadEmbeddedAudio` derivado do decode.
-5. **Salvar como…**: diálogo pergunta formato + destino (`showSaveFilePicker` com as duas extensões no `accept`, hoje `main.ts:1893-1900` só `.fw`; fallback prompt `main.ts:1919-1929` hoje força `.fw`). A escolha vira o formato corrente (FR-008). Antes de gravar `.fwc` com itens sem bytes ⇒ alerta FR-016 (listar pendentes; cancelar ou prosseguir marcados).
-6. **Nome sugerido**: `buildSaveFilename(title, format)` (data-model §2) substitui o sufixo hardcoded de `buildFwFilename` (`src/show/FwFormat.ts:1388-1396`) em todos os 3 call-sites de `main.ts:1856,1866,1880`.
+4. **Abrir existente…**: com `showOpenFilePicker` disponível, **acionar o picker diretamente no handler de clique de `#tb-open-btn`** (`src/ui/TopBar.ts:713-718` via novo callback `onOpenFileRequest` — **NÃO** dentro de `handleOpenFile(file)`, pois lá o `<input type="file">` já executou e a user-activation já expirou!). Guardar handle + formato derivado de `handle.name`; fallback `<input type="file" accept=".fw,.fwc">` (hoje `src/ui/TopBar.ts:439` só `.fw`) e drag-and-drop (hoje `src/ui/FileDropOverlay.ts:96` rejeita não-`.fw`). Checar `store.isDirty()` antes de aplicar o arquivo carregado. Formato do arquivo aberto vira o corrente; `openedFileHadEmbeddedAudio` derivado do decode.
+5. **Salvar como…**: diálogo `ToastOverlay.chooseAction()` pergunta o formato (exceto se veio com `preselectedFormat` da confirmação FR-014). O `showSaveFilePicker` recebe `types` **restrito apenas à extensão escolhida** (evita gravar conteúdo leve com extensão `.fwc` ou vice-versa); se o usuário ainda assim alterar manualmente a extensão em `handle.name`, revalidar contra FR-014/FR-016 antes de gravar. Fallback prompt (`main.ts:1919-1929`, hoje força `.fw`) usa a extensão do formato escolhido. A escolha vira o formato corrente (FR-008). Antes de gravar `.fwc` com itens sem bytes ⇒ alerta FR-016 (listar pendentes; cancelar ou prosseguir marcados).
+6. **Nome sugerido**: `buildSaveFilename(title, format)` (data-model §2) substitui o sufixo hardcoded de `buildFwFilename` (`src/show/FwFormat.ts:1388-1396`) em todos os 3 call-sites de `main.ts:1856,1866,1880`. **`buildFwFilename` MUST permanecer exportada** (delegando para `buildSaveFilename(title, 'fw')`), pois `tests/unit/fw-format.test.ts:674,677` a testa diretamente.
 
-## 4. Hardcodes de `.fw` a estender (inventário verificado — FR-009/FR-012)
+## 4. Hardcodes de `.fw` a estender (inventário verificado — FR-009/FR-012; 15 pontos: 5 funcionais + 10 locais de texto visível — linhas da tabela agrupam locais adjacentes no mesmo arquivo)
 
 | Ponto | Hoje | Depois |
 |-------|------|--------|
 | `src/main.ts:1825-1827` (`triggerBrowserDownload`) | força sufixo `.fw` | respeita a extensão do formato recebido |
 | `src/ui/TopBar.ts:439` (`<input id="tb-file-input">`) | `accept=".fw"` | `accept=".fw,.fwc"` |
 | `src/ui/FileDropOverlay.ts:96` (validação de drop) | só `.fw` | `.fw` ou `.fwc` |
-| `src/show/FwFormat.ts:1388-1396` (`buildFwFilename`) | sufixo `.fw` fixo | generalizado via `SaveFormat.ts` |
+| `src/show/FwFormat.ts:1388-1396` (`buildFwFilename`) | sufixo `.fw` fixo | delega para `buildSaveFilename(title, 'fw')` (mantida por `fw-format.test.ts:674,677`) |
 | `src/main.ts:1927-1929` (prompt fallback de "Salvar como…") | força `.fw` | extensão do formato escolhido |
+| `src/ui/TopBar.ts:422` (atalho visual do menu "Abrir existente…") | `.fw` | `.fw/.fwc` |
+| `src/ui/TopBar.ts:324` (texto explicativo do popover MCP) | "arraste arquivos `.fw` offline" | "arquivos `.fw`/`.fwc` offline" |
+| `src/ui/FileDropOverlay.ts:32` (título do overlay de drop) | `"Solte o arquivo .fw..."` | `"Solte o arquivo .fw ou .fwc..."` |
+| `src/ui/McpBridgeClient.ts:244,251` (toasts de conexão/indisponibilidade da ponte) | "arquivos `.fw`" | "arquivos `.fw`/`.fwc`" |
+| `src/main.ts:414` (toast de rejeição do drop) | `".fw"` | `".fw" ou ".fwc"` |
+| `src/main.ts:1872` e `:1937` (toasts de erro de salvamento em `handleSaveFile`/`handleSaveFileAs`) | "Não foi possível salvar o arquivo `.fw`." | mensagem neutra ou citando `.fw`/`.fwc` conforme o formato corrente |
+| `src/main.ts:1920-1921` (título/corpo do prompt fallback de "Salvar como…") | "Salvar show como (.fw)" | título/corpo com a extensão do formato escolhido |
+| `src/main.ts:1946` (confirmação dirty na abertura) | `.fw` | `.fw/.fwc` |
 
 ## 5. FR-017 — preservação de blobs na abertura (pré-requisito)
 
