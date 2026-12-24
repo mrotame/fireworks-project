@@ -256,13 +256,163 @@ function parseM4a(bytes: Uint8Array): AudioMetadata {
 }
 
 // ---------------------------------------------------------------------------
-// OGG (Vorbis/Opus) and MP3 — parsers land in T026b
+// OGG (Vorbis / Opus) — OggS page walk; duration from last granule position
 // ---------------------------------------------------------------------------
 
-function notYetImplemented(format: string): AudioMetadataErr {
-  return err(
-    `análise offline de ${format.toUpperCase()} ainda não está disponível nesta etapa do build.`
-  );
+function asciiAt(bytes: Uint8Array, offset: number, text: string): boolean {
+  if (offset < 0 || offset + text.length > bytes.length) return false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (bytes[offset + i] !== text.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+function parseOgg(bytes: Uint8Array): AudioMetadata {
+  // Minimum sane page: 27-byte header + at least one segment-table entry.
+  if (bytes.length < 28 || fourcc(bytes, 0) !== 'OggS' || bytes[4] !== 0) return err();
+
+  let sampleRate = 0;
+  let preSkip = 0; // Opus identification header only
+  let isOpus = false;
+  let lastGranule = -1;
+  let offset = 0;
+
+  while (
+    offset + 27 <= bytes.length &&
+    fourcc(bytes, offset) === 'OggS' &&
+    bytes[offset + 4] === 0
+  ) {
+    const granule = u32le(bytes, offset + 6) + u32le(bytes, offset + 10) * 4294967296;
+    const segmentCount = bytes[offset + 26];
+    const tableEnd = offset + 27 + segmentCount;
+    if (tableEnd > bytes.length) return err();
+    let payloadLength = 0;
+    for (let s = 0; s < segmentCount; s += 1) payloadLength += bytes[offset + 27 + s];
+    const payloadStart = tableEnd;
+    if (payloadStart + payloadLength > bytes.length) return err();
+
+    // Codec identification lives in the first packet of the BOS page.
+    if ((bytes[offset + 5] & 0x02) !== 0 && sampleRate === 0) {
+      const p = payloadStart;
+      if (bytes[p] === 0x01 && asciiAt(bytes, p + 1, 'vorbis') && payloadStart + 16 <= bytes.length) {
+        sampleRate = u32le(bytes, p + 12);
+      } else if (asciiAt(bytes, p, 'OpusHead') && payloadStart + 12 <= bytes.length) {
+        isOpus = true;
+        preSkip = u16le(bytes, p + 10);
+        sampleRate = 48000; // Opus playback rate is fixed at 48 kHz
+      }
+    }
+
+    lastGranule = granule;
+    offset = payloadStart + payloadLength;
+  }
+
+  if (sampleRate <= 0 || lastGranule < 0) return err();
+  const audibleSamples = isOpus ? lastGranule - preSkip : lastGranule;
+  return okDuration(audibleSamples / sampleRate);
+}
+
+// ---------------------------------------------------------------------------
+// MP3 — MPEG frame headers with Xing/Info + VBRI tags and frame-count fallback
+// ---------------------------------------------------------------------------
+
+/** MPEG-1 Layer III bitrate table (kbps), index 1..14. */
+const MP3_BITRATES_L3_MPEG1: readonly number[] = [
+  0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+];
+
+/** MPEG-2/2.5 Layer III bitrate table (kbps), index 1..14. */
+const MP3_BITRATES_L3_MPEG2: readonly number[] = [
+  0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+];
+
+interface Mp3FrameInfo {
+  frameLength: number;
+  sampleRate: number;
+  samplesPerFrame: number;
+  sideInfoSize: number;
+}
+
+function parseMp3FrameHeader(bytes: Uint8Array, offset: number): Mp3FrameInfo | null {
+  if (offset + 4 > bytes.length) return null;
+  if (bytes[offset] !== 0xff || (bytes[offset + 1] & 0xe0) !== 0xe0) return null;
+  const versionBits = (bytes[offset + 1] >> 3) & 0x03; // 11=MPEG1, 10=MPEG2, 00=2.5, 01=reserved
+  if (versionBits === 0b01) return null;
+  const layerBits = (bytes[offset + 1] >> 1) & 0x03; // 01 = Layer III
+  if (layerBits !== 0b01) return null;
+  const bitrateIdx = (bytes[offset + 2] >> 4) & 0x0f;
+  const freqIdx = (bytes[offset + 2] >> 2) & 0x03; // 11 = invalid
+  const paddingBit = (bytes[offset + 2] >> 1) & 0x01;
+  if (bitrateIdx === 0 || bitrateIdx === 0x0f || freqIdx === 0b11) return null;
+
+  const isMpeg1 = versionBits === 0b11;
+  const table = isMpeg1 ? MP3_BITRATES_L3_MPEG1 : MP3_BITRATES_L3_MPEG2;
+  const bitrateKbps = table[bitrateIdx];
+  if (bitrateKbps <= 0) return null;
+
+  let sampleRate = [44100, 48000, 32000][freqIdx];
+  if (!isMpeg1) sampleRate = freqIdx === 0b11 ? sampleRate : sampleRate / (versionBits === 0b10 ? 2 : 4);
+
+  const samplesPerFrame = isMpeg1 ? 1152 : 576;
+  const kSample = isMpeg1 ? 144 : 72;
+  const frameLength = Math.floor((kSample * bitrateKbps * 1000) / sampleRate) + paddingBit;
+
+  const mono = (bytes[offset + 3] >> 6) === 0b11;
+  const sideInfoSize = isMpeg1 ? (mono ? 17 : 32) : mono ? 9 : 17;
+  return { frameLength, sampleRate, samplesPerFrame, sideInfoSize };
+}
+
+function parseMp3(bytes: Uint8Array): AudioMetadata {
+  if (bytes.length < 4) return err();
+
+  let offset = 0;
+  // Skip a leading ID3v2 tag using its synchsafe size (byte 3 is the version,
+  // so only the first 3 bytes identify the tag).
+  if (asciiAt(bytes, 0, 'ID3')) {
+    if (bytes.length < 10) return err();
+    const synchsafe =
+      ((bytes[6] & 0x7f) << 21) |
+      ((bytes[7] & 0x7f) << 14) |
+      ((bytes[8] & 0x7f) << 7) |
+      (bytes[9] & 0x7f);
+    const tagEnd = 10 + synchsafe;
+    if (tagEnd > bytes.length) return err(); // truncated ID3v2
+    offset = tagEnd;
+  }
+
+  const first = parseMp3FrameHeader(bytes, offset);
+  if (!first || first.frameLength <= 4 || offset + first.frameLength > bytes.length) return err();
+
+  // Xing/Info header: right after the side information of the first frame.
+  const xingOffset = offset + 4 + first.sideInfoSize;
+  if (asciiAt(bytes, xingOffset, 'Xing') || asciiAt(bytes, xingOffset, 'Info')) {
+    const flags = u32be(bytes, xingOffset + 4);
+    if ((flags & 0x01) !== 0 && xingOffset + 12 <= bytes.length) {
+      const frames = u32be(bytes, xingOffset + 8);
+      return okDuration((frames * first.samplesPerFrame) / first.sampleRate);
+    }
+  }
+
+  // VBRI header: always at the fixed frame offset +36 (Fraunhofer).
+  const vbriOffset = offset + 36;
+  if (asciiAt(bytes, vbriOffset, 'VBRI') && vbriOffset + 18 <= bytes.length) {
+    const frames = u32be(bytes, vbriOffset + 14);
+    return okDuration((frames * first.samplesPerFrame) / first.sampleRate);
+  }
+
+  // Fallback: count ≥3 consecutive valid frames of a consistent stream.
+  let count = 0;
+  let cursor = offset;
+  while (cursor < bytes.length) {
+    const frame = parseMp3FrameHeader(bytes, cursor);
+    if (!frame || frame.frameLength <= 4) break;
+    if (count > 0 && frame.sampleRate !== first.sampleRate) break;
+    if (cursor + frame.frameLength > bytes.length) break;
+    count += 1;
+    cursor += frame.frameLength;
+  }
+  if (count < 3) return err();
+  return okDuration((count * first.samplesPerFrame) / first.sampleRate);
 }
 
 // ---------------------------------------------------------------------------
@@ -282,9 +432,9 @@ export function parseAudioMetadata(
     case 'm4a':
       return parseM4a(bytes);
     case 'ogg':
-      return notYetImplemented('ogg');
+      return parseOgg(bytes);
     case 'mp3':
-      return notYetImplemented('mp3');
+      return parseMp3(bytes);
     default:
       return err();
   }
