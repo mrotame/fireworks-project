@@ -15,6 +15,7 @@ import {
   sanitizeLaunchDepthCm,
 } from '../show/LaunchDepth';
 import { resolveCueTrajectory } from '../show/RocketTrajectory';
+import { resolveLayerBurstDepth } from '../show/BurstDepth';
 import { getSnapStepSec, snapTime } from '../show/ShowStore';
 import {
   AudioCue,
@@ -76,6 +77,10 @@ export interface TimelineViewCallbacks {
   onGoToLayer?(layerId: string): void;
   onChangeLayerLaunchDepth?(layerId: string, depthCm: number | null): void;
   onStartVisualLayerDepthDrag?(layerId: string): void;
+  /** Feature 015 (T012): per-layer burst (detonation) depth; null ⇒ inherit from project. */
+  onChangeLayerBurstDepth?(layerId: string, depthCm: number | null): void;
+  /** Feature 015 (T012): visual drag session targeting { kind:'layer', plane:'burst' }. */
+  onStartVisualLayerBurstDrag?(layerId: string): void;
   onRemoveLayer(layerId: string): void;
   onAddTrack(layerId: string): void;
   onRenameTrack(trackId: string, name: string): void;
@@ -334,7 +339,8 @@ export class TimelineView {
 
   private openLayerDepthPopover(
     layer: ShowLayer,
-    anchorBtn: HTMLElement
+    anchorBtn: HTMLElement,
+    plane: 'launch' | 'burst' = 'launch'
   ): void {
     const project = this.currentProject;
     if (!project) return;
@@ -346,8 +352,19 @@ export class TimelineView {
     this.closePopovers();
 
     const scenario = project.settings.scenario;
-    const resolved = resolveLayerLaunchDepth(project, layer);
-    const isFixed = resolved.mode === 'fixed';
+    // Feature 015 (T012): the burst popover resolves the explosion cascade; in 'auto'
+    // mode the effective value equals the layer's launch plane (FR-003).
+    const isBurst = plane === 'burst';
+    const burstResolved = isBurst ? resolveLayerBurstDepth(project, layer) : null;
+    const resolved = isBurst
+      ? {
+          mode: burstResolved!.mode as 'auto' | 'fixed',
+          effectiveCm: burstResolved!.effectiveCm,
+        }
+      : resolveLayerLaunchDepth(project, layer);
+    const isFixed = isBurst
+      ? burstResolved!.source !== 'launch-plane'
+      : resolved.mode === 'fixed';
     const zone = describeLaunchDepthZone(resolved.effectiveCm, scenario);
     const landmarks = LAUNCH_DEPTH_LANDMARKS.filter(
       (lm) => !lm.scenarios || lm.scenarios.includes(scenario)
@@ -356,14 +373,21 @@ export class TimelineView {
     const pop = document.createElement('div');
     pop.className = 'layer-depth-popover';
     pop.setAttribute('role', 'dialog');
-    pop.setAttribute('aria-label', `Profundidade da camada ${layer.name}`);
+    pop.setAttribute(
+      'aria-label',
+      isBurst
+        ? `Profundidade de explosão da camada ${layer.name}`
+        : `Profundidade da camada ${layer.name}`
+    );
     pop.innerHTML = `
       <div class="ldp-header">
-        <span class="ldp-title">${escapeHtml(layer.name)}</span>
+        <span class="ldp-title">${escapeHtml(layer.name)}${isBurst ? ' · Explosão' : ''}</span>
         <span class="ldp-badge ${isFixed ? 'is-fixed' : 'is-inherit'}">${
           isFixed
             ? `Própria · ${formatLaunchDepthCm(resolved.effectiveCm)}`
-            : `Herdando · ${formatLaunchDepthCm(resolved.effectiveCm)}`
+            : isBurst
+              ? `Automática · no plano de partida`
+              : `Herdando · ${formatLaunchDepthCm(resolved.effectiveCm)}`
         }</span>
       </div>
       <div class="ldp-sub">Zona: <strong>${zone}</strong> · Escala 1:10 (${LAUNCH_DEPTH_LIMITS.MIN_CM}–${LAUNCH_DEPTH_LIMITS.MAX_CM} cm)</div>
@@ -376,7 +400,7 @@ export class TimelineView {
             max="${LAUNCH_DEPTH_LIMITS.MAX_CM}"
             step="${LAUNCH_DEPTH_LIMITS.STEP_CM}"
             value="${resolved.effectiveCm}"
-            aria-label="Profundidade da camada em centímetros"
+            aria-label="${isBurst ? 'Profundidade de explosão' : 'Profundidade'} da camada em centímetros"
           />
           <span>cm</span>
         </label>
@@ -394,10 +418,10 @@ export class TimelineView {
       </div>
       <div class="ldp-actions">
         <button type="button" class="tb-btn tb-btn-primary ldp-visual-btn">
-          Posicionar no palco (- - -)
+          ${isBurst ? 'Arrastar no palco (- - -)' : 'Posicionar no palco (- - -)'}
         </button>
         <button type="button" class="tb-btn tb-btn-ghost ldp-inherit-btn" ${isFixed ? '' : 'disabled'}>
-          Herdar do projeto
+          ${isBurst ? 'Herdar do projeto' : 'Herdar do projeto'}
         </button>
       </div>
     `;
@@ -423,6 +447,14 @@ export class TimelineView {
     this.activeLayerDepthPopover = pop;
     this.activeLayerDepthId = layer.id;
 
+    const commitDepth = (val: number): void => {
+      if (isBurst) {
+        this.callbacks.onChangeLayerBurstDepth?.(layer.id, val);
+      } else {
+        this.callbacks.onChangeLayerLaunchDepth?.(layer.id, val);
+      }
+    };
+
     const input = pop.querySelector<HTMLInputElement>('.ldp-num-input')!;
     const commitInput = (): void => {
       const val = Number(input.value);
@@ -431,7 +463,7 @@ export class TimelineView {
         return;
       }
       const clamped = sanitizeLaunchDepthCm(val);
-      this.callbacks.onChangeLayerLaunchDepth?.(layer.id, clamped);
+      commitDepth(clamped);
       this.closePopovers();
     };
 
@@ -456,10 +488,7 @@ export class TimelineView {
         btn.addEventListener('click', () => {
           const val = Number(btn.dataset.depthCm);
           if (Number.isFinite(val)) {
-            this.callbacks.onChangeLayerLaunchDepth?.(
-              layer.id,
-              sanitizeLaunchDepthCm(val)
-            );
+            commitDepth(sanitizeLaunchDepthCm(val));
             this.closePopovers();
           }
         });
@@ -469,14 +498,22 @@ export class TimelineView {
       'click',
       () => {
         this.closePopovers();
-        this.callbacks.onStartVisualLayerDepthDrag?.(layer.id);
+        if (isBurst) {
+          this.callbacks.onStartVisualLayerBurstDrag?.(layer.id);
+        } else {
+          this.callbacks.onStartVisualLayerDepthDrag?.(layer.id);
+        }
       }
     );
 
     pop.querySelector<HTMLButtonElement>('.ldp-inherit-btn')!.addEventListener(
       'click',
       () => {
-        this.callbacks.onChangeLayerLaunchDepth?.(layer.id, null);
+        if (isBurst) {
+          this.callbacks.onChangeLayerBurstDepth?.(layer.id, null);
+        } else {
+          this.callbacks.onChangeLayerLaunchDepth?.(layer.id, null);
+        }
         this.closePopovers();
       }
     );
@@ -1680,6 +1717,25 @@ export class TimelineView {
         aria-label="Profundidade da camada ${escapeHtml(layer.name)}: ${escapeHtml(depthChipLabel)}"
       >${depthChipLabel}</button>`;
 
+    // Feature 015 (T012): per-layer burst depth chip — same gate as the launch chip
+    // (audio layers never render it); shows own override in cm or inheritance.
+    const burstResolved = resolveLayerBurstDepth(project, layer);
+    const burstIsFixed = burstResolved.source !== 'launch-plane';
+    const burstChipLabel = burstIsFixed
+      ? `${burstResolved.effectiveCm}cm`
+      : 'Exp.Proj.';
+    const burstChipTitle = burstIsFixed
+      ? `Profundidade de explosão própria da camada: ${formatLaunchDepthCm(burstResolved.effectiveCm)} — clique para editar ou arrastar no palco`
+      : `Detonação automática no plano de partida (${formatLaunchDepthCm(burstResolved.effectiveCm)}) — clique para personalizar esta camada`;
+    const burstBtnHtml = isAudio
+      ? ''
+      : `<button
+        type="button"
+        class="tl-layer-burst-depth-btn${burstIsFixed ? ' is-fixed' : ''}"
+        title="${escapeHtml(burstChipTitle)}"
+        aria-label="Explosão da camada ${escapeHtml(layer.name)}: ${escapeHtml(burstChipLabel)}"
+      >${burstChipLabel}</button>`;
+
     this.activeLayerBarEl.innerHTML = `
       <button
         type="button"
@@ -1692,6 +1748,7 @@ export class TimelineView {
       <span class="tl-layer-name" title="${escapeHtml(layer.name)} (${trackCount} faixa${trackCount === 1 ? '' : 's'}) — duplo clique para renomear">${escapeHtml(layer.name)}</span>
 
       ${depthBtnHtml}
+      ${burstBtnHtml}
 
       <div class="tl-row-actions">
         <button
@@ -1723,6 +1780,13 @@ export class TimelineView {
     depthBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.openLayerDepthPopover(layer, depthBtn);
+    });
+    const burstBtn = this.activeLayerBarEl.querySelector<HTMLButtonElement>(
+      '.tl-layer-burst-depth-btn'
+    );
+    burstBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openLayerDepthPopover(layer, burstBtn, 'burst');
     });
     const nameSpan = this.activeLayerBarEl.querySelector<HTMLSpanElement>(
       '.tl-layer-name'

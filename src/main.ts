@@ -775,6 +775,29 @@ const timeline = new TimelineView({
       layerName: layer.name,
     });
   },
+  // Feature 015 (T012): per-layer burst depth mutators + visual drag session.
+  onChangeLayerBurstDepth: (layerId, depthCm) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer) return;
+    const captured = captureGestureEdit(
+      depthCm === null
+        ? 'herdar explosão da camada'
+        : `definir explosão de "${layer.name}"`
+    );
+    if (!store.setLayerBurstDepth(layerId, depthCm)) {
+      discardGestureCapture(captured);
+    }
+  },
+  onStartVisualLayerBurstDrag: (layerId) => {
+    const layer = store.getLayerById(layerId);
+    if (!layer || appMode !== 'builder') return;
+    startVisualDepthDrag({
+      kind: 'layer',
+      layerId: layer.id,
+      layerName: layer.name,
+      plane: 'burst',
+    });
+  },
   onRemoveLayer: (layerId) => {
     requestRemoveLayer(layerId);
   },
@@ -1103,26 +1126,62 @@ const settingsModal = new SettingsModal({
     if (appMode !== 'builder') return;
     startVisualDepthDrag({ kind: 'project' });
   },
+  // Feature 015 (T011): project burst depth — null ⇒ automatic (= launch plane).
+  onChangeProjectBurstDepth: (depthCm) => {
+    const current = store.getProject().settings.burstDepthCm ?? null;
+    if (current === (depthCm ?? null)) return; // Sem mudança real → no-op.
+    captureGestureEdit(
+      depthCm === null
+        ? 'usar profundidade de explosão padrão'
+        : 'definir profundidade de explosão do projeto'
+    );
+    store.updateSettings({ burstDepthCm: depthCm });
+  },
+  onStartVisualProjectBurstDrag: () => {
+    if (appMode !== 'builder') return;
+    startVisualDepthDrag({ kind: 'project', plane: 'burst' });
+  },
 });
 
 // Feature 012 / T013 (FR-008/R2): a visual depth session counts as ONE undo
 // action — the first real change of the session captures once, and a net-zero
 // session (e.g. Cancelar after dragging) discards its own orphan capture.
+// Feature 015: sessions also position the BURST plane (target.plane === 'burst'),
+// reading/writing burstDepthCm instead of launchDepthCm with identical guards.
 let depthSessionTarget: DepthDragTarget | null = null;
 let depthSessionBaselineCm: number | undefined;
 let depthSessionCapturedEntry: ReturnType<UndoHistory['peek']> = null;
 
 function readStoredDepthCm(target: DepthDragTarget): number | undefined {
   if (target.kind === 'layer') {
-    return store.getLayerById(target.layerId)?.launchDepthCm;
+    const layer = store.getLayerById(target.layerId);
+    return target.plane === 'burst' ? layer?.burstDepthCm : layer?.launchDepthCm;
   }
-  return store.getProject().settings.launchDepthCm;
+  return target.plane === 'burst'
+    ? store.getProject().settings.burstDepthCm
+    : store.getProject().settings.launchDepthCm;
+}
+
+function applyLiveDepthChange(target: DepthDragTarget, depthCm: number | null): void {
+  if (target.kind === 'layer') {
+    if (target.plane === 'burst') {
+      store.setLayerBurstDepth(target.layerId, depthCm);
+    } else {
+      store.setLayerLaunchDepth(target.layerId, depthCm);
+    }
+  } else if (target.plane === 'burst') {
+    store.updateSettings({ burstDepthCm: depthCm });
+  } else {
+    store.updateSettings({ launchDepthCm: depthCm });
+  }
 }
 
 const launchDepthOverlay = new LaunchDepthOverlay(appEl, {
   getProject: () => store.getProject(),
   projectSurfacePointToScreen: (nx, planeZ) =>
     sceneRenderer.projectSurfacePointToScreen(nx, planeZ),
+  projectStagePointToScreen: (nx, ny, planeZ) =>
+    sceneRenderer.projectStageNormalizedToScreen(nx, ny, planeZ),
   screenToLaunchDepthCm: (clientX, clientY, fallbackDepthCm) =>
     sceneRenderer.screenToLaunchDepthCm(clientX, clientY, fallbackDepthCm),
   onLiveDepthChange: (target, depthCm) => {
@@ -1132,16 +1191,16 @@ const launchDepthOverlay = new LaunchDepthOverlay(appEl, {
       undoHistory.capture(
         store.getProject(),
         target.kind === 'layer'
-          ? `ajustar profundidade de "${target.layerName}"`
-          : 'ajustar profundidade do projeto'
+          ? target.plane === 'burst'
+            ? `ajustar explosão de "${target.layerName}"`
+            : `ajustar profundidade de "${target.layerName}"`
+          : target.plane === 'burst'
+            ? 'ajustar profundidade de explosão do projeto'
+            : 'ajustar profundidade do projeto'
       );
       depthSessionCapturedEntry = undoHistory.peek();
     }
-    if (target.kind === 'layer') {
-      store.setLayerLaunchDepth(target.layerId, depthCm);
-    } else {
-      store.updateSettings({ launchDepthCm: depthCm });
-    }
+    applyLiveDepthChange(target, depthCm);
   },
   onModeChange: (active) => {
     if (active) {
@@ -1173,11 +1232,7 @@ function closeAllEditorPopovers(): void {
   }
 }
 
-function startVisualDepthDrag(
-  target:
-    | { kind: 'project' }
-    | { kind: 'layer'; layerId: string; layerName: string }
-): void {
+function startVisualDepthDrag(target: DepthDragTarget): void {
   if (appMode !== 'builder') return;
   closeAllEditorPopovers();
   if (cameraController.isActive()) {

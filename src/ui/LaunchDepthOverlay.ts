@@ -7,11 +7,19 @@ import {
   resolveProjectLaunchDepth,
   sanitizeLaunchDepthCm,
 } from '../show/LaunchDepth';
+import {
+  resolveLayerBurstDepth,
+  resolveProjectBurstDepth,
+} from '../show/BurstDepth';
 import { ShowProject } from '../show/ShowTypes';
 
+/** Feature 015 (T013): the visual drag mode positions either the launch plane (legacy
+ * 'launch', default) or the burst/detonation plane ('burst', projected in mid-air). */
+export type DepthDragPlane = 'launch' | 'burst';
+
 export type DepthDragTarget =
-  | { kind: 'project' }
-  | { kind: 'layer'; layerId: string; layerName: string };
+  | { kind: 'project'; plane?: DepthDragPlane }
+  | { kind: 'layer'; layerId: string; layerName: string; plane?: DepthDragPlane };
 
 export interface LaunchDepthOverlayCallbacks {
   getProject(): ShowProject;
@@ -19,6 +27,12 @@ export interface LaunchDepthOverlayCallbacks {
     nx: number,
     planeZ: number
   ): { x: number; y: number; visible: boolean; behindHorizon?: boolean };
+  /** Feature 015: stage projection used by the 'burst' plane guide (mid-air line). */
+  projectStagePointToScreen?(
+    nx: number,
+    ny: number,
+    planeZ: number
+  ): { x: number; y: number; visible: boolean };
   screenToLaunchDepthCm(
     clientX: number,
     clientY: number,
@@ -86,15 +100,21 @@ export class LaunchDepthOverlay {
     if (target.kind === 'layer') {
       const layer = project.layers.find((l) => l.id === target.layerId);
       if (!layer) return;
-      this.initialDepthCm = layer.launchDepthCm;
+      // Feature 015: burst-plane sessions read/write layer.burstDepthCm.
+      this.initialDepthCm =
+        target.plane === 'burst' ? layer.burstDepthCm : layer.launchDepthCm;
       this.target = {
         kind: 'layer',
         layerId: layer.id,
         layerName: layer.name,
+        plane: target.plane,
       };
     } else {
-      this.initialDepthCm = project.settings.launchDepthCm;
-      this.target = { kind: 'project' };
+      this.initialDepthCm =
+        target.plane === 'burst'
+          ? project.settings.burstDepthCm
+          : project.settings.launchDepthCm;
+      this.target = { kind: 'project', plane: target.plane };
     }
 
     this.active = true;
@@ -132,12 +152,42 @@ export class LaunchDepthOverlay {
     this.callbacks.onModeChange(false);
   }
 
+  private isBurstPlane(): boolean {
+    return this.target?.plane === 'burst';
+  }
+
   private getActiveEffectiveCm(): {
     effectiveCm: number;
     isFixed: boolean;
     projectEffectiveCm: number;
   } {
     const project = this.callbacks.getProject();
+    // Feature 015 (T013): burst sessions resolve the explosion cascade instead of launch.
+    if (this.isBurstPlane()) {
+      const proj = resolveProjectBurstDepth(project.settings);
+      if (this.target?.kind === 'layer') {
+        const targetLayerId = this.target.layerId;
+        const layer = project.layers.find((l) => l.id === targetLayerId);
+        if (!layer) {
+          return {
+            effectiveCm: proj.effectiveCm ?? 0,
+            isFixed: proj.mode === 'fixed',
+            projectEffectiveCm: proj.effectiveCm ?? 0,
+          };
+        }
+        const layerResolved = resolveLayerBurstDepth(project, layer);
+        return {
+          effectiveCm: layerResolved.effectiveCm,
+          isFixed: layerResolved.source !== 'launch-plane',
+          projectEffectiveCm: proj.effectiveCm ?? layerResolved.effectiveCm,
+        };
+      }
+      return {
+        effectiveCm: proj.effectiveCm ?? 0,
+        isFixed: proj.mode === 'fixed',
+        projectEffectiveCm: proj.effectiveCm ?? 0,
+      };
+    }
     const projResolved = resolveProjectLaunchDepth(project.settings);
     if (this.target?.kind === 'layer') {
       const targetLayerId = this.target.layerId;
@@ -166,9 +216,15 @@ export class LaunchDepthOverlay {
   } {
     const parts: string[] = [];
     let drawing = false;
+    // Feature 015 (T013): the burst plane guide is a MID-AIR line — project stage points
+    // at a fixed normalized height instead of the scenario surface.
+    const burst = this.isBurstPlane();
+    const ny = 0.42;
     for (let i = 0; i <= SEGMENTS; i++) {
       const nx = 0.04 + (0.92 * i) / SEGMENTS;
-      const pt = this.callbacks.projectSurfacePointToScreen(nx, planeZ);
+      const pt = burst
+        ? this.projectBurstGuidePoint(nx, ny, planeZ)
+        : this.callbacks.projectSurfacePointToScreen(nx, planeZ);
       if (!pt.visible || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
         drawing = false;
         continue;
@@ -177,16 +233,39 @@ export class LaunchDepthOverlay {
       drawing = true;
     }
 
-    const center = this.callbacks.projectSurfacePointToScreen(0.5, planeZ);
+    const center = burst
+      ? this.projectBurstGuidePoint(0.5, ny, planeZ)
+      : this.callbacks.projectSurfacePointToScreen(0.5, planeZ);
     return {
       pathD: parts.join(' '),
       centerPt: {
         x: center.visible ? clamp(center.x, 72, w - 72) : w * 0.5,
-        y: center.visible ? clamp(center.y, 82, h - 42) : h * 0.78,
+        y: center.visible
+          ? clamp(center.y, 82, h - 42)
+          : burst
+            ? h * 0.42
+            : h * 0.78,
         visible: center.visible,
-        behindHorizon: Boolean(center.behindHorizon),
+        behindHorizon: Boolean(
+          !burst &&
+            (center as { behindHorizon?: boolean }).behindHorizon
+        ),
       },
     };
+  }
+
+  private projectBurstGuidePoint(
+    nx: number,
+    ny: number,
+    planeZ: number
+  ): { x: number; y: number; visible: boolean } {
+    if (this.callbacks.projectStagePointToScreen) {
+      return this.callbacks.projectStagePointToScreen(nx, ny, planeZ);
+    }
+    // Fallback: flat screen-space line when the stage projection callback is unavailable.
+    const w = Math.max(window.innerWidth, 1);
+    const h = Math.max(window.innerHeight, 1);
+    return { x: nx * w, y: ny * h, visible: true };
   }
 
   public refresh(): void {
@@ -241,11 +320,15 @@ export class LaunchDepthOverlay {
     this.handleTextEl.textContent = `⇅ ${formatLaunchDepthCm(effectiveCm)} · ${zone}`;
 
     if (this.target.kind === 'layer') {
-      this.hudTargetEl.innerHTML = `Camada: <strong>${escapeHtml(this.target.layerName)}</strong>`;
+      this.hudTargetEl.innerHTML = this.isBurstPlane()
+        ? `Explosão da camada: <strong>${escapeHtml(this.target.layerName)}</strong>`
+        : `Camada: <strong>${escapeHtml(this.target.layerName)}</strong>`;
       this.hudResetBtn.textContent = 'Herdar do projeto';
       this.hudResetBtn.disabled = !isFixed;
     } else {
-      this.hudTargetEl.innerHTML = `Profundidade do <strong>Projeto</strong>`;
+      this.hudTargetEl.innerHTML = this.isBurstPlane()
+        ? `Profundidade de <strong>explosão</strong> do Projeto`
+        : `Profundidade do <strong>Projeto</strong>`;
       this.hudResetBtn.textContent = 'Usar padrão';
       this.hudResetBtn.disabled = !isFixed;
     }
@@ -333,6 +416,17 @@ export class LaunchDepthOverlay {
     if (!this.target) return;
     const { effectiveCm } = this.getActiveEffectiveCm();
     const project = this.callbacks.getProject();
+
+    // Feature 015 (T013): burst plane has no water/surface raycast — smooth vertical
+    // drag only (up = farther, down = closer).
+    if (this.isBurstPlane()) {
+      const nextCm = sanitizeLaunchDepthCm(effectiveCm - dy * 8);
+      if (Math.abs(nextCm - effectiveCm) >= 0.5) {
+        this.callbacks.onLiveDepthChange(this.target, nextCm);
+        this.refresh();
+      }
+      return;
+    }
 
     let nextCm: number;
     if (project.settings.scenario === 'night-beach') {

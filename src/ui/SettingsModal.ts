@@ -6,12 +6,17 @@ import {
   resolveProjectLaunchDepth,
   sanitizeLaunchDepthCm,
 } from '../show/LaunchDepth';
+import { resolveProjectBurstDepth } from '../show/BurstDepth';
 import { getScenarioDefinition } from '../show/ScenarioCatalog';
 import { ShowProject } from '../show/ShowTypes';
 
 export interface SettingsModalCallbacks {
   onChangeProjectDepth(depthCm: number | null): void;
   onStartVisualProjectDepthDrag(): void;
+  /** Feature 015 (T011): project burst (detonation) depth; null ⇒ automatic (= launch plane). */
+  onChangeProjectBurstDepth(depthCm: number | null): void;
+  /** Feature 015 (T011): starts the visual drag session targeting { kind:'project', plane:'burst' }. */
+  onStartVisualProjectBurstDrag(): void;
   onClose?(): void;
 }
 
@@ -75,6 +80,17 @@ export class SettingsModal {
     const resolved = resolveProjectLaunchDepth(project.settings);
     const zoneLabel = describeLaunchDepthZone(resolved.effectiveCm, scenario);
     const isFixed = resolved.mode === 'fixed';
+
+    // Feature 015 (T011): project burst depth cascade — auto means "detonates on the
+    // effective launch plane", preserving the legacy behavior exactly.
+    const burstResolved = resolveProjectBurstDepth(project.settings);
+    const burstIsFixed = burstResolved.mode === 'fixed';
+    const burstDisplayCm =
+      burstResolved.effectiveCm ?? resolved.effectiveCm;
+    const burstZoneLabel = describeLaunchDepthZone(burstDisplayCm, scenario);
+    const burstStatusText = burstIsFixed
+      ? `Personalizada · ${formatLaunchDepthCm(burstDisplayCm)} (${burstZoneLabel})`
+      : `Automática · no plano de partida · ${formatLaunchDepthCm(burstDisplayCm)}`;
 
     const landmarks = LAUNCH_DEPTH_LANDMARKS.filter(
       (lm) => !lm.scenarios || lm.scenarios.includes(scenario)
@@ -169,6 +185,82 @@ export class SettingsModal {
             </div>
           </section>
 
+          <section class="settings-section">
+            <div class="settings-section-head">
+              <span class="settings-section-title">Profundidade de explosão</span>
+              <span class="depth-status-pill ${burstIsFixed ? 'is-fixed' : 'is-auto'}">${burstStatusText}</span>
+            </div>
+
+            <p class="settings-help">
+              Define onde os fogos detonam, separada da linha de disparo (cada camada também pode ter sua própria explosão na timeline).
+              <br />
+              No modo automático, a detonação acontece no plano de partida efetivo — comportamento clássico preservado.
+              <br />
+              <strong>Escala 1:10:</strong> cada <code>1 cm</code> equivale a <code>10 cm</code> no cenário 3D (limites: ${LAUNCH_DEPTH_LIMITS.MIN_CM} a ${LAUNCH_DEPTH_LIMITS.MAX_CM} cm).
+            </p>
+
+            <div class="depth-input-row">
+              <label class="depth-num-field" for="settings-burst-depth-cm">
+                <span>Explosão</span>
+                <input
+                  id="settings-burst-depth-cm"
+                  class="depth-num-input"
+                  type="number"
+                  min="${LAUNCH_DEPTH_LIMITS.MIN_CM}"
+                  max="${LAUNCH_DEPTH_LIMITS.MAX_CM}"
+                  step="${LAUNCH_DEPTH_LIMITS.STEP_CM}"
+                  value="${burstDisplayCm}"
+                />
+                <span class="depth-unit">cm</span>
+              </label>
+
+              <button id="settings-burst-depth-apply" class="tb-btn tb-btn-secondary" type="button">
+                Aplicar
+              </button>
+
+              <button
+                id="settings-burst-depth-reset"
+                class="tb-btn tb-btn-ghost"
+                type="button"
+                ${burstIsFixed ? '' : 'disabled'}
+                title="Voltar ao modo automático (detonação no plano de partida)"
+              >
+                Usar padrão
+              </button>
+            </div>
+
+            <div class="depth-landmarks" role="group" aria-label="Referências rápidas de distância de explosão">
+              ${landmarks
+                .map(
+                  (lm) => `
+                <button
+                  type="button"
+                  class="depth-landmark-btn${Math.abs(burstDisplayCm - lm.depthCm) < 1 ? ' active' : ''}"
+                  data-burst-depth-cm="${lm.depthCm}"
+                >
+                  <span>${lm.label}</span>
+                  <small>${lm.depthCm} cm</small>
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+
+            <div class="depth-visual-cta">
+              <button id="settings-burst-visual-drag-btn" class="tb-btn tb-btn-primary depth-visual-btn" type="button">
+                <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="3" y1="12" x2="7" y2="12"/>
+                  <line x1="10" y1="12" x2="14" y2="12"/>
+                  <line x1="17" y1="12" x2="21" y2="12"/>
+                  <polyline points="12 4 9 7 15 7 12 4"/>
+                  <polyline points="12 20 9 17 15 17 12 20"/>
+                </svg>
+                <span>Arrastar no palco (barra tracejada)</span>
+              </button>
+              <span class="depth-visual-hint">Posiciona o plano de explosão no ar com a mesma barra <code>- - - - - - - -</code>.</span>
+            </div>
+          </section>
+
           <div class="settings-footer">
             <button id="settings-done-btn" class="tb-btn tb-btn-secondary" type="button">Fechar</button>
           </div>
@@ -227,6 +319,63 @@ export class SettingsModal {
     visualBtn.addEventListener('click', () => {
       this.close();
       this.callbacks.onStartVisualProjectDepthDrag();
+    });
+
+    // Feature 015 (T011): burst depth section wiring.
+    const burstInput = this.root.querySelector<HTMLInputElement>(
+      '#settings-burst-depth-cm'
+    )!;
+    const burstApplyBtn = this.root.querySelector<HTMLButtonElement>(
+      '#settings-burst-depth-apply'
+    )!;
+    const burstResetBtn = this.root.querySelector<HTMLButtonElement>(
+      '#settings-burst-depth-reset'
+    )!;
+    const burstVisualBtn = this.root.querySelector<HTMLButtonElement>(
+      '#settings-burst-visual-drag-btn'
+    )!;
+
+    const commitBurstInput = (): void => {
+      const parsed = Number(burstInput.value);
+      if (!Number.isFinite(parsed)) {
+        burstInput.value = String(burstDisplayCm);
+        return;
+      }
+      const clamped = sanitizeLaunchDepthCm(parsed);
+      burstInput.value = String(clamped);
+      this.callbacks.onChangeProjectBurstDepth(clamped);
+    };
+
+    burstApplyBtn.addEventListener('click', commitBurstInput);
+    burstInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitBurstInput();
+      }
+    });
+
+    burstResetBtn.addEventListener('click', () => {
+      this.callbacks.onChangeProjectBurstDepth(null);
+    });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>(
+        '.depth-landmark-btn[data-burst-depth-cm]'
+      )
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const val = Number(btn.dataset.burstDepthCm);
+          if (Number.isFinite(val)) {
+            this.callbacks.onChangeProjectBurstDepth(
+              sanitizeLaunchDepthCm(val)
+            );
+          }
+        });
+      });
+
+    burstVisualBtn.addEventListener('click', () => {
+      this.close();
+      this.callbacks.onStartVisualProjectBurstDrag();
     });
   }
 }
