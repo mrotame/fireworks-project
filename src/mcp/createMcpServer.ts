@@ -672,6 +672,60 @@ export function createPyroLabMcpServer(
   );
 
   // =========================================================================
+  // Feature 016 — Audio stash & blocks (manage_audio, FR-015)
+  // =========================================================================
+
+  server.registerTool(
+    'manage_audio',
+    {
+      title: 'Gerenciar Áudio (Stash)',
+      description:
+        'Importa músicas do sistema de arquivos do servidor MCP para o stash compartilhado do show (import_asset) ou remove itens do stash em cascata (delete_asset). A duração de cada importação é medida OFFLINE pelos parsers estruturais — o agente nunca a informa. Em conflito de nome, onNameConflict espelha o diálogo da interface web: "copy" cria "<base> cópia N", "replace" troca o conteúdo mantendo o ID (trims clampados) e "reject" recusa citando o nome. Camadas de áudio são criadas via manage_layer(action: "create", kind: "audio").',
+      inputSchema: {
+        action: z
+          .enum(['import_asset', 'delete_asset'])
+          .describe('Operação a executar no stash de áudio'),
+        filePath: z
+          .string()
+          .optional()
+          .describe(
+            'Caminho do arquivo de áudio no servidor MCP (obrigatório em import_asset). Formatos aceitos: MP3, WAV, OGG (+.opus), M4A (+.aac) e FLAC.'
+          ),
+        onNameConflict: z
+          .enum(['copy', 'replace', 'reject'])
+          .optional()
+          .describe(
+            'Política para nome já existente no stash (padrão "copy"): "copy" importa como "<base> cópia N", "replace" substitui o conteúdo mantendo o ID com trims clampados, "reject" recusa citando o nome.'
+          ),
+        assetId: z
+          .string()
+          .optional()
+          .describe(
+            'ID da música no stash (obrigatório em delete_asset; descubra os IDs via inspect_show → audioAssets).'
+          ),
+      },
+    },
+    async (args) => {
+      try {
+        const result =
+          args.action === 'import_asset'
+            ? await session.manageAudio({
+                action: 'import_asset',
+                filePath: args.filePath ?? '',
+                onNameConflict: args.onNameConflict,
+              })
+            : await session.manageAudio({
+                action: 'delete_asset',
+                assetId: args.assetId ?? '',
+              });
+        return formatMcpJsonResult(result);
+      } catch (err) {
+        return formatMcpErrorResult(err);
+      }
+    }
+  );
+
+  // =========================================================================
   // Group D — Granular & Batch Cue Authoring
   // =========================================================================
 

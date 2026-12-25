@@ -1283,7 +1283,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
 
   it('supports structural audio layers while refusing fireworks content and launch depth (feature 014 / T027)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(18);
+    expect(tools.tools).toHaveLength(19);
 
     await client.callTool({
       name: 'create_show',
@@ -1348,9 +1348,9 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(inspected.layers.find((l) => l.id === dupLayer.id)?.kind).toBe('audio');
   });
 
-  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (18 tools)', async () => {
+  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (19 tools)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(18);
+    expect(tools.tools).toHaveLength(19);
 
     // 1. Catalog exposes both new ranges alongside launchDepthCm
     const catalog = parseToolJson(

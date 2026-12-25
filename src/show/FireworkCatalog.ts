@@ -17,7 +17,7 @@ import {
   LaunchDepthLandmark,
 } from './LaunchDepth';
 import { SCENARIO_CATALOG, ScenarioDefinition } from './ScenarioCatalog';
-import { SHOW_LIMITS } from './ShowTypes';
+import { AUDIO_FORMAT_ORDER, SHOW_LIMITS } from './ShowTypes';
 
 export type FireworkRole =
   | 'opener'
@@ -124,6 +124,13 @@ export interface PyroLabCatalog {
       max: number;
       default: number;
     };
+  };
+  /** Feature 016 — audio stash allowlist, block limits and name-conflict policies (manage_audio parity). */
+  audio: {
+    formats: readonly string[];
+    extraExtensions: readonly string[];
+    minBlockSec: number;
+    conflictPolicies: readonly ('copy' | 'replace' | 'reject')[];
   };
   coordinateGuide: {
     x: string;
@@ -703,6 +710,14 @@ export function getPyroLabCatalog(): PyroLabCatalog {
         max: SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT,
         default: SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT,
       },
+    },
+    audio: {
+      formats: [...AUDIO_FORMAT_ORDER],
+      // Extension aliases accepted on import beyond the canonical format ids
+      // (Q10): `.opus` maps to ogg, `.aac` maps to m4a — same allowlist as the UI stash.
+      extraExtensions: ['.opus', '.aac'],
+      minBlockSec: SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC,
+      conflictPolicies: ['copy', 'replace', 'reject'],
     },
     coordinateGuide: {
       x: '0.04 (extrema esquerda) → 0.50 (centro do céu) → 0.96 (extrema direita)',

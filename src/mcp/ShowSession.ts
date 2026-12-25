@@ -1,4 +1,8 @@
+import * as fs from 'node:fs/promises';
+import { basename } from 'node:path';
 import { ColorPaletteId, FireworkTypeId } from '../types';
+import { parseAudioMetadata } from '../show/AudioMetadata';
+import { detectAudioFile, generateCopyName } from '../show/AudioStash';
 import {
   estimateAscentDuration,
   hasRocketAscent,
@@ -44,6 +48,7 @@ import {
   isValidFireworkType,
 } from '../show/ShowStore';
 import {
+  AudioAsset,
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
   SHOW_LIMITS,
@@ -121,6 +126,23 @@ export type ManageTrackInput =
   | { action: 'create'; layerId: string; name?: string }
   | { action: 'rename'; trackId: string; name: string }
   | { action: 'remove'; trackId: string; force?: boolean };
+
+/** Feature 016 — stash name-conflict policy mirroring the UI dialog (FR-017). */
+export type ManageAudioNameConflictPolicy = 'copy' | 'replace' | 'reject';
+
+/**
+ * Feature 016 (T029a) — audio stash actions of the composite `manage_audio`
+ * tool. Cue-level actions (add_cue/move_cue/resize_trim/remove_cue) land in
+ * T029b and extend this union. Duration is ALWAYS derived offline by the
+ * structural parsers (`parseAudioMetadata`) — agent input never provides it.
+ */
+export type ManageAudioInput =
+  | {
+      action: 'import_asset';
+      filePath: string;
+      onNameConflict?: ManageAudioNameConflictPolicy;
+    }
+  | { action: 'delete_asset'; assetId: string };
 
 export interface McpAddCueItem {
   type: string;
@@ -1193,6 +1215,125 @@ export class McpShowSession {
         this.store.removeTrack(input.trackId, Boolean(input.force));
         const revision = this.bumpRevision('mcp');
         return { revision, layerId: track.layerId };
+      }
+    }
+  }
+
+  /**
+   * Feature 016 (T029a) — audio stash actions of the `manage_audio` tool.
+   * `import_asset` measures the REAL duration offline via the structural
+   * parsers (`parseAudioMetadata`) — agent input never provides it (FR-015).
+   * Name conflicts mirror the UI dialog (FR-017): copy ⇒ "<base> cópia N",
+   * replace ⇒ copy-on-write keeping the asset id with clamped trims, reject ⇒
+   * actionable error citing the name. `delete_asset` cascades referencing
+   * blocks in a single undo entry (FR-014). Mutations bump the revision.
+   */
+  public async manageAudio(input: ManageAudioInput): Promise<{
+    revision: number;
+    asset?: AudioAsset;
+    deletedAssetId?: string;
+  }> {
+    switch (input.action) {
+      case 'import_asset': {
+        const filePath =
+          typeof input.filePath === 'string' ? input.filePath.trim() : '';
+        if (!filePath) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'filePath é obrigatório para action "import_asset".'
+          );
+        }
+
+        // Allowlist + identity by original name (Q9/Q10): .opus→ogg, .aac→m4a.
+        const detection = detectAudioFile({ fileName: basename(filePath) });
+        if (!detection.ok) {
+          throw new McpDomainError('UNSUPPORTED_FORMAT', detection.message);
+        }
+
+        let bytes: Uint8Array;
+        try {
+          const raw = await fs.readFile(filePath);
+          bytes = new Uint8Array(raw);
+        } catch {
+          throw new McpDomainError(
+            'FILE_NOT_FOUND',
+            `Arquivo de áudio não encontrado ou ilegível: "${filePath}".`,
+            'Verifique o caminho informado em filePath.'
+          );
+        }
+
+        // REAL duration via structural parsing — never agent-provided.
+        const metadata = parseAudioMetadata(bytes, detection.format);
+        if (!metadata.ok) {
+          throw new McpDomainError('INVALID_AUDIO_FILE', metadata.message);
+        }
+
+        const policy = input.onNameConflict ?? 'copy';
+        const assets = this.store.getProject().audioAssets ?? [];
+        const existingNames = new Set(assets.map((a) => a.name));
+        const taken = existingNames.has(detection.name);
+
+        if (taken && policy === 'reject') {
+          throw new McpDomainError(
+            'AUDIO_NAME_CONFLICT',
+            `Já existe uma música com o nome "${detection.name}" no stash.`,
+            'Use onNameConflict: "copy" (importar como "<base> cópia N") ou "replace" (substituir o conteúdo mantendo o ID).'
+          );
+        }
+
+        if (taken && policy === 'replace') {
+          const existing = assets.find((a) => a.name === detection.name)!;
+          const replaced = this.store.replaceAudioAssetContent(
+            existing.id,
+            bytes,
+            metadata.durationSec
+          );
+          if (!replaced.ok || !replaced.asset) {
+            throw new McpDomainError(
+              'INVALID_INPUT',
+              replaced.message ?? 'Não foi possível substituir o conteúdo da música.'
+            );
+          }
+          return { revision: this.bumpRevision('mcp'), asset: replaced.asset };
+        }
+
+        const name =
+          taken && policy === 'copy'
+            ? generateCopyName(detection.name, existingNames)
+            : detection.name;
+        const imported = this.store.importAudioAsset({
+          name,
+          format: detection.format,
+          durationSec: metadata.durationSec,
+          bytes,
+        });
+        if (!imported.ok || !imported.asset) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            imported.message ?? 'Não foi possível importar o arquivo de áudio.'
+          );
+        }
+        return { revision: this.bumpRevision('mcp'), asset: imported.asset };
+      }
+
+      case 'delete_asset': {
+        const assetId =
+          typeof input.assetId === 'string' ? input.assetId.trim() : '';
+        if (!assetId) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'assetId é obrigatório para action "delete_asset".'
+          );
+        }
+        // FR-014: asset + referencing blocks vanish together (one undo entry).
+        if (!this.store.deleteAudioAsset(assetId)) {
+          throw new McpDomainError(
+            'ASSET_NOT_FOUND',
+            `Música "${assetId}" não encontrada no stash.`,
+            'Use inspect_show para listar os itens de áudio (audioAssets) e seus IDs.'
+          );
+        }
+        return { revision: this.bumpRevision('mcp'), deletedAssetId: assetId };
       }
     }
   }
