@@ -24,6 +24,7 @@ export interface FanPatternSpec {
   startTime: number;
   stepSec?: number;
   direction?: 'outward' | 'inward' | 'simultaneous';
+  syncByBurstTime?: boolean;
   types: FireworkTypeId[];
   colors: ColorPaletteId[];
   xMin?: number;
@@ -40,6 +41,7 @@ export interface WavePatternSpec {
   startTime: number;
   durationSec: number;
   direction?: 'left-to-right' | 'right-to-left' | 'center-out';
+  syncByBurstTime?: boolean;
   types: FireworkTypeId[];
   colors: ColorPaletteId[];
   xMin?: number;
@@ -58,6 +60,7 @@ export interface SymmetricPairPatternSpec {
   spreadX?: number;
   y?: number;
   yStep?: number;
+  syncByBurstTime?: boolean;
   types: FireworkTypeId[];
   colors: ColorPaletteId[];
   customAscentSec?: number;
@@ -89,6 +92,7 @@ export interface FinalePatternSpec {
   intensity?: 'medium' | 'high' | 'epic';
   colors: ColorPaletteId[];
   includeGroundMines?: boolean;
+  syncByBurstTime?: boolean;
 }
 
 export type ChoreographyPatternSpec =
@@ -365,6 +369,7 @@ export function expandChoreographyPattern(
       const xMax = clampX(spec.xMax ?? 0.9);
       const yCenter = clampY(spec.yCenter ?? 0.2);
       const yEdge = clampY(spec.yEdge ?? 0.38);
+      const syncBurst = Boolean(spec.syncByBurstTime);
       const centerIdx = (count - 1) / 2;
 
       for (let i = 0; i < count; i++) {
@@ -382,10 +387,18 @@ export function expandChoreographyPattern(
 
         const type = types[i % types.length];
         const colorPalette = colors[i % colors.length];
+        const cueStart = computeStartForTime(
+          startTime + stepOrder * stepSec,
+          syncBurst,
+          type,
+          y,
+          spec.customAscentSec,
+          spec.customAfterglowSec
+        );
         drafts.push({
           type,
           colorPalette,
-          startTime: clampTime(startTime + stepOrder * stepSec),
+          startTime: cueStart,
           x,
           y,
           ...(hasRocketAscent(type) && spec.customAscentSec !== undefined
@@ -412,6 +425,7 @@ export function expandChoreographyPattern(
       const xMax = clampX(spec.xMax ?? 0.92);
       const yStart = clampY(spec.yStart ?? 0.26);
       const yEnd = clampY(spec.yEnd ?? 0.26);
+      const syncBurst = Boolean(spec.syncByBurstTime);
       const centerIdx = (count - 1) / 2;
 
       for (let i = 0; i < count; i++) {
@@ -428,10 +442,18 @@ export function expandChoreographyPattern(
         }
         const type = types[i % types.length];
         const colorPalette = colors[i % colors.length];
+        const cueStart = computeStartForTime(
+          startTime + timeFrac * durationSec,
+          syncBurst,
+          type,
+          y,
+          spec.customAscentSec,
+          spec.customAfterglowSec
+        );
         drafts.push({
           type,
           colorPalette,
-          startTime: clampTime(startTime + timeFrac * durationSec),
+          startTime: cueStart,
           x,
           y,
           ...(hasRocketAscent(type) && spec.customAscentSec !== undefined
@@ -455,12 +477,21 @@ export function expandChoreographyPattern(
       const types = validateTypes(spec.types);
       const colors = validateColors(spec.colors);
       validateCustomTimings(types, spec.customAscentSec, spec.customAfterglowSec);
+      const syncBurst = Boolean(spec.syncByBurstTime);
 
       for (let p = 0; p < pairs; p++) {
-        const t = clampTime(startTime + p * stepSec);
+        const targetTime = startTime + p * stepSec;
         const y = clampY(baseY + p * yStep);
         const type = types[p % types.length];
         const colorPalette = colors[p % colors.length];
+        const cueStart = computeStartForTime(
+          targetTime,
+          syncBurst,
+          type,
+          y,
+          spec.customAscentSec,
+          spec.customAfterglowSec
+        );
         const leftX = clampX(0.5 - spreadX);
         const rightX = clampX(0.5 + spreadX);
 
@@ -468,7 +499,7 @@ export function expandChoreographyPattern(
           drafts.push({
             type,
             colorPalette,
-            startTime: t,
+            startTime: cueStart,
             x,
             y,
             ...(hasRocketAscent(type) && spec.customAscentSec !== undefined
@@ -564,6 +595,7 @@ export function expandChoreographyPattern(
       const intensity = spec.intensity ?? 'high';
       const colors = validateColors(spec.colors);
       const includeGroundMines = spec.includeGroundMines ?? true;
+      const syncBurst = Boolean(spec.syncByBurstTime);
 
       const scale = intensity === 'medium' ? 0.75 : intensity === 'epic' ? 1.35 : 1.0;
 
@@ -575,14 +607,16 @@ export function expandChoreographyPattern(
         const frac = i / Math.max(1, p1AerialCount - 1);
         // Accelerate spacing smoothly (quadratic easing)
         const eased = Math.pow(frac, 0.78);
-        const t = clampTime(lerp(startTime, p1End, eased));
+        const targetTime = lerp(startTime, p1End, eased);
         const slots = [0.22, 0.78, 0.36, 0.64, 0.5, 0.16, 0.84];
+        const type = p1Types[i % p1Types.length];
+        const y = clampY(0.24 + (i % 3) * 0.05);
         drafts.push({
-          type: p1Types[i % p1Types.length],
+          type,
           colorPalette: colors[i % colors.length],
-          startTime: t,
+          startTime: computeStartForTime(targetTime, syncBurst, type, y),
           x: clampX(slots[i % slots.length]),
-          y: clampY(0.24 + (i % 3) * 0.05),
+          y,
         });
       }
 
@@ -590,12 +624,13 @@ export function expandChoreographyPattern(
         const mineCount = Math.max(4, Math.round(5 * scale));
         for (let i = 0; i < mineCount; i++) {
           const u = mineCount === 1 ? 0.5 : i / (mineCount - 1);
+          const y = clampY(0.68);
           drafts.push({
             type: 'mine',
             colorPalette: colors[i % colors.length],
-            startTime: clampTime(startTime + u * (durationSec * 0.25)),
+            startTime: computeStartForTime(startTime + u * (durationSec * 0.25), syncBurst, 'mine', y),
             x: clampX(lerp(0.12, 0.88, u)),
-            y: clampY(0.68),
+            y,
           });
         }
       }
@@ -607,32 +642,34 @@ export function expandChoreographyPattern(
       const p2Types: FireworkTypeId[] = ['brocade', 'kamuro', 'chrysanthemum', 'crackling'];
       for (let i = 0; i < p2Count; i++) {
         const frac = i / Math.max(1, p2Count - 1);
-        const t = clampTime(lerp(p2Start, p2End, frac));
+        const targetTime = lerp(p2Start, p2End, frac);
         const x = clampX(lerp(0.14, 0.86, (i * 0.37 + 0.15) % 1));
         const y = clampY(0.14 + (i % 4) * 0.05);
+        const type = p2Types[i % p2Types.length];
         drafts.push({
-          type: p2Types[i % p2Types.length],
+          type,
           colorPalette: colors[i % colors.length],
-          startTime: t,
+          startTime: computeStartForTime(targetTime, syncBurst, type, y),
           x,
           y,
         });
       }
 
       // Subphase 3 (~84%): grand simultaneous symmetric crowning salvo
-      const crownTime = clampTime(startTime + durationSec * 0.84);
+      const crownTime = startTime + durationSec * 0.84;
       const crownCount = intensity === 'epic' ? 7 : intensity === 'high' ? 5 : 4;
       const crownTypes: FireworkTypeId[] = ['kamuro', 'brocade', 'chrysanthemum'];
       for (let i = 0; i < crownCount; i++) {
         const u = i / (crownCount - 1);
         const edge = Math.abs(u * 2 - 1);
         const type = i === Math.floor(crownCount / 2) ? 'kamuro' : crownTypes[i % crownTypes.length];
+        const y = clampY(0.14 + edge * edge * 0.14);
         drafts.push({
           type,
           colorPalette: colors[i % colors.length],
-          startTime: crownTime,
+          startTime: computeStartForTime(crownTime, syncBurst, type, y),
           x: clampX(lerp(0.12, 0.88, u)),
-          y: clampY(0.14 + edge * edge * 0.14),
+          y,
         });
       }
 
@@ -640,12 +677,13 @@ export function expandChoreographyPattern(
         const endMineCount = intensity === 'epic' ? 5 : 3;
         for (let i = 0; i < endMineCount; i++) {
           const u = i / (endMineCount - 1);
+          const y = clampY(0.7);
           drafts.push({
             type: 'mine',
             colorPalette: colors[i % colors.length],
-            startTime: clampTime(crownTime + 0.35),
+            startTime: computeStartForTime(crownTime + 0.35, syncBurst, 'mine', y),
             x: clampX(lerp(0.16, 0.84, u)),
-            y: clampY(0.7),
+            y,
           });
         }
       }

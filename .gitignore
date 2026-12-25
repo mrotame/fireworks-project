@@ -6,3 +6,7 @@ coverage
 *.log
 .DS_Store
 *.local
+
+# Artefatos locais de planejamento de show (não versionar)
+analysis/
+pyrolab_mcp_spec.md

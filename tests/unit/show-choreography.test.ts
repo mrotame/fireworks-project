@@ -200,4 +200,111 @@ describe('ShowChoreography (6 high-level patterns)', () => {
       })
     ).toThrow(ChoreographyValidationError);
   });
+
+  it('syncs burst peaks for fan, wave, symmetric_pair, and finale when syncByBurstTime is true', () => {
+    // fan (outward, mixed aerial + mine)
+    const fanDrafts = expandChoreographyPattern({
+      pattern: 'fan',
+      count: 5,
+      startTime: 10.0,
+      stepSec: 0.25,
+      direction: 'outward',
+      syncByBurstTime: true,
+      types: ['peony', 'mine'],
+      colors: ['gold'],
+      yCenter: 0.18,
+      yEdge: 0.4,
+    });
+    const fanExpectedSteps = [2, 1, 0, 1, 2];
+    for (let i = 0; i < fanDrafts.length; i++) {
+      const timing = resolveCueTiming(fanDrafts[i]);
+      if (fanDrafts[i].type === 'mine') {
+        expect(timing.ascentSec).toBe(0);
+      }
+      expect(fanDrafts[i].startTime + timing.ascentSec).toBeCloseTo(
+        10.0 + fanExpectedSteps[i] * 0.25,
+        2
+      );
+    }
+
+    // wave (left-to-right, mixed aerial + mine)
+    const waveDrafts = expandChoreographyPattern({
+      pattern: 'wave',
+      count: 5,
+      startTime: 8.0,
+      durationSec: 4.0,
+      direction: 'left-to-right',
+      syncByBurstTime: true,
+      types: ['chrysanthemum', 'mine'],
+      colors: ['copper'],
+      yStart: 0.18,
+      yEnd: 0.42,
+    });
+    for (let i = 0; i < waveDrafts.length; i++) {
+      const timing = resolveCueTiming(waveDrafts[i]);
+      if (waveDrafts[i].type === 'mine') {
+        expect(timing.ascentSec).toBe(0);
+      }
+      expect(waveDrafts[i].startTime + timing.ascentSec).toBeCloseTo(
+        8.0 + (i / 4) * 4.0,
+        2
+      );
+    }
+
+    // symmetric_pair (mixed aerial + mine, clamps at 0 when target < ascentSec)
+    const pairDrafts = expandChoreographyPattern({
+      pattern: 'symmetric_pair',
+      pairs: 3,
+      startTime: 6.0,
+      stepSec: 1.5,
+      spreadX: 0.25,
+      y: 0.26,
+      yStep: 0.04,
+      syncByBurstTime: true,
+      types: ['palm', 'mine'],
+      colors: ['silver'],
+    });
+    for (let p = 0; p < 3; p++) {
+      const targetBurst = 6.0 + p * 1.5;
+      for (const idx of [p * 2, p * 2 + 1]) {
+        const timing = resolveCueTiming(pairDrafts[idx]);
+        if (pairDrafts[idx].type === 'mine') {
+          expect(timing.ascentSec).toBe(0);
+        }
+        expect(pairDrafts[idx].startTime + timing.ascentSec).toBeCloseTo(
+          targetBurst,
+          2
+        );
+      }
+    }
+
+    // finale crowning salvo bursts align simultaneously at startTime + durationSec * 0.84
+    const finaleDrafts = expandChoreographyPattern({
+      pattern: 'finale',
+      startTime: 20.0,
+      durationSec: 10.0,
+      intensity: 'high',
+      colors: ['gold', 'silver'],
+      includeGroundMines: true,
+      syncByBurstTime: true,
+    });
+    const crownTarget = 20.0 + 10.0 * 0.84;
+    const crownAerial = finaleDrafts.filter((d) => {
+      const timing = resolveCueTiming(d);
+      return d.type !== 'mine' && Math.abs(d.startTime + timing.ascentSec - crownTarget) < 0.02;
+    });
+    expect(crownAerial.length).toBeGreaterThanOrEqual(5);
+
+    // Clamp to 0 when target < ascentSec
+    const clampedDrafts = expandChoreographyPattern({
+      pattern: 'wave',
+      count: 3,
+      startTime: 0.0,
+      durationSec: 2.0,
+      syncByBurstTime: true,
+      types: ['peony'],
+      colors: ['gold'],
+    });
+    expect(clampedDrafts[0].startTime).toBe(0);
+  });
 });

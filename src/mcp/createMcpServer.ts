@@ -1047,7 +1047,7 @@ export function createPyroLabMcpServer(
         syncByBurstTime: z
           .boolean()
           .optional()
-          .describe('Quando true em salvo/rhythm, alinha o pico de explosão no instante alvo'),
+          .describe('Quando true (suportado em salvo, rhythm, wave, fan, symmetric_pair e finale), alinha o pico de explosão no instante alvo subtraindo o tempo de subida'),
         customAscentSec: z.number().optional().describe('Subida customizada opcional (s)'),
         customAfterglowSec: z.number().optional().describe('Pós-explosão customizada opcional (s)'),
         layerLaunchDepthCm: z
@@ -1110,6 +1110,7 @@ export function createPyroLabMcpServer(
               startTime: args.startTime,
               stepSec: args.stepSec,
               direction: args.direction,
+              syncByBurstTime: args.syncByBurstTime,
               types: args.types as never,
               colors: args.colors as never,
               xMin: args.xMin,
@@ -1150,6 +1151,7 @@ export function createPyroLabMcpServer(
               startTime: args.startTime,
               durationSec: args.durationSec,
               direction: args.direction,
+              syncByBurstTime: args.syncByBurstTime,
               types: args.types as never,
               colors: args.colors as never,
               xMin: args.xMin,
@@ -1176,6 +1178,7 @@ export function createPyroLabMcpServer(
               spreadX: args.spreadX,
               y: args.y,
               yStep: args.yStep,
+              syncByBurstTime: args.syncByBurstTime,
               types: args.types as never,
               colors: args.colors as never,
               customAscentSec: args.customAscentSec,
@@ -1223,6 +1226,7 @@ export function createPyroLabMcpServer(
               intensity: args.intensity,
               colors: args.colors as never,
               includeGroundMines: args.includeGroundMines,
+              syncByBurstTime: args.syncByBurstTime,
             };
             break;
         }
