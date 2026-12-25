@@ -412,10 +412,17 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
 
           // Merge co-located primary flash + secondary ember lights from the same firework shell
           bool merged = false;
+          int nearestSlot = -1;
+          float nearestD2 = 1e30;
           for (int m = 0; m < MAX_LOCAL_FW; m++) {
             if (m >= fwCount) break;
             vec3 deltaP = pEff - fwPosInvR2[m].xyz;
-            if (dot(deltaP, deltaP) < 176400.0) {
+            float d2m = dot(deltaP, deltaP);
+            if (d2m < nearestD2) {
+              nearestD2 = d2m;
+              nearestSlot = m;
+            }
+            if (d2m < 176400.0) {
               fwCol[m] += effCol;
               merged = true;
               break;
@@ -430,6 +437,13 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
               }
             }
             fwCount++;
+          } else if (!merged && nearestSlot >= 0) {
+            // Slots exhausted (dense finales with >8 aerial lights): instead of dropping this
+            // light abruptly — which makes clouds pop in/out between identical neighbouring
+            // shells — fold its energy into the nearest slot with a smooth Gaussian weight.
+            // Zero extra registers/pass cost; far slots contribute ~0, so the fade is seamless.
+            float sigma2 = max(rEff * rEff, 1.0);
+            fwCol[nearestSlot] += effCol * exp(-nearestD2 / (2.0 * sigma2));
           }
         }
 
