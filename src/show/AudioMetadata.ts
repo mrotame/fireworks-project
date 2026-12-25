@@ -150,7 +150,7 @@ const BMFF_CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl', 'udta']
 
 interface BoxHit {
   payload: number;
-  size: number;
+  end: number;
 }
 
 function findBox(bytes: Uint8Array, start: number, end: number, type: string, depth: number): BoxHit | null {
@@ -160,7 +160,7 @@ function findBox(bytes: Uint8Array, start: number, end: number, type: string, de
     const size = u32be(bytes, offset);
     if (size < 8 || offset + size > end) return null; // invalid/truncated box
     const id = fourcc(bytes, offset + 4);
-    if (id === type) return { payload: offset + 8, size };
+    if (id === type) return { payload: offset + 8, end: offset + size };
     if (BMFF_CONTAINERS.has(id)) {
       const hit = findBox(bytes, offset + 8, offset + size, type, depth + 1);
       if (hit) return hit;
@@ -237,12 +237,12 @@ function parseM4a(bytes: Uint8Array): AudioMetadata {
   if (bytes.length >= 8) {
     const moov = findBox(bytes, 0, bytes.length, 'moov', 0);
     if (moov) {
-      const mvhd = findBox(bytes, moov.payload, moov.payload + moov.size, 'mvhd', 1);
+      const mvhd = findBox(bytes, moov.payload, moov.end, 'mvhd', 1);
       if (mvhd) {
         const duration = mediaHeaderDuration(bytes, mvhd);
         if (duration) return duration;
       }
-      const mdhd = findBox(bytes, moov.payload, moov.payload + moov.size, 'mdhd', 1);
+      const mdhd = findBox(bytes, moov.payload, moov.end, 'mdhd', 1);
       if (mdhd) {
         const duration = mediaHeaderDuration(bytes, mdhd);
         if (duration) return duration;
@@ -282,7 +282,10 @@ function parseOgg(bytes: Uint8Array): AudioMetadata {
     fourcc(bytes, offset) === 'OggS' &&
     bytes[offset + 4] === 0
   ) {
-    const granule = u32le(bytes, offset + 6) + u32le(bytes, offset + 10) * 4294967296;
+    const granuleLo = u32le(bytes, offset + 6);
+    const granuleHi = u32le(bytes, offset + 10);
+    const isUnsetGranule = granuleLo === 0xffffffff && granuleHi === 0xffffffff;
+    const granule = granuleLo + granuleHi * 4294967296;
     const segmentCount = bytes[offset + 26];
     const tableEnd = offset + 27 + segmentCount;
     if (tableEnd > bytes.length) return err();
@@ -292,7 +295,7 @@ function parseOgg(bytes: Uint8Array): AudioMetadata {
     if (payloadStart + payloadLength > bytes.length) return err();
 
     // Codec identification lives in the first packet of the BOS page.
-    if ((bytes[offset + 5] & 0x02) !== 0 && sampleRate === 0) {
+    if ((bytes[offset + 5] & 0x02) !== 0 && sampleRate === 0 && payloadLength > 0) {
       const p = payloadStart;
       if (bytes[p] === 0x01 && asciiAt(bytes, p + 1, 'vorbis') && payloadStart + 16 <= bytes.length) {
         sampleRate = u32le(bytes, p + 12);
@@ -303,7 +306,9 @@ function parseOgg(bytes: Uint8Array): AudioMetadata {
       }
     }
 
-    lastGranule = granule;
+    if (!isUnsetGranule) {
+      lastGranule = granule;
+    }
     offset = payloadStart + payloadLength;
   }
 
@@ -385,7 +390,10 @@ function parseMp3(bytes: Uint8Array): AudioMetadata {
 
   // Xing/Info header: right after the side information of the first frame.
   const xingOffset = offset + 4 + first.sideInfoSize;
-  if (asciiAt(bytes, xingOffset, 'Xing') || asciiAt(bytes, xingOffset, 'Info')) {
+  if (
+    (asciiAt(bytes, xingOffset, 'Xing') || asciiAt(bytes, xingOffset, 'Info')) &&
+    xingOffset + 8 <= bytes.length
+  ) {
     const flags = u32be(bytes, xingOffset + 4);
     if ((flags & 0x01) !== 0 && xingOffset + 12 <= bytes.length) {
       const frames = u32be(bytes, xingOffset + 8);

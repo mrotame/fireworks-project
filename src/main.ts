@@ -1951,13 +1951,16 @@ async function handleSaveFile(): Promise<void> {
   try {
     const project = store.getProject();
     // Feature 016 (FR-004): a never-saved project asks for the format BEFORE
-    // writing; cancel aborts without touching the project or the disk.
+    // writing; cancel (here or in later guards) aborts without mutating
+    // `currentSaveFormat`, keeping the project "nunca salvo".
+    let format: SaveFormat;
     if (currentSaveFormat === null) {
       const chosen = await chooseSaveFormat();
       if (!chosen) return;
-      currentSaveFormat = chosen;
+      format = chosen;
+    } else {
+      format = currentSaveFormat;
     }
-    const format = currentSaveFormat;
     // Feature 016 (FR-014/SC-007): saving a file that HAD embedded audio with
     // the light format would drop those songs from the file silently — confirm
     // BEFORE writing, in every save attempt (never silent audio loss).
@@ -1984,6 +1987,11 @@ async function handleSaveFile(): Promise<void> {
         await writeToFileHandle(currentFileHandle, buffer);
         const savedName =
           currentFileHandle.name ?? buildSaveFilename(project.title, format);
+        currentSaveFormat = format;
+        if (format === 'fw') {
+          // The file on disk no longer contains embedded audio after a confirmed light save.
+          openedFileHadEmbeddedAudio = false;
+        }
         store.markSaved();
         toast.showToast(`Show salvo em ${savedName}`, 'success');
         return;
@@ -1995,6 +2003,10 @@ async function handleSaveFile(): Promise<void> {
 
     const filename = buildSaveFilename(project.title, format);
     triggerBrowserDownload(buffer, filename);
+    currentSaveFormat = format;
+    if (format === 'fw') {
+      openedFileHadEmbeddedAudio = false;
+    }
     store.markSaved();
     // FR-006: without a write handle the browser downloads a NEW copy instead
     // of overwriting on disk — say so discreetly.
@@ -2020,8 +2032,6 @@ async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
     // de descarte FR-014 (T016), que já escolheu ".fwc" de propósito.
     const format = preselectedFormat ?? (await chooseSaveFormat());
     if (!format) return; // Cancelar aborta sem gravar nem alterar o projeto.
-    // FR-008: a escolha vira o formato corrente dos "Salvar" subsequentes.
-    currentSaveFormat = format;
     const ext = SAVE_FORMAT_EXTENSIONS[format];
     const suggestedName = buildSaveFilename(project.title, format);
 
@@ -2055,7 +2065,6 @@ async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
         // handle.name, revalida contra FR-014/FR-016 antes de gravar.
         const nameFormat = formatFromFileName(handle.name ?? suggestedName);
         if (nameFormat !== format) {
-          currentSaveFormat = nameFormat;
           if (!(await confirmIncompleteFwcSave(nameFormat))) return;
           // FR-014: o destino pode ser um arquivo com músicas embutidas — com
           // formato leve, confirmar antes de descartar (destino já escolhido,
@@ -2073,6 +2082,11 @@ async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
         const buffer = encodeProjectForFormat(project, nameFormat);
         await writeToFileHandle(handle, buffer);
         currentFileHandle = handle;
+        // FR-008: commit `currentSaveFormat` ONLY after the save actually succeeds.
+        currentSaveFormat = nameFormat;
+        if (nameFormat === 'fw') {
+          openedFileHadEmbeddedAudio = false;
+        }
         store.markSaved();
         toast.showToast(`Show salvo em ${handle.name ?? suggestedName}`, 'success');
         return;
@@ -2101,6 +2115,10 @@ async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
     const buffer = encodeProjectForFormat(project, format);
     currentFileHandle = null;
     triggerBrowserDownload(buffer, finalName);
+    currentSaveFormat = format;
+    if (format === 'fw') {
+      openedFileHadEmbeddedAudio = false;
+    }
     store.markSaved();
     toast.showToast(`Show salvo em ${finalName}`, 'success');
   } catch (err) {
@@ -2195,14 +2213,23 @@ async function handleOpenFile(
     }
     engine.reset();
     musicPlayer.dropCachedBuffer(); // Decoded buffers belong to the OLD project.
+    lastCachedAudioBytesByAssetId.clear();
     store.loadProject(loaded, audioBlobs);
     const assetsToDecode = loaded.audioAssets ?? [];
     if (assetsToDecode.length > 0) {
+      for (const asset of assetsToDecode) {
+        const bytes = audioBlobs.get(asset.blobId);
+        if (bytes && bytes.byteLength > 0) {
+          lastCachedAudioBytesByAssetId.set(asset.id, bytes);
+        }
+      }
       void (async () => {
         for (const asset of assetsToDecode) {
           const bytes = audioBlobs.get(asset.blobId);
           if (!bytes || bytes.byteLength === 0) continue;
+          if (lastCachedAudioBytesByAssetId.get(asset.id) !== bytes) continue;
           const decoded = await musicPlayer.decode(bytes);
+          if (lastCachedAudioBytesByAssetId.get(asset.id) !== bytes) continue;
           if ('buffer' in decoded) {
             musicPlayer.cacheBuffer(asset.id, decoded.buffer);
           }
@@ -2249,6 +2276,7 @@ async function handleNewShow(): Promise<void> {
   const keptHeight = currentTimelineHeightPx;
   store.resetNew();
   musicPlayer.dropCachedBuffer(); // Fresh project ⇒ empty decoded cache.
+  lastCachedAudioBytesByAssetId.clear();
   // T016 (FR-008): novo show reinicia o histórico de undo.
   undoHistory.clear();
   store.updateView({ timelineHeightPx: keptHeight }, false);

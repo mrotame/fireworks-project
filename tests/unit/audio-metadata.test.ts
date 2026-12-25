@@ -618,4 +618,31 @@ describe('parseAudioMetadata — M4A/AAC', () => {
     const ftypOnly = bmffBox('ftyp', cat(ascii('M4A '), ascii('m4a '), u32be(0)));
     expectErr(parseAudioMetadata(ftypOnly, 'm4a'));
   });
+
+  it('does not read past moov boundary when searching for mvhd/mdhd', () => {
+    // moov contains no mvhd/mdhd, and is immediately followed by a decoy mvhd
+    // box outside moov (within the old +8 overshoot window).
+    const moov = bmffBox('moov', bmffBox('free', new Uint8Array(4)));
+    const decoyMvhd = bmffBox('mvhd', cat(new Uint8Array(12), u32be(1000), u32be(9000)));
+    const m4a = cat(moov, decoyMvhd);
+    expectErr(parseAudioMetadata(m4a, 'm4a'));
+  });
+
+  it('ignores trailing OGG pages with unset granule (-1 / 0xFFFFFFFFFFFFFFFF)', () => {
+    const bos = oggPage({ htype: 0x02, granule: 0, seq: 0, packets: [vorbisIdHeader(48000)] });
+    const audio = oggPage({ htype: 0x00, granule: 48000 * 3, seq: 1, packets: [new Uint8Array(16)] });
+    const unset = oggPage({ htype: 0x01, granule: 0, seq: 2, packets: [new Uint8Array(8)] });
+    // Overwrite the 8-byte granule field (offset 6..13) on the trailing page with -1.
+    unset.fill(0xff, 6, 14);
+    const result = parseAudioMetadata(cat(bos, audio, unset), 'ogg');
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.durationSec).toBeCloseTo(3, 6);
+  });
+
+  it('rejects truncated MP3 Xing tag cleanly instead of reading out of bounds', () => {
+    const mono = mp3MonoFrame(); // MPEG-1 L3 mono (17-byte side info)
+    const truncated = mono.slice(0, 4 + 17 + 6); // cut right after "Xing" + 2 bytes
+    truncated.set(ascii('Xing'), 4 + 17);
+    expectErr(parseAudioMetadata(truncated, 'mp3'));
+  });
 });

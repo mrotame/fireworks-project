@@ -650,6 +650,29 @@ export class McpBridgeClient {
         }
       }
 
+      const missingEntries: AudioManifestEntry[] = [];
+      if (remoteManifest.length > 0 && this.callbacks.registerAudioBlob) {
+        const assets = nextProject.audioAssets ?? [];
+        for (const entry of remoteManifest) {
+          const target = assets.find((a) => a.id === entry.assetId);
+          if (!target) continue;
+          const localBytes = localByHash.get(entry.blobHash);
+          if (localBytes && localBytes.byteLength > 0) {
+            // Zero-download, zero-re-decode reuse: relink existing bytes to the
+            // newly decoded `blobId` BEFORE onApplyRemoteProject runs so the
+            // selective musicPlayer cache sees them immediately (contract §4.2/§5).
+            this.callbacks.registerAudioBlob(
+              target.blobId,
+              localBytes,
+              target.id,
+              entry.blobHash
+            );
+          } else {
+            missingEntries.push(entry);
+          }
+        }
+      }
+
       this.pushUndoSnapshot(label);
       this.applyingRemoteUpdate = true;
       try {
@@ -667,11 +690,11 @@ export class McpBridgeClient {
         playheadSec: this.callbacks.getPlayheadSec(),
       });
 
-      // Pull/reconcile blobs AFTER ack so transfers never hit the 3s ack timeout.
-      if (remoteManifest.length > 0) {
+      // Pull missing blobs AFTER ack so network transfers never hit the 3s ack timeout.
+      if (missingEntries.length > 0) {
         void this.reconcileRemoteAudioManifest(
           nextProject,
-          remoteManifest,
+          missingEntries,
           localByHash
         );
       }

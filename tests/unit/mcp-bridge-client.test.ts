@@ -504,4 +504,88 @@ describe('McpBridgeClient (browser-side opt-in sync)', () => {
     // Conexão permanece saudável após a pendência.
     expect(client.getState()).toBe('connected');
   });
+
+  it('Feature 016 review fix: relinks locally known audio blobs BEFORE onApplyRemoteProject so cached buffers are not dropped', async () => {
+    const store = new ShowStore();
+    const localBytes = new Uint8Array(1200).fill(77);
+    const localHash = sha256Hex(localBytes);
+    const localImp = store.importAudioAsset({
+      name: 'cached.wav',
+      format: 'wav',
+      durationSec: 2,
+      bytes: localBytes,
+    });
+    if (!localImp.ok) throw new Error('import local falhou');
+
+    const remoteStore = new ShowStore();
+    const remoteImp = remoteStore.importAudioAsset({
+      name: 'cached.wav',
+      format: 'wav',
+      durationSec: 2,
+      bytes: localBytes,
+    });
+    if (!remoteImp.ok) throw new Error('import remoto falhou');
+    const lightB64 = Buffer.from(encodeFwFile(remoteStore.getProject())).toString('base64');
+
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, serverRevision: 1, knownBlobHashes: [localHash] }),
+    }));
+
+    let blobPresentDuringApply = false;
+    const client = new McpBridgeClient(
+      {
+        getProject: () => store.getProject(),
+        getMode: () => 'builder',
+        getPlaybackState: () => 'stopped',
+        getPlayheadSec: () => 0,
+        isDirty: () => store.isDirty(),
+        isAudioUnlocked: () => true,
+        onApplyRemoteProject: (proj) => {
+          store.loadProject(proj);
+          const target = proj.audioAssets?.[0];
+          const bytes = target ? store.getAudioBlob(target.blobId) : null;
+          blobPresentDuringApply = Boolean(bytes && bytes.byteLength === localBytes.length);
+        },
+        getAudioBlobs: () => store.getAudioBlobs(),
+        registerAudioBlob: (blobId, bytes) => {
+          store.registerAudioBlob(blobId, bytes);
+        },
+        onPreviewCommand: () => ({ applied: true, playheadSec: 0, playbackState: 'stopped' }),
+        onConnectionStateChange: () => {},
+        onUndoStackChange: () => {},
+      },
+      {
+        fetchFn: fetchFn as unknown as FetchLike,
+        eventSourceFactory: (url) => {
+          lastEs = new FakeEventSource(url);
+          return lastEs;
+        },
+        debounceMs: 25,
+      }
+    );
+    let lastEs: FakeEventSource | null = null;
+
+    await client.connect(47821, 'K7M9P2');
+    lastEs!.emit('connected', {
+      protocolVersion: 1,
+      serverRevision: 1,
+      hasServerDraft: false,
+    });
+    await sleep(40);
+
+    lastEs!.emit('show_update', {
+      requestId: 'req-prelink',
+      revision: 2,
+      fwBase64: lightB64,
+      summaryLabel: 'Só fogos alterados',
+      audioManifest: [
+        { assetId: remoteImp.asset!.id, blobHash: localHash, byteLength: localBytes.length },
+      ],
+    });
+    await sleep(80);
+
+    expect(blobPresentDuringApply).toBe(true);
+  });
 });
