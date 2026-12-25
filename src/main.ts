@@ -2257,6 +2257,87 @@ async function handleNewShow(): Promise<void> {
   toast.showToast('Novo show criado.', 'info', 2200);
 }
 
+/**
+ * Feature 016 (T033 / FR-013 iv): Selective `musicPlayer` decoded-buffer cache
+ * synchronization. Compares the bytes previously cached for each `assetId`
+ * against the next project's blobs:
+ * - removed asset  → `dropCachedBuffer(assetId)`
+ * - changed bytes  → `dropCachedBuffer(assetId)` + async re-decode
+ * - identical bytes → cached buffer preserved untouched (zero re-decode)
+ */
+const lastCachedAudioBytesByAssetId = new Map<string, Uint8Array>();
+
+function audioBytesEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function syncMusicPlayerCacheSelectively(nextProject: ShowProject): void {
+  const blobs = store.getAudioBlobs();
+  const nextAssets = nextProject.audioAssets ?? [];
+  const nextAssetIds = new Set(nextAssets.map((a) => a.id));
+
+  // 1. Drop buffers for removed assets.
+  for (const prevAssetId of Array.from(lastCachedAudioBytesByAssetId.keys())) {
+    if (!nextAssetIds.has(prevAssetId)) {
+      musicPlayer.dropCachedBuffer(prevAssetId);
+      lastCachedAudioBytesByAssetId.delete(prevAssetId);
+    }
+  }
+
+  // 2. For present assets, drop & re-decode only those whose bytes changed.
+  const toDecode: Array<{ assetId: string; bytes: Uint8Array }> = [];
+  for (const asset of nextAssets) {
+    const nextBytes = blobs.get(asset.blobId);
+    const hasBytes = Boolean(nextBytes && nextBytes.byteLength > 0);
+    const prevBytes = lastCachedAudioBytesByAssetId.get(asset.id);
+
+    if (!hasBytes) {
+      if (prevBytes !== undefined) {
+        musicPlayer.dropCachedBuffer(asset.id);
+        lastCachedAudioBytesByAssetId.delete(asset.id);
+      }
+      continue;
+    }
+
+    if (
+      prevBytes !== undefined &&
+      audioBytesEqual(prevBytes, nextBytes) &&
+      musicPlayer.getCachedBuffer(asset.id) !== null
+    ) {
+      // Unchanged bytes and already cached: keep buffer untouched.
+      continue;
+    }
+
+    musicPlayer.dropCachedBuffer(asset.id);
+    lastCachedAudioBytesByAssetId.set(asset.id, nextBytes!);
+    toDecode.push({ assetId: asset.id, bytes: nextBytes! });
+  }
+
+  if (toDecode.length > 0) {
+    void (async () => {
+      for (const item of toDecode) {
+        // Guard against superseding project edits while decoding.
+        if (lastCachedAudioBytesByAssetId.get(item.assetId) !== item.bytes) continue;
+        const decoded = await musicPlayer.decode(item.bytes);
+        if (lastCachedAudioBytesByAssetId.get(item.assetId) !== item.bytes) continue;
+        if ('buffer' in decoded) {
+          musicPlayer.cacheBuffer(item.assetId, decoded.buffer);
+        }
+      }
+      if (appMode === 'builder') {
+        const cur = store.getProject();
+        timeline.render(cur);
+        syncAudioStashMode(cur);
+      }
+    })();
+  }
+}
+
 function handleUndoAiUpdate(): void {
   const snapshot = mcpBridge.popUndoSnapshot();
   if (!snapshot) return;
@@ -2265,6 +2346,7 @@ function handleUndoAiUpdate(): void {
   }
   engine.reset();
   store.loadProject(snapshot.previousProject);
+  syncMusicPlayerCacheSelectively(snapshot.previousProject);
   clearTransientLayerUiStates();
   // T016: o restore da ponte também é troca de estado — pilha local reinicia.
   undoHistory.clear();
@@ -2450,6 +2532,7 @@ const mcpBridge = new McpBridgeClient({
     }
     engine.reset();
     store.loadProject(nextProject);
+    syncMusicPlayerCacheSelectively(nextProject);
     clearTransientLayerUiStates();
     // T016 + data-model §3: apply remoto da ponte usa loadProject, logo a
     // pilha local de Ctrl+Z é reiniciada aqui (o "Desfazer" próprio da ponte
@@ -2461,6 +2544,40 @@ const mcpBridge = new McpBridgeClient({
       label: 'Desfazer',
       onClick: handleUndoAiUpdate,
     });
+  },
+  getAudioBlobs: () => store.getAudioBlobs(),
+  registerAudioBlob: (blobId, bytes, assetId) => {
+    store.registerAudioBlob(blobId, bytes);
+    const prevBytes = lastCachedAudioBytesByAssetId.get(assetId);
+    if (
+      prevBytes !== undefined &&
+      audioBytesEqual(prevBytes, bytes) &&
+      musicPlayer.getCachedBuffer(assetId) !== null
+    ) {
+      return;
+    }
+    musicPlayer.dropCachedBuffer(assetId);
+    lastCachedAudioBytesByAssetId.set(assetId, bytes);
+    void (async () => {
+      if (lastCachedAudioBytesByAssetId.get(assetId) !== bytes) return;
+      const decoded = await musicPlayer.decode(bytes);
+      if (lastCachedAudioBytesByAssetId.get(assetId) !== bytes) return;
+      if ('buffer' in decoded) {
+        musicPlayer.cacheBuffer(assetId, decoded.buffer);
+      }
+      if (appMode === 'builder') {
+        const cur = store.getProject();
+        timeline.render(cur);
+        syncAudioStashMode(cur);
+      }
+    })();
+  },
+  onAudioManifestReconciled: () => {
+    if (appMode === 'builder') {
+      const cur = store.getProject();
+      timeline.render(cur);
+      syncAudioStashMode(cur);
+    }
   },
   onPreviewCommand: handleMcpPreviewCommand,
   onConnectionStateChange: (state, message) => {

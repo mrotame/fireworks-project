@@ -1,10 +1,16 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import * as http from 'node:http';
 import { AddressInfo } from 'node:net';
 import { inspectShow, ShowInspectionSummary } from '../show/ShowDiagnostics';
 import { AppMode, PlaybackState, ShowProject } from '../show/ShowTypes';
 import { McpDomainError } from './McpError';
 import { McpShowSession } from './ShowSession';
+
+export interface AudioManifestEntry {
+  assetId: string;
+  blobHash: string;
+  byteLength: number;
+}
 
 export type PreviewCommandAction =
   | 'seek'
@@ -50,8 +56,44 @@ export interface LiveBridgeOptions {
 }
 
 const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB (JSON de controle)
+const MAX_AUDIO_BLOB_BYTES = 128 * 1024 * 1024; // 128 MB (canal binário /audio-blob)
 const DEFAULT_BRIDGE_PORT = 47821;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+const blobHashCache = new WeakMap<Uint8Array, string>();
+
+export function computeBlobHash(bytes: Uint8Array): string {
+  const cached = blobHashCache.get(bytes);
+  if (cached) return cached;
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  blobHashCache.set(bytes, hash);
+  return hash;
+}
+
+function isValidSha256Hex(raw: string): boolean {
+  return SHA256_HEX_RE.test(raw);
+}
+
+function parseAudioManifest(raw: unknown): AudioManifestEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AudioManifestEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const assetId = typeof rec.assetId === 'string' ? rec.assetId : '';
+    const blobHash =
+      typeof rec.blobHash === 'string' ? rec.blobHash.trim().toLowerCase() : '';
+    const byteLength =
+      typeof rec.byteLength === 'number' && Number.isFinite(rec.byteLength) && rec.byteLength >= 0
+        ? rec.byteLength
+        : 0;
+    if (assetId && isValidSha256Hex(blobHash)) {
+      out.push({ assetId, blobHash, byteLength });
+    }
+  }
+  return out;
+}
 
 export function generatePairingCode(length = 6): string {
   const bytes = randomBytes(length);
@@ -90,6 +132,10 @@ export class LiveBridgeServer {
   private tabStatus: BrowserTabStatus | null = null;
   private lastBrowserProject: ShowProject | null = null;
   private requestSeq = 1;
+  /** Transient staging for audio blobs uploaded before `/state` associates them with an `assetId`. */
+  private readonly blobStaging = new Map<string, Uint8Array>();
+  /** Pending hash → assetIds waiting for an in-flight `POST /audio-blob` to finish. */
+  private readonly pendingBlobLinks = new Map<string, Set<string>>();
   private readonly pendingAcks = new Map<
     string,
     {
@@ -239,8 +285,88 @@ export class LiveBridgeServer {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, X-PyroLab-Token'
+      'Content-Type, X-PyroLab-Token, X-PyroLab-Blob-Hash'
     );
+  }
+
+  private getKnownBlobHashes(): string[] {
+    const hashes = new Set<string>();
+    for (const bytes of this.session.store.getAudioBlobs().values()) {
+      if (bytes && bytes.byteLength > 0) {
+        hashes.add(computeBlobHash(bytes));
+      }
+    }
+    for (const [hash, bytes] of this.blobStaging) {
+      if (bytes && bytes.byteLength > 0) {
+        hashes.add(hash);
+      }
+    }
+    return Array.from(hashes);
+  }
+
+  private resolveBlobByHash(hash: string): Uint8Array | null {
+    for (const bytes of this.session.store.getAudioBlobs().values()) {
+      if (bytes && bytes.byteLength > 0 && computeBlobHash(bytes) === hash) {
+        return bytes;
+      }
+    }
+    const staged = this.blobStaging.get(hash);
+    return staged && staged.byteLength > 0 ? staged : null;
+  }
+
+  private buildSessionAudioManifest(): AudioManifestEntry[] {
+    const assets = this.session.getProject().audioAssets ?? [];
+    const blobs = this.session.store.getAudioBlobs();
+    const manifest: AudioManifestEntry[] = [];
+    for (const asset of assets) {
+      const bytes = blobs.get(asset.blobId);
+      if (bytes && bytes.byteLength > 0) {
+        manifest.push({
+          assetId: asset.id,
+          blobHash: computeBlobHash(bytes),
+          byteLength: bytes.byteLength,
+        });
+      }
+    }
+    return manifest;
+  }
+
+  private readBinaryBody(
+    req: http.IncomingMessage,
+    maxBytes: number
+  ): Promise<Uint8Array> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let aborted = false;
+
+      req.on('data', (chunk: Buffer) => {
+        if (aborted) return;
+        totalBytes += chunk.length;
+        if (totalBytes > maxBytes) {
+          aborted = true;
+          reject(
+            new McpDomainError(
+              'PAYLOAD_TOO_LARGE',
+              `Arquivo de áudio excede o limite de ${Math.round(maxBytes / (1024 * 1024))} MB.`
+            )
+          );
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+
+      req.on('end', () => {
+        if (aborted) return;
+        const buf = Buffer.concat(chunks, totalBytes);
+        resolve(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+      });
+
+      req.on('error', (err) => {
+        if (!aborted) reject(err);
+      });
+    });
   }
 
   private sendJson(
@@ -399,6 +525,88 @@ export class LiveBridgeServer {
       return;
     }
 
+    if (req.method === 'POST' && url.pathname === '/audio-blob') {
+      if (!this.authenticateHeader(req)) {
+        this.sendJson(res, 401, { error: 'INVALID_PAIRING_CODE' });
+        return;
+      }
+      const rawHash = req.headers['x-pyrolab-blob-hash'];
+      const hash = (Array.isArray(rawHash) ? rawHash[0] : rawHash ?? '')
+        .trim()
+        .toLowerCase();
+      if (!isValidSha256Hex(hash)) {
+        this.sendJson(res, 400, {
+          error: 'INVALID_BLOB_HASH',
+          message: 'Header X-PyroLab-Blob-Hash obrigatório (SHA-256 hex de 64 caracteres).',
+        });
+        return;
+      }
+      try {
+        const bytes = await this.readBinaryBody(req, MAX_AUDIO_BLOB_BYTES);
+        if (bytes.byteLength === 0) {
+          this.sendJson(res, 400, {
+            error: 'EMPTY_BLOB',
+            message: 'Corpo do blob de áudio está vazio.',
+          });
+          return;
+        }
+        blobHashCache.set(bytes, hash);
+        this.blobStaging.set(hash, bytes);
+
+        // Link immediately if a prior `/state` manifest already declared this hash for an asset.
+        const waitingAssets = this.pendingBlobLinks.get(hash);
+        if (waitingAssets && waitingAssets.size > 0) {
+          const assets = this.session.getProject().audioAssets ?? [];
+          for (const assetId of waitingAssets) {
+            const target = assets.find((a) => a.id === assetId);
+            if (target) {
+              this.session.store.registerAudioBlob(target.blobId, bytes);
+            }
+          }
+          this.pendingBlobLinks.delete(hash);
+        }
+
+        this.sendJson(res, 200, {
+          ok: true,
+          blobHash: hash,
+          byteLength: bytes.byteLength,
+        });
+      } catch (err) {
+        if (err instanceof McpDomainError && err.code === 'PAYLOAD_TOO_LARGE') {
+          this.sendJson(res, 413, { error: err.code, message: err.message });
+          return;
+        }
+        this.sendJson(res, 400, {
+          error: 'INVALID_BLOB_UPLOAD',
+          message: err instanceof Error ? err.message : 'Falha ao receber blob de áudio.',
+        });
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname.startsWith('/audio-blob/')) {
+      if (!this.authenticateHeader(req)) {
+        this.sendJson(res, 401, { error: 'INVALID_PAIRING_CODE' });
+        return;
+      }
+      const hash = url.pathname.slice('/audio-blob/'.length).trim().toLowerCase();
+      if (!isValidSha256Hex(hash)) {
+        this.sendJson(res, 404, { error: 'BLOB_NOT_FOUND' });
+        return;
+      }
+      const bytes = this.resolveBlobByHash(hash);
+      if (!bytes) {
+        this.sendJson(res, 404, { error: 'BLOB_NOT_FOUND' });
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(bytes.byteLength));
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+      return;
+    }
+
     if (req.method === 'POST' && url.pathname === '/state') {
       if (!this.authenticateHeader(req)) {
         this.sendJson(res, 401, { error: 'INVALID_PAIRING_CODE' });
@@ -429,18 +637,38 @@ export class LiveBridgeServer {
         const isDirty = Boolean(body.isDirty);
         const audioUnlocked = Boolean(body.audioUnlocked);
         const includeProject = Boolean(body.includeProject);
+        const audioManifest = parseAudioManifest(body.audioManifest);
 
         if (includeProject && typeof body.fwBase64 === 'string' && body.fwBase64.length > 0) {
           const decoded = McpShowSession.decodeFromFwBase64(body.fwBase64);
           this.lastBrowserProject = decoded;
 
+          let loadedIntoSession = false;
           if (reason === 'manual_edit') {
             this.session.loadProjectFromBrowser(decoded);
+            loadedIntoSession = true;
           } else if (
             reason === 'handshake' &&
             this.session.isUntouchedEmptyDraft()
           ) {
             this.session.loadProjectFromBrowser(decoded);
+            loadedIntoSession = true;
+          }
+
+          if (loadedIntoSession && audioManifest.length > 0) {
+            const assets = this.session.getProject().audioAssets ?? [];
+            for (const entry of audioManifest) {
+              const target = assets.find((a) => a.id === entry.assetId);
+              if (!target) continue;
+              const bytes = this.resolveBlobByHash(entry.blobHash);
+              if (bytes) {
+                this.session.store.registerAudioBlob(target.blobId, bytes);
+              } else {
+                const set = this.pendingBlobLinks.get(entry.blobHash) ?? new Set<string>();
+                set.add(target.id);
+                this.pendingBlobLinks.set(entry.blobHash, set);
+              }
+            }
           }
         }
 
@@ -459,6 +687,7 @@ export class LiveBridgeServer {
         this.sendJson(res, 200, {
           ok: true,
           serverRevision: this.session.revision,
+          knownBlobHashes: this.getKnownBlobHashes(),
         });
       } catch (err) {
         if (err instanceof McpDomainError && err.code === 'PAYLOAD_TOO_LARGE') {
@@ -577,13 +806,17 @@ export class LiveBridgeServer {
     }
 
     const requestId = `req-${Date.now()}-${this.requestSeq++}`;
-    const fwBase64 = this.session.encodeToFwBase64();
+    // Feature 016 (live-bridge contract §4): ALWAYS send LIGHT fwBase64 over SSE;
+    // audio bytes travel exclusively over the dedicated `/audio-blob` binary channel.
+    const fwBase64 = this.session.encodeToFwBase64Light();
+    const audioManifest = this.buildSessionAudioManifest();
     const ackPromise = this.waitForAck(requestId);
 
     this.writeSseEvent(this.sseResponse, 'show_update', {
       requestId,
       revision: this.session.revision,
       fwBase64,
+      audioManifest,
       summaryLabel: summaryLabel?.trim() || 'Show atualizado pela IA',
     });
 

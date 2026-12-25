@@ -31,11 +31,22 @@ export interface EventSourceLike {
   close(): void;
 }
 
+export interface AudioManifestEntry {
+  assetId: string;
+  blobHash: string;
+  byteLength: number;
+}
+
 export type EventSourceFactory = (url: string) => EventSourceLike;
 export type FetchLike = (
   input: string,
   init?: RequestInit
-) => Promise<{ ok: boolean; status: number }>;
+) => Promise<{
+  ok: boolean;
+  status: number;
+  json?: () => Promise<unknown>;
+  arrayBuffer?: () => Promise<ArrayBuffer>;
+}>;
 
 export interface McpBridgeClientCallbacks {
   getProject(): ShowProject;
@@ -45,6 +56,21 @@ export interface McpBridgeClientCallbacks {
   getPlayheadSec(): number;
   isAudioUnlocked(): boolean;
   onApplyRemoteProject(project: ShowProject, summaryLabel: string): void;
+  /** Optional read-only view of the local audio blob registry (Feature 016 / T032). */
+  getAudioBlobs?(): ReadonlyMap<string, Uint8Array>;
+  /**
+   * Optional sink for blobs reconciled after a remote `show_update` (Feature 016 / T032).
+   * Called both for locally reused hashes (relinking to the decoded `blobId`) and for
+   * blobs downloaded via `GET /audio-blob/:blobHash`.
+   */
+  registerAudioBlob?(
+    blobId: string,
+    bytes: Uint8Array,
+    assetId: string,
+    blobHash: string
+  ): void;
+  /** Optional notification emitted after post-`show_update` audio reconciliation finishes. */
+  onAudioManifestReconciled?(project: ShowProject): void;
   onPreviewCommand(
     action: PreviewCommandAction,
     timeSec?: number
@@ -84,6 +110,44 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     out[i] = binary.charCodeAt(i);
   }
   return out.buffer;
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const clientBlobHashCache = new WeakMap<Uint8Array, string>();
+
+async function computeSha256Hex(bytes: Uint8Array): Promise<string> {
+  const cached = clientBlobHashCache.get(bytes);
+  if (cached) return cached;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+  const view = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < view.length; i++) {
+    hex += view[i].toString(16).padStart(2, '0');
+  }
+  clientBlobHashCache.set(bytes, hex);
+  return hex;
+}
+
+function parseRemoteAudioManifest(raw: unknown): AudioManifestEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AudioManifestEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const assetId = typeof rec.assetId === 'string' ? rec.assetId : '';
+    const blobHash =
+      typeof rec.blobHash === 'string' ? rec.blobHash.trim().toLowerCase() : '';
+    const byteLength =
+      typeof rec.byteLength === 'number' && Number.isFinite(rec.byteLength) && rec.byteLength >= 0
+        ? rec.byteLength
+        : 0;
+    if (assetId && SHA256_HEX_RE.test(blobHash)) {
+      out.push({ assetId, blobHash, byteLength });
+    }
+  }
+  return out;
 }
 
 /**
@@ -349,6 +413,53 @@ export class McpBridgeClient {
     void this.postState('status', false);
   }
 
+  private async buildLocalAudioManifestAndBytes(): Promise<{
+    manifest: AudioManifestEntry[];
+    bytesByHash: Map<string, Uint8Array>;
+  }> {
+    const manifest: AudioManifestEntry[] = [];
+    const bytesByHash = new Map<string, Uint8Array>();
+    const blobs = this.callbacks.getAudioBlobs?.();
+    if (!blobs) return { manifest, bytesByHash };
+    const assets = this.callbacks.getProject().audioAssets ?? [];
+    for (const asset of assets) {
+      const bytes = blobs.get(asset.blobId);
+      if (!bytes || bytes.byteLength === 0) continue;
+      const blobHash = await computeSha256Hex(bytes);
+      manifest.push({
+        assetId: asset.id,
+        blobHash,
+        byteLength: bytes.byteLength,
+      });
+      if (!bytesByHash.has(blobHash)) {
+        bytesByHash.set(blobHash, bytes);
+      }
+    }
+    return { manifest, bytesByHash };
+  }
+
+  private async uploadBlobWithRetry(hash: string, bytes: Uint8Array): Promise<void> {
+    const url = `${this.baseUrl()}/audio-blob`;
+    const bodyCopy = bytes.slice();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (this.state !== 'connected') return;
+      try {
+        const res = await this.fetchFn(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-PyroLab-Token': this.pairingCode,
+            'X-PyroLab-Blob-Hash': hash,
+          },
+          body: bodyCopy,
+        });
+        if (res.ok) return;
+      } catch {
+        // Retry once; failure does not break control state.
+      }
+    }
+  }
+
   private async postState(
     reason: 'handshake' | 'manual_edit' | 'status',
     includeProject: boolean
@@ -356,11 +467,16 @@ export class McpBridgeClient {
     if (this.state !== 'connected') return;
     try {
       let fwBase64: string | undefined;
+      let audioManifest: AudioManifestEntry[] = [];
+      let bytesByHash = new Map<string, Uint8Array>();
       if (includeProject) {
         const buf = encodeFwFile(this.callbacks.getProject());
         fwBase64 = bytesToBase64(new Uint8Array(buf));
+        const local = await this.buildLocalAudioManifestAndBytes();
+        audioManifest = local.manifest;
+        bytesByHash = local.bytesByHash;
       }
-      await this.fetchFn(`${this.baseUrl()}/state`, {
+      const res = await this.fetchFn(`${this.baseUrl()}/state`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -369,6 +485,7 @@ export class McpBridgeClient {
         body: JSON.stringify({
           reason,
           ...(fwBase64 ? { fwBase64 } : {}),
+          ...(includeProject ? { audioManifest } : {}),
           mode: this.callbacks.getMode(),
           playbackState: this.callbacks.getPlaybackState(),
           playheadSec: this.callbacks.getPlayheadSec(),
@@ -377,6 +494,26 @@ export class McpBridgeClient {
           includeProject,
         }),
       });
+      if (includeProject && res.ok && audioManifest.length > 0 && typeof res.json === 'function') {
+        try {
+          const payload = (await res.json()) as { knownBlobHashes?: unknown };
+          const known = new Set(
+            Array.isArray(payload?.knownBlobHashes)
+              ? payload.knownBlobHashes.filter((h): h is string => typeof h === 'string')
+              : []
+          );
+          const seenUploads = new Set<string>();
+          for (const entry of audioManifest) {
+            if (known.has(entry.blobHash) || seenUploads.has(entry.blobHash)) continue;
+            const bytes = bytesByHash.get(entry.blobHash);
+            if (!bytes) continue;
+            seenUploads.add(entry.blobHash);
+            void this.uploadBlobWithRetry(entry.blobHash, bytes);
+          }
+        } catch {
+          // Ignore malformed JSON response
+        }
+      }
     } catch {
       // Transport errors are handled by EventSource onerror without losing local show state
     }
@@ -397,11 +534,68 @@ export class McpBridgeClient {
     }
   }
 
+  private async reconcileRemoteAudioManifest(
+    nextProject: ShowProject,
+    manifest: AudioManifestEntry[],
+    localByHash: Map<string, Uint8Array>
+  ): Promise<void> {
+    if (manifest.length === 0 || !this.callbacks.registerAudioBlob) return;
+    const assets = nextProject.audioAssets ?? [];
+    for (const entry of manifest) {
+      const target = assets.find((a) => a.id === entry.assetId);
+      if (!target) continue;
+
+      const localBytes = localByHash.get(entry.blobHash);
+      if (localBytes && localBytes.byteLength > 0) {
+        // Zero-download reuse: relink existing bytes to the decoded `blobId`.
+        this.callbacks.registerAudioBlob(
+          target.blobId,
+          localBytes,
+          target.id,
+          entry.blobHash
+        );
+        continue;
+      }
+
+      if (this.state !== 'connected') continue;
+      try {
+        const res = await this.fetchFn(
+          `${this.baseUrl()}/audio-blob/${encodeURIComponent(entry.blobHash)}`,
+          {
+            method: 'GET',
+            headers: {
+              'X-PyroLab-Token': this.pairingCode,
+            },
+          }
+        );
+        if (!res.ok || typeof res.arrayBuffer !== 'function') {
+          // 404 or missing blob: keep item pending without breaking the apply (FR-016).
+          continue;
+        }
+        const ab = await res.arrayBuffer();
+        const bytes = new Uint8Array(ab);
+        if (bytes.byteLength === 0) continue;
+        clientBlobHashCache.set(bytes, entry.blobHash);
+        localByHash.set(entry.blobHash, bytes);
+        this.callbacks.registerAudioBlob(
+          target.blobId,
+          bytes,
+          target.id,
+          entry.blobHash
+        );
+      } catch {
+        // Non-fatal: leave item pending.
+      }
+    }
+    this.callbacks.onAudioManifestReconciled?.(nextProject);
+  }
+
   private async handleShowUpdateEvent(rawData: unknown): Promise<void> {
     let parsed: {
       requestId?: string;
       fwBase64?: string;
       summaryLabel?: string;
+      audioManifest?: unknown;
     };
     try {
       parsed = JSON.parse(String(rawData));
@@ -438,6 +632,23 @@ export class McpBridgeClient {
       const ab = base64ToArrayBuffer(parsed.fwBase64);
       const nextProject = decodeFwFile(ab);
       const label = parsed.summaryLabel?.trim() || 'Show atualizado pela IA';
+      const remoteManifest = parseRemoteAudioManifest(parsed.audioManifest);
+
+      // Index existing local blobs by SHA-256 BEFORE applying so known hashes
+      // can be relinked with zero download.
+      const localByHash = new Map<string, Uint8Array>();
+      if (remoteManifest.length > 0) {
+        const blobs = this.callbacks.getAudioBlobs?.();
+        if (blobs) {
+          for (const bytes of blobs.values()) {
+            if (!bytes || bytes.byteLength === 0) continue;
+            const hash = await computeSha256Hex(bytes);
+            if (!localByHash.has(hash)) {
+              localByHash.set(hash, bytes);
+            }
+          }
+        }
+      }
 
       this.pushUndoSnapshot(label);
       this.applyingRemoteUpdate = true;
@@ -455,6 +666,15 @@ export class McpBridgeClient {
         playbackState: this.callbacks.getPlaybackState(),
         playheadSec: this.callbacks.getPlayheadSec(),
       });
+
+      // Pull/reconcile blobs AFTER ack so transfers never hit the 3s ack timeout.
+      if (remoteManifest.length > 0) {
+        void this.reconcileRemoteAudioManifest(
+          nextProject,
+          remoteManifest,
+          localByHash
+        );
+      }
     } catch (err) {
       await this.postAck({
         requestId,

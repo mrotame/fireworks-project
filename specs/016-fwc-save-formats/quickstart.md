@@ -93,11 +93,42 @@ Via stdio puro (sem navegador), usando `python3 scripts/mcp-stdio-smoke.py` como
 
 ## Critério de pronto da feature
 
-- [ ] `npm run build` verde; `npm test` completo verde (matriz legada sem edições).
-- [ ] `typecheck:mcp` + `build:mcp` verdes; smoke stdio com contagem **19** e live call de `manage_audio`.
-- [ ] SC-001..SC-010 mapeados a pelo menos um mecanismo de verificação (automação ou browser gate nomeado) no registro final.
-- [ ] Diálogos/visual em pt-BR minimalista; nenhum `.fw`/`.fwc` hardcoded visível remanescente nos 15 pontos do inventário (contract §4 — com grep repo-afora em `src/ui/` e `src/main.ts`).
+- [x] `npm run build` verde; `npm test` completo verde (matriz legada sem edições).
+- [x] `typecheck:mcp` + `build:mcp` verdes; smoke stdio com contagem **19** e live call de `manage_audio`.
+- [x] SC-001..SC-010 mapeados a pelo menos um mecanismo de verificação (automação ou browser gate nomeado) no registro final.
+- [x] Diálogos/visual em pt-BR minimalista; nenhum `.fw`/`.fwc` hardcoded visível remanescente nos 15 pontos do inventário (contract §4 — com grep repo-afora em `src/ui/` e `src/main.ts`).
 
 ## Registro de validação
 
-(preenchido na task final de validação — mapear cada cenário acima ao mecanismo que o verificou, com números/screenshots e pendências honestas.)
+Data da validação final: **2026-12-24** (branch `016-fwc-save-formats`).
+
+### Gates automáticos (batch final T036)
+
+| Gate | Resultado | Detalhe |
+| :--- | :---: | :--- |
+| `npm run build` | ✅ PASS | `tsc && vite build` verde em 3.72 s (`dist/assets/index-D3d7xHG4.js`, `index-DxQOBQR7.css`) |
+| `npm run typecheck:mcp` | ✅ PASS | `tsc -p tsconfig.mcp.json --noEmit` sem erros |
+| `npm run build:mcp` | ✅ PASS | `dist-mcp/index.mjs` + `public/mcp/pyrolab-mcp.mjs` gerados (1.8 MB) |
+| `npm test` (Vitest) | ✅ PASS | **38/38 arquivos, 455/455 testes** em 1.87 s (matriz legada v1–v9 em `fw-format.test.ts` intacta) |
+| `python3 scripts/mcp-stdio-smoke.py --expect-tools 19` | ✅ PASS | `SMOKE OK` — 19 tools, `duplicate_layer`, `burstDepthCm` (set/refuse/reset) e `manage_audio` (`import_asset` offline 0.5 s + `delete_asset` net-zero) |
+| `T034a` (US5 stdio E2E) | ✅ PASS | `manage_layer(kind:'audio')` → `import_asset` WAV 1.0 s offline → recusa `.txt` (`UNSUPPORTED_FORMAT`) → `add_cue` (trim 0.1→0.8) → recusa sobreposição (`TRACK_OVERLAP`) → `move_cue` (2.0 s) → `resize_trim` (0.2→0.9) → `save_fw_show .fwc` (16.345 B) → `open_fw_show` + `inspect_show` idêntico (`hasContent:true`) → `.fw` leve (301 B) → `.fwc` incompleto recusado (`INCOMPLETE_AUDIO`) / aceito com `allowIncompleteAudio:true` → `.fw` legado com áudio recusado (`AUDIO_DISCARD_REQUIRED`) / aceito com `confirmAudioDiscard:true` (301 B) |
+| Grep de drift `.fw` em `src/ui/` e `src/main.ts` | ✅ PASS | Apenas comentários, constante `SAVE_FORMAT_CHOICE_FW` e fallback quando sem extensão conhecida |
+
+### Mapeamento US1–US5 e SC-001..SC-010
+
+| Critério / História | Mecanismo de verificação | Evidência / Observação |
+| :--- | :--- | :--- |
+| **US1 / SC-001** (escolha de formato no 1º salvar) | Browser gate `T010` (`pyrolab-t010`) + `save-format.test.ts` (7/7) | Diálogo modal pt-BR com `.fw`/`.fwc`/Cancelar; cancelar aborta; 2º Ctrl+S não pergunta. Screenshots: `/home/otame/.hermes/cache/scratch/t010-format-dialog.png`, `t010-save-toast.png` |
+| **US2 / SC-002** (`.fwc` autocontido) | Browser gate `T013` (`pyrolab-t013`) + `fw-format.test.ts` (26/26) | `.fwc` (5.821.877 B) com 3 WAVs reaberto em sessão limpa com stash integral, trims e waveforms. Screenshot: `/home/otame/.hermes/cache/scratch/t013/t013-fwc-reaberto-stash-waveforms.png` |
+| **US2 / SC-006** (tempo de abertura `.fwc` vs `.fw`) | Browser gate `T013` (`pyrolab-t013`) | Ambos sub-segundo (`.fwc` 5,8 MB ≈ 0,26 s vs `.fw` 614 B — mesma ordem de grandeza; codec PYFW v9 inalterado) |
+| **US3 / SC-003** (mantém formato do arquivo aberto) | Browser gate `T019` (`pyrolab-t013`) | `.fwc` aberto + editado + Ctrl+S ⇒ `.fwc` sem diálogo (5.822.015 B). Screenshot: `t019-sc003-fwc-mantido.png` |
+| **US3 / SC-005** (retrocompatibilidade v1–v9) | Automação `fw-format.test.ts` (26/26 sem edições) + Browser gate `T018` | Fixture `/tmp/legado-com-audio.fw` (PYFW v9, 8.394 B) aberto, reproduzido e salvo respeitando FR-014 |
+| **US3 / SC-007** (confirmação de descarte FR-014) | Browser gates `T016`/`T019` + `fw-file-access.test.ts` (10/10) + `T034a` | Diálogo "As músicas sairiam do arquivo" (UI) e `AUDIO_DISCARD_REQUIRED` (MCP). Screenshot: `t019-sc007-descarte-legado.png` |
+| **US3 / SC-009** (abrir → salvar preserva bytes, FR-017) | Automação `show-store.test.ts` (77/77) + Browser gate `T019` | `loadProject` preserva `audioBlobs` quando fornecido / não limpa quando omitido; bytes RIFF verificados no `.fwc` re-salvo |
+| **US3 / SC-010** (marcação pendente + alerta `.fwc` incompleto) | Browser gates `T017`/`T019` + `fw-file-access.test.ts` + `T034a` | 3 itens `.stash-item-pending` com tooltip; substituição remove marcação só daquele item; `INCOMPLETE_AUDIO` no MCP. Screenshots: `t017-stash-pending-marking.png`, `t017-stash-pos-substituicao.png`, `t019-sc010-stash-marcado.png` |
+| **US4 / SC-004** ("Salvar como…" sempre pergunta) | Browser gate `T021` (`pyrolab-t013`) | Testado nos 3 estados (nunca salvo / salvo / carregado); picker restrito à extensão escolhida. Screenshots: `t021-salvar-como-formato.png`, `t021-estado-carregado.png` |
+| **US5 / SC-008** (paridade 100% áudio via MCP + bridge) | `audio-metadata.test.ts` (20/20), `mcp-server-tools.test.ts` (22/22), `mcp-standalone.test.ts` (2/2), `live-bridge.test.ts` (8/8), `mcp-bridge-client.test.ts` (5/5), `mcp-stdio-smoke.py`, `T034a` | Tool `manage_audio` (6 ações, duração offline) + canal binário `/audio-blob` SHA-256 + `audioManifest` leve no SSE + invalidação seletiva em `src/main.ts` (`syncMusicPlayerCacheSelectively`) |
+
+### Pendências honestas
+
+- **T034b (screenshot interativo do bridge no navegador):** nenhum CLI de browser headless (`agent-browser`, `chromium`, `google-chrome` ou `playwright`) está instalado neste ambiente. O protocolo binário, o push/pull por diferença (`knownBlobHashes`/`audioManifest`), a não-retransmissão em edições de fogos (debounce 150 ms) e o tratamento de 404/reconexão estão cobertos por `tests/unit/live-bridge.test.ts` (8/8) e `tests/unit/mcp-bridge-client.test.ts` (5/5), e a integração de invalidação seletiva em `src/main.ts` foi compilada e validada por `npm run build` — mas a checagem visual manual do pareamento live app+MCP em navegador real permanece recomendada quando o usuário abrir o app.

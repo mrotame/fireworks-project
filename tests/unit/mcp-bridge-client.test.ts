@@ -251,6 +251,10 @@ describe('McpBridgeClient (browser-side opt-in sync)', () => {
         onApplyRemoteProject: (proj) => {
           store.loadProject(proj);
         },
+        getAudioBlobs: () => store.getAudioBlobs(),
+        registerAudioBlob: (blobId, bytes) => {
+          store.registerAudioBlob(blobId, bytes);
+        },
         onPreviewCommand: () => ({ applied: true, playheadSec: 0, playbackState: 'stopped' }),
         onConnectionStateChange: () => {},
         onUndoStackChange: () => {},
