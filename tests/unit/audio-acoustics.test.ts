@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ACOUSTIC_MAX_DELAY,
+  clampAcousticDelay,
   computeAirAbsorptionHz,
   computeDelay,
 } from '../../src/audio/FireworkAudio';
@@ -35,5 +37,17 @@ describe('acoustic propagation helpers (M11)', () => {
     expect(computeDelay(150)).toBeGreaterThan(0.15);
     expect(computeDelay(10000)).toBeLessThan(2.5);
     expect(computeAirAbsorptionHz(150)).toBeLessThan(3500);
+  });
+
+  it('caps travel delay for music-sync shows without touching the physics curve', () => {
+    // Distant layers (5000/11000/20000 cm → ~500/1100/2000 m) must stay in sync.
+    expect(clampAcousticDelay(computeDelay(500), ACOUSTIC_MAX_DELAY)).toBeLessThanOrEqual(ACOUSTIC_MAX_DELAY);
+    expect(clampAcousticDelay(computeDelay(1100), ACOUSTIC_MAX_DELAY)).toBe(ACOUSTIC_MAX_DELAY);
+    expect(clampAcousticDelay(computeDelay(20000), ACOUSTIC_MAX_DELAY)).toBe(ACOUSTIC_MAX_DELAY);
+    // Close bursts under the cap are untouched; null cap restores physics exactly.
+    expect(clampAcousticDelay(computeDelay(66), ACOUSTIC_MAX_DELAY)).toBeCloseTo(computeDelay(66), 5);
+    expect(clampAcousticDelay(computeDelay(20000), null)).toBe(computeDelay(20000));
+    // The cap never goes below the 0.02s floor.
+    expect(clampAcousticDelay(5, 0.001)).toBe(0.02);
   });
 });

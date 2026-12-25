@@ -1,4 +1,4 @@
-import { FireworkAudio } from './audio/FireworkAudio';
+import { ACOUSTIC_MAX_DELAY, FireworkAudio } from './audio/FireworkAudio';
 import { MusicPlayer } from './audio/MusicPlayer';
 import { FIXED_SIM_DT, FireworkEngine } from './engine/FireworkEngine';
 import { SceneRenderer } from './engine/SceneRenderer';
@@ -1692,6 +1692,10 @@ function setAppMode(next: AppMode): void {
   if (next === 'play-show') {
     cameraController.setActive(false);
   }
+  // Music-sync: presentations cap the speed-of-sound travel delay so distant
+  // bursts stay locked to the visual/musical timeline; builder/sandbox keep the
+  // authentic acoustic lag. Distance attenuation is unaffected either way.
+  audio.setAcousticDelayCap(next === 'play-show' ? ACOUSTIC_MAX_DELAY : null);
   engine.setDeterministicMode(next !== 'sandbox');
   appEl.classList.remove('mode-builder', 'mode-sandbox', 'mode-play-show');
   appEl.classList.add(`mode-${next}`);

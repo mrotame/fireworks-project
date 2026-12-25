@@ -3,6 +3,7 @@ import { AscentStyle, FireworkAudioEvents, FireworkTypeId } from '../types';
 export const SPEED_OF_SOUND = 343.0;
 export const ACOUSTIC_REF_DIST = 45.0;
 export const ACOUSTIC_SCALE = 0.65;
+export const ACOUSTIC_MAX_DELAY = 0.1; // 100ms cap for music sync during shows
 export const N_PAN_SLOTS = 16;
 const LONG_POOL_END = 8;
 
@@ -25,6 +26,17 @@ export function computeDelay(dist3D: number): number {
   return base500 + 1.35 * (1 - Math.exp(-(dist3D - 500) / 2200));
 }
 
+/**
+ * Music-sync acoustic cap: clamps the scheduled travel delay so distant bursts
+ * stay in sync with the visual/musical timeline during presentations. Distance
+ * attenuation (volume, air-absorption low-pass, reverb send) is untouched —
+ * only the scheduling offset shrinks. `null` restores the authentic physics.
+ */
+export function clampAcousticDelay(delaySec: number, capSec: number | null): number {
+  if (capSec === null || !Number.isFinite(capSec)) return delaySec;
+  return Math.min(delaySec, Math.max(0.02, capSec));
+}
+
 export function computeAirAbsorptionHz(dist3D: number): number {
   return Math.max(
     1400,
@@ -44,6 +56,17 @@ export class FireworkAudio implements FireworkAudioEvents {
   private muted = false;
   private lastCrossetteTime = 0;
   private lastCrackleTime = 0;
+  // Music-sync cap (see clampAcousticDelay). null = authentic speed-of-sound delay.
+  private acousticDelayCapSec: number | null = null;
+
+  /** Caps scheduled travel delay (seconds) for show sync; null restores physics. */
+  public setAcousticDelayCap(capSec: number | null): void {
+    this.acousticDelayCapSec = capSec !== null && Number.isFinite(capSec) ? Math.max(0.02, capSec) : null;
+  }
+
+  private scheduledDelay(dist3D: number): number {
+    return clampAcousticDelay(computeDelay(dist3D), this.acousticDelayCapSec);
+  }
 
   public isMuted(): boolean {
     return this.muted;
@@ -252,7 +275,7 @@ export class FireworkAudio implements FireworkAudioEvents {
     const ctx = this.ctx;
     const safeDist = Number.isFinite(dist3D) ? Math.max(20, dist3D) : 66;
     const launchDelay =
-      Math.abs(safeDist - 66) < 2 ? 0 : Math.max(0, computeDelay(safeDist) * 0.65);
+      Math.abs(safeDist - 66) < 2 ? 0 : Math.max(0, this.scheduledDelay(safeDist) * 0.65);
     const now = ctx.currentTime + launchDelay;
     const distAtten = Math.max(0.52, Math.min(1.15, 66 / Math.max(safeDist, 35)));
     const rawFlight = flightTimeSec ?? 0.72;
@@ -381,7 +404,7 @@ export class FireworkAudio implements FireworkAudioEvents {
     if (!this.ctx || !this.pinkNoise || !this.whiteNoise) return;
 
     const ctx = this.ctx;
-    const delay = computeDelay(dist3D);
+    const delay = this.scheduledDelay(dist3D);
     const t0 = ctx.currentTime + delay;
     const distAtten = Math.max(0.55, Math.min(1.15, 66 / Math.max(dist3D, 35)));
     const scale = Math.max(0.75, Math.min(1.45, weight)) * distAtten;
