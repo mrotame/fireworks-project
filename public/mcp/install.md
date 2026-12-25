@@ -73,10 +73,14 @@ http://127.0.0.1:47822/mcp
 
 ## Boas Práticas ao Criar Shows com o PyroLab MCP
 
-- **Fluxo universal em arquivo `.fw` (100% offline)**:
-  - Antes de chamar `save_fw_show`, **sempre pergunte ao usuário** em qual pasta e com qual nome `.fw` ele deseja salvar.
-  - O MCP só aceita extensão `.fw` e nunca sobrescreve um arquivo existente sem `overwrite: true` confirmado pelo usuário.
-  - O usuário pode abrir o `.fw` clicando em **Abrir .fw** ou arrastando o arquivo diretamente sobre a janela do PyroLab.
+- **Fluxo universal em arquivo `.fw`/`.fwc` (100% offline)**:
+  - Antes de chamar `save_fw_show`, **sempre pergunte ao usuário** em qual pasta e com qual nome ele deseja salvar, e qual formato: `.fw` (leve — metadados sem áudio) ou `.fwc` (completo/autocontido — preserva as músicas do show).
+  - O MCP só aceita as extensões `.fw` e `.fwc` e nunca sobrescreve um arquivo existente sem `overwrite: true` confirmado pelo usuário.
+  - O usuário pode abrir o show clicando em **Arquivo ▾ → Abrir existente…** ou arrastando o arquivo (`.fw` ou `.fwc`) diretamente sobre a janela do PyroLab.
+- **Música no show (`manage_audio`)**:
+  - Importe faixas de um caminho no servidor MCP com `manage_audio` (`action: "import_asset"`) — a duração é medida offline pelos parsers estruturais, nunca informada pelo agente.
+  - Crie uma camada de áudio com `manage_layer` (`action: "create"`, `kind: "audio"`) e posicione blocos com trims (`add_cue`, `move_cue`, `resize_trim`, `remove_cue`).
+  - Para o arquivo final preservar o áudio, salve como `.fwc`; o `.fw` leve não embute músicas.
 - **Sincronização ao vivo opcional (`127.0.0.1`)**:
   - Chame `get_live_bridge_status` para obter o código curto de pareamento (6 caracteres) e o link pronto de conexão local.
   - O usuário clica no botão discreto **MCP** na barra superior do PyroLab e informa o código para conectar.

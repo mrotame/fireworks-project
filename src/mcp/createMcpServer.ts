@@ -146,7 +146,7 @@ export function createPyroLabMcpServer(
                 '2. Crie o projeto com create_show definindo título, duração, cenário ("black" ou "night-beach"), launchDepthCm opcional (escala 1:10 em cm: 250..100000) e camadas temáticas claras (ex.: Abertura, Ato Principal, Respiro, Gran Finale).',
                 '3. Componha os atos combinando compose_choreography (salvo, fan, wave, symmetric_pair, rhythm, finale — podendo definir layerLaunchDepthCm por ato para múltiplos planos de profundidade!) e add_cues (usando burstTime para explosões sincronizadas e customAfterglowSec para efeitos dramáticos em câmera lenta).',
                 '4. Execute inspect_show e diagnose_show para revisar equilíbrio horizontal, lacunas, acúmulos e silêncio final; ajuste o que melhorar a coreografia.',
-                '5. Se o usuário estiver com a aba conectada ao vivo, use sync_to_browser; para salvar em arquivo .fw, SEMPRE pergunte primeiro em qual pasta/nome o usuário deseja salvar antes de chamar save_fw_show.',
+                '5. Se o usuário estiver com a aba conectada ao vivo, use sync_to_browser; para salvar em arquivo .fw (leve) ou .fwc (completo, preserva músicas), SEMPRE pergunte primeiro em qual pasta/nome e qual formato o usuário deseja antes de chamar save_fw_show.',
               ]
                 .filter((line) => line !== undefined)
                 .join('\n'),
