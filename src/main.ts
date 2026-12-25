@@ -3373,7 +3373,8 @@ let lastTime = performance.now();
 
 function animate(now: number): void {
   requestAnimationFrame(animate);
-  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  const rawDt = (now - lastTime) / 1000;
+  const dt = Math.min(rawDt, 0.05);
   lastTime = now;
 
   if (appMode === 'play-show' && escGuard.tick(now)) {
@@ -3383,11 +3384,16 @@ function animate(now: number): void {
   if (appMode === 'sandbox') {
     engine.update(dt);
   } else if (appMode === 'play-show') {
-    // Fixed-timestep deterministic lockstep for 100% reproducible Play Show
-    simAccumulator += dt;
+    // Master clock: the timeline derives from the REAL monotonic clock (same
+    // domain as the audio hardware clock), so frame drops never desync visual
+    // from music. The fixed-step accumulator only catches the SIMULATION up —
+    // capped at 0.5s of real dt (tab-suspend guard) and a 40-step catch-up
+    // budget, so a slow frame drains the backlog instead of accumulating drift.
+    playback.syncToWallTime(now);
+    simAccumulator += Math.min(rawDt, 0.5);
     let stepped = false;
     let guard = 0;
-    while (simAccumulator >= FIXED_SIM_DT && guard < 6) {
+    while (simAccumulator >= FIXED_SIM_DT && guard < 40) {
       simAccumulator -= FIXED_SIM_DT;
       engine.stepSimulation(FIXED_SIM_DT, false);
       if (playback.isRunning()) {
@@ -3403,10 +3409,11 @@ function animate(now: number): void {
     // Builder mode: advance simulation ONLY while Play Preview is actively playing.
     // When paused or stopped (editing), engine & uTime stay completely frozen!
     if (playback.getState() === 'playing') {
-      simAccumulator += dt;
+      playback.syncToWallTime(now);
+      simAccumulator += Math.min(rawDt, 0.5);
       let stepped = false;
       let guard = 0;
-      while (simAccumulator >= FIXED_SIM_DT && guard < 6) {
+      while (simAccumulator >= FIXED_SIM_DT && guard < 40) {
         simAccumulator -= FIXED_SIM_DT;
         engine.stepSimulation(FIXED_SIM_DT, false);
         playback.step(FIXED_SIM_DT, () => engine.isIdle());

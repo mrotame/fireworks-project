@@ -216,4 +216,85 @@ describe('ShowPlayback', () => {
     expect(pb.getState()).toBe('playing');
     expect(fired).toEqual(['c0', 'c1', 'c2', 'c3', 'c0']);
   });
+
+  describe('master wall clock (syncToWallTime)', () => {
+    it('tracks the real clock exactly under heavy frame drops (no drift)', () => {
+      const project = buildProjectWithCues(false);
+      const fired: Array<{ id: string; at: number }> = [];
+      const pb = new ShowPlayback({
+        onFireCue: (cue) => fired.push({ id: cue.id, at: pb.getCurrentTime() }),
+      });
+
+      expect(pb.startPreview(project, 0)).toBe(true);
+      // Anchor at t=0ms, then simulate 200ms frames (5 FPS — the Play Show FPS-drop case).
+      let now = 1000;
+      pb.syncToWallTime(now); // anchors: base = currentTimeSec (0)
+      for (let i = 0; i < 24; i++) {
+        now += 200;
+        pb.syncToWallTime(now);
+        pb.step(0.2, () => true); // large dt must NEVER be added on top
+      }
+      // 4.8s of wall time elapsed -> timeline must read 4.8s (old code: ~2.4s).
+      expect(pb.getCurrentTime()).toBeCloseTo(4.8, 6);
+      for (const f of fired) {
+        const cue = project.cues.find((c) => c.id === f.id)!;
+        expect(Math.abs(f.at - cue.startTime)).toBeLessThanOrEqual(0.25);
+      }
+    });
+
+    it('step() alone does not advance time while the wall clock is active', () => {
+      const project = buildProjectWithCues(false);
+      const pb = new ShowPlayback({ onFireCue: () => {} });
+      pb.startPreview(project, 0);
+      pb.syncToWallTime(5000); // anchor
+      pb.step(0.2, () => true);
+      expect(pb.getCurrentTime()).toBe(0); // only the clock moves timeSec
+    });
+
+    it('pause/resume re-anchors without jumping the playhead', () => {
+      const project = buildProjectWithCues(false);
+      const pb = new ShowPlayback({ onFireCue: () => {} });
+      pb.startPreview(project, 0);
+      pb.syncToWallTime(1000);
+      pb.syncToWallTime(3000); // t = 2.0s
+      expect(pb.getCurrentTime()).toBeCloseTo(2.0, 6);
+
+      pb.pause();
+      // Wall keeps running while paused; syncToWallTime must ignore it.
+      pb.syncToWallTime(9000);
+      expect(pb.getCurrentTime()).toBeCloseTo(2.0, 6);
+
+      pb.resume();
+      pb.syncToWallTime(9500); // re-anchor at 2.0s
+      pb.syncToWallTime(10500); // +1.0s
+      expect(pb.getCurrentTime()).toBeCloseTo(3.0, 6);
+    });
+
+    it('seek while playing re-anchors from the seeked position', () => {
+      const project = buildProjectWithCues(false);
+      const pb = new ShowPlayback({ onFireCue: () => {} });
+      pb.startPreview(project, 0);
+      pb.syncToWallTime(1000);
+      pb.seekPreview(4.0, project);
+      pb.syncToWallTime(2000); // anchor at 4.0s
+      pb.syncToWallTime(2500); // +0.5s
+      expect(pb.getCurrentTime()).toBeCloseTo(4.5, 6);
+    });
+
+    it('loop restart re-anchors at 0.0s', () => {
+      const project = buildProjectWithCues(true);
+      const pb = new ShowPlayback({ onFireCue: () => {} });
+      pb.startPlayShow(project);
+      // All cues fire by ~2.55s; engine idle => waiting-loop-delay for 3.0s;
+      // restart lands ~5.65s in. 130 steps (6.5s) stops just after restart.
+      for (let i = 0; i < 130; i++) pb.step(0.05, () => true);
+      expect(pb.getState()).toBe('playing'); // restarted at 0
+      const anchoredAt = pb.getCurrentTime();
+      expect(anchoredAt).toBeGreaterThan(0);
+      // Wall clock must re-anchor FROM the restarted position (no legacy jump).
+      pb.syncToWallTime(7000);
+      pb.syncToWallTime(8000);
+      expect(pb.getCurrentTime()).toBeCloseTo(anchoredAt + 1.0, 6);
+    });
+  });
 });

@@ -118,6 +118,11 @@ export class ShowPlayback {
   private effectiveEndSec = 30;
   private loopShow = false;
   private clearDelaySec = 0;
+  /** Master-clock mode: when active, currentTimeSec is derived from an external
+   * monotonic clock via syncToWallTime() instead of accumulating frame deltas. */
+  private wallClockActive = false;
+  private wallAnchorMs = 0;
+  private wallBaseSec = 0;
   private readonly callbacks: ShowPlaybackCallbacks;
 
   constructor(callbacks: ShowPlaybackCallbacks) {
@@ -185,6 +190,33 @@ export class ShowPlayback {
     return end;
   }
 
+  /**
+   * Master clock (regra: NUNCA derivar timeSec de dt acumulado). Quando o modo
+   * wall-clock está ativo, `currentTimeSec = wallBaseSec + (nowMs - anchor)/1000`
+   * — derives from the real monotonic clock, so frame drops never desync the
+   * timeline from the audio hardware clock. Re-anchors on start/resume/seek.
+   */
+  public syncToWallTime(nowMs: number): void {
+    if (this.state !== 'playing') return;
+    if (!this.wallClockActive) {
+      // First call after start/resume/seek/loop-restart: anchor on the CURRENT
+      // timeline position so switching clocks never jumps the playhead.
+      this.wallClockActive = true;
+      this.wallAnchorMs = nowMs;
+      this.wallBaseSec = this.currentTimeSec;
+      return;
+    }
+    this.currentTimeSec = Math.max(
+      0,
+      this.wallBaseSec + (nowMs - this.wallAnchorMs) / 1000
+    );
+  }
+
+  private releaseWallClock(): void {
+    // Next syncToWallTime() re-anchors from the current position.
+    this.wallClockActive = false;
+  }
+
   public startPreview(project: ShowProject, fromSec = 0): boolean {
     const activeCues = this.prepareSortedCues(project);
     const activeAudio = getVisibleAudioCues(project);
@@ -210,6 +242,7 @@ export class ShowPlayback {
       this.nextCueIndex++;
     }
 
+    this.releaseWallClock();
     this.setState('playing');
     this.fireDueCues();
     this.syncAudioBlocks(this.currentTimeSec);
@@ -234,6 +267,7 @@ export class ShowPlayback {
     this.activeAudioIds.clear();
     this.nextCueIndex = 0;
 
+    this.releaseWallClock();
     this.setState('playing');
     this.fireDueCues();
     this.syncAudioBlocks(0);
@@ -262,6 +296,7 @@ export class ShowPlayback {
         this.nextCueIndex++;
       }
     }
+    this.releaseWallClock();
     this.setState('playing');
     this.syncAudioBlocks(this.currentTimeSec);
   }
@@ -283,6 +318,7 @@ export class ShowPlayback {
     ) {
       this.nextCueIndex++;
     }
+    this.releaseWallClock();
     this.stopAllAudioBlocks();
     if (this.state === 'playing') {
       this.syncAudioBlocks(clamped);
@@ -328,7 +364,11 @@ export class ShowPlayback {
     const safeDt = Math.max(0, Math.min(dt, 0.1));
 
     if (this.state === 'playing') {
-      this.currentTimeSec += safeDt;
+      // Master clock: when syncToWallTime() drives timeSec, frame deltas must
+      // NEVER be added on top — they would double-count real time.
+      if (!this.wallClockActive) {
+        this.currentTimeSec += safeDt;
+      }
       this.fireDueCues();
       this.syncAudioBlocks(this.currentTimeSec);
       this.callbacks.onTimeUpdate?.(this.currentTimeSec);
@@ -376,6 +416,7 @@ export class ShowPlayback {
         this.currentTimeSec = 0;
         this.nextCueIndex = 0;
         this.activeAudioIds.clear();
+        this.releaseWallClock();
         this.setState('playing');
         this.callbacks.onLoopRestart?.();
         this.fireDueCues();
