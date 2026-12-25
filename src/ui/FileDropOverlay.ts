@@ -29,7 +29,7 @@ export class FileDropOverlay {
             <line x1="12" y1="3" x2="12" y2="15"/>
           </svg>
         </div>
-        <div class="file-drop-title">Solte o arquivo .fw para abrir o show</div>
+        <div class="file-drop-title">Solte o arquivo .fw ou .fwc para abrir o show</div>
         <div class="file-drop-sub">Carregamento 100% local no navegador</div>
       </div>
     `;
@@ -93,7 +93,9 @@ export class FileDropOverlay {
       if (!files || files.length === 0) return;
 
       const file = files[0];
-      if (!file.name.toLowerCase().endsWith('.fw')) {
+      const lowerName = file.name.toLowerCase();
+      // Feature 016 (FR-009): both save formats are droppable — .fw AND .fwc.
+      if (!lowerName.endsWith('.fw') && !lowerName.endsWith('.fwc')) {
         this.callbacks.onRejectInvalidFile(file.name);
         return;
       }

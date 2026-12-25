@@ -7,14 +7,18 @@ Usage: python3 mcp-stdio-smoke.py [--mjs PATH] [--node PATH] [--expect-tools N]
   --expect-tools  assert tools/list length (e.g. 18)
 
 Verifies: handshake, tool count + names, one live duplicate_layer call against
-the default session (exercises the strict guard path) and feature 015 burst-depth
-live calls (set → refuse out-of-range → reset to automatic). Exits non-zero on failure.
+the default session (exercises the strict guard path), feature 015 burst-depth
+live calls (set → refuse out-of-range → reset to automatic) and a live
+manage_audio import_asset/delete_asset round-trip over a temporary WAV file
+(exercises the offline duration parser). Exits non-zero on failure.
 """
 import argparse
 import json
 import os
 import subprocess
 import sys
+import tempfile
+import wave
 
 
 def main() -> int:
@@ -113,6 +117,39 @@ def main() -> int:
         burst6 = payload6.get('burstDepth') or {}
         assert burst6.get('mode') == 'auto', f'unexpected burstDepth after reset: {burst6}'
         print('burstDepthCm null reset OK:', burst6)
+
+        # Feature 016 — live manage_audio round-trip: import a temporary WAV
+        # (duration MUST be measured offline by the parser, never sent by us),
+        # then delete the asset to keep the session net-zero.
+        tmpdir = tempfile.mkdtemp(prefix='pyrolab-smoke-')
+        wav_path = os.path.join(tmpdir, 'smoke-trilha.wav')
+        with wave.open(wav_path, 'wb') as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(b'\x00\x00' * 4000)  # 0.5 s of silence @ 8 kHz mono
+        send({'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call',
+              'params': {'name': 'manage_audio',
+                         'arguments': {'action': 'import_asset', 'filePath': wav_path}}})
+        res7 = recv(7)['result']
+        assert res7.get('isError') is not True, f'manage_audio import failed: {res7}'
+        payload7 = json.loads(res7['content'][0]['text'])
+        asset7 = payload7.get('asset') or {}
+        assert abs(asset7.get('durationSec', -1) - 0.5) < 1e-6, \
+            f'unexpected offline durationSec: {asset7}'
+        print('manage_audio import_asset live call OK:', asset7.get('name'),
+              asset7.get('durationSec'), 's')
+
+        send({'jsonrpc': '2.0', 'id': 8, 'method': 'tools/call',
+              'params': {'name': 'manage_audio',
+                         'arguments': {'action': 'delete_asset',
+                                       'assetId': asset7.get('id')}}})
+        res8 = recv(8)['result']
+        assert res8.get('isError') is not True, f'manage_audio delete failed: {res8}'
+        payload8 = json.loads(res8['content'][0]['text'])
+        assert payload8.get('deletedAssetId') == asset7.get('id'), \
+            f'unexpected deletedAssetId: {payload8}'
+        print('manage_audio delete_asset live call OK (net-zero):', payload8.get('deletedAssetId'))
     finally:
         proc.terminate()
 

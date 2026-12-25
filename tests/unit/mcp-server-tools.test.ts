@@ -10,6 +10,7 @@ import { LiveBridgeServer } from '../../src/mcp/LiveBridgeServer';
 import { McpShowSession } from '../../src/mcp/ShowSession';
 import { computeCrc32, decodeFwFile, encodeFwFile } from '../../src/show/FwFormat';
 import { resolveCueTiming } from '../../src/show/FireworkTiming';
+import { SHOW_LIMITS } from '../../src/show/ShowTypes';
 import { ShowStore } from '../../src/show/ShowStore';
 
 function parseToolJson(result: Awaited<ReturnType<Client['callTool']>>): Record<string, unknown> {
@@ -1282,7 +1283,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
 
   it('supports structural audio layers while refusing fireworks content and launch depth (feature 014 / T027)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(18);
+    expect(tools.tools).toHaveLength(19);
 
     await client.callTool({
       name: 'create_show',
@@ -1347,9 +1348,9 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(inspected.layers.find((l) => l.id === dupLayer.id)?.kind).toBe('audio');
   });
 
-  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (18 tools)', async () => {
+  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (19 tools)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(18);
+    expect(tools.tools).toHaveLength(19);
 
     // 1. Catalog exposes both new ranges alongside launchDepthCm
     const catalog = parseToolJson(
@@ -1543,4 +1544,519 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
       reopenedShow.layers.find((l) => l.id === l2Id)?.burstDepth
     ).toMatchObject({ source: 'layer', effectiveCm: 3200 });
   });
+
+  // -------------------------------------------------------------------------
+  // Feature 016 (US5 — T024 RED): tool `manage_audio` — full audio editing
+  // parity via MCP. These tests MUST FAIL until T029a/T029b register the tool
+  // and its handlers (contracts/mcp-audio-parity.md §4.1–§4.5, §7).
+  // -------------------------------------------------------------------------
+
+  /** PCM mono 16-bit WAV @ sampleRate; durationSec = dataBytes / (sampleRate * 2). */
+  function t024Wav(dataBytes: number, sampleRate = 8000): Uint8Array {
+    const byteRate = sampleRate * 2;
+    const fmt = t024Cat(
+      t024U16(1),
+      t024U16(1),
+      t024U32(sampleRate),
+      t024U32(byteRate),
+      t024U16(2),
+      t024U16(16)
+    );
+    const body = t024Cat(
+      t024Enc.encode('fmt '),
+      t024U32(fmt.length),
+      fmt,
+      t024Enc.encode('data'),
+      t024U32(dataBytes),
+      new Uint8Array(dataBytes)
+    );
+    return t024Cat(
+      t024Enc.encode('RIFF'),
+      t024U32(4 + body.length),
+      t024Enc.encode('WAVE'),
+      body
+    );
+  }
+
+  /** Ogg/Opus stream: BOS identification page (preSkip) + final granule page. */
+  function t024OpusOgg(granule: number, preSkip = 312): Uint8Array {
+    const opusHead = t024Cat(
+      t024Enc.encode('OpusHead'),
+      new Uint8Array([1, 2]),
+      t024U16(preSkip),
+      t024U32(48000),
+      t024U16(0),
+      new Uint8Array([0])
+    );
+    const page = (htype: number, gran: number, seq: number, packet: Uint8Array): Uint8Array => {
+      const segs = packet.length <= 255 ? [packet.length] : [255, packet.length - 255];
+      return t024Cat(
+        t024Enc.encode('OggS'),
+        new Uint8Array([0, htype]),
+        t024U32(gran % 2 ** 32),
+        t024U32(Math.floor(gran / 2 ** 32)),
+        t024U32(1),
+        t024U32(seq),
+        t024U32(0),
+        new Uint8Array([segs.length]),
+        Uint8Array.from(segs),
+        packet
+      );
+    };
+    return t024Cat(
+      page(0x02, 0, 0, opusHead),
+      page(0x04, granule, 1, new Uint8Array(2))
+    );
+  }
+
+  /** Raw ADTS AAC-LC @ 44100 Hz: `frames` × 1024 samples (durationSec = frames * 1024 / 44100). */
+  function t024Adts(frames: number): Uint8Array {
+    const payloadBytes = 32;
+    const frameLength = 7 + payloadBytes; // protection_absent = 1 → no CRC bytes
+    const bits: number[] = [
+      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // syncword (12 bits)
+      0, // ID: MPEG-4
+      0, 0, // layer
+      1, // protection_absent
+      0, 1, // profile: AAC-LC
+      0, 1, 0, 0, // freq index 4 (44100 Hz)
+      0, // private
+      0, 0, 1, // channel configuration: mono
+      0, 0, 0, 0, // original/copying + home + copyright ids
+      (frameLength >> 12) & 1, (frameLength >> 11) & 1, (frameLength >> 10) & 1,
+      (frameLength >> 9) & 1, (frameLength >> 8) & 1, (frameLength >> 7) & 1,
+      (frameLength >> 6) & 1, (frameLength >> 5) & 1, (frameLength >> 4) & 1,
+      (frameLength >> 3) & 1, (frameLength >> 2) & 1, (frameLength >> 1) & 1,
+      frameLength & 1, // aac_frame_length (13 bits)
+      ...new Array(11).fill(0), // adts_buffer_fullness
+      0, 0, // number_of_frames
+    ];
+    const padded = [...bits];
+    while (padded.length % 8 !== 0) padded.push(0);
+    const header = new Uint8Array(padded.length / 8);
+    for (let i = 0; i < padded.length; i += 1) {
+      header[i >> 3] |= padded[i] << (7 - (i & 7));
+    }
+    const frame = t024Cat(header, new Uint8Array(payloadBytes));
+    return t024Cat(...Array.from({ length: frames }, () => frame));
+  }
+
+  async function t024WriteAudioFile(name: string, bytes: Uint8Array): Promise<string> {
+    const filePath = path.join(tmpDir, name);
+    await fs.writeFile(filePath, Buffer.from(bytes));
+    return filePath;
+  }
+
+  async function t024Call(
+    args: Record<string, unknown>
+  ): Promise<Awaited<ReturnType<Client['callTool']>>> {
+    return client.callTool({ name: 'manage_audio', arguments: args });
+  }
+
+  /** Creates an audio layer via manage_layer and returns its id + track ids. */
+  async function t024CreateAudioLayer(): Promise<{ layerId: string; trackIds: string[] }> {
+    const created = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: { action: 'create', name: 'Trilha T024', kind: 'audio' },
+      })
+    );
+    const layer = created.layer as { id: string };
+    const insp = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const found = (
+      insp.layers as Array<{ id: string; tracks: Array<{ id: string }> }>
+    ).find((l) => l.id === layer.id)!;
+    return { layerId: layer.id, trackIds: found.tracks.map((t) => t.id) };
+  }
+
+  it('Feature 016 (T024): registers manage_audio without any duration parameter and exposes the catalog audio section', async () => {
+    const tools = await client.listTools();
+    const manageAudio = tools.tools.find((t) => t.name === 'manage_audio');
+    expect(manageAudio).toBeDefined();
+    // Duração só via parser offline — o schema NÃO aceita valor do agente.
+    expect(JSON.stringify(manageAudio!.inputSchema)).not.toContain('durationSec');
+
+    const catalog = parseToolJson(
+      await client.callTool({ name: 'get_pyrolab_catalog', arguments: {} })
+    );
+    const audio = catalog.audio as {
+      formats: string[];
+      minBlockSec: number;
+      conflictPolicies: string[];
+    };
+    expect(audio).toBeDefined();
+    expect(audio.formats).toEqual(
+      expect.arrayContaining(['mp3', 'wav', 'ogg', 'm4a', 'flac'])
+    );
+    // Seção cita as extensões extras mapeadas (.opus→ogg, .aac→m4a).
+    expect(JSON.stringify(audio)).toContain('opus');
+    expect(JSON.stringify(audio)).toContain('aac');
+    expect(audio.minBlockSec).toBe(SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC);
+    expect(audio.conflictPolicies).toEqual(
+      expect.arrayContaining(['copy', 'replace', 'reject'])
+    );
+  });
+
+  it('Feature 016 (T024): import_asset reads by path with OFFLINE-parsed duration and inspect exposes hasContent/audioCues', async () => {
+    await client.callTool({ name: 'create_show', arguments: {} });
+    // WAV 8 kHz mono 16-bit, 32000 bytes ⇒ exatamente 2.0 s pelo parser offline.
+    const wavPath = await t024WriteAudioFile('trilha.wav', t024Wav(32000));
+
+    const imported = parseToolJson(await t024Call({ action: 'import_asset', filePath: wavPath }));
+    expect(typeof imported.revision).toBe('number');
+    const asset = imported.asset as {
+      id: string;
+      name: string;
+      format: string;
+      durationSec: number;
+    };
+    expect(asset.name).toBe('trilha.wav');
+    expect(asset.format).toBe('wav');
+    expect(asset.durationSec).toBeCloseTo(2, 6);
+
+    // Camada de áudio + bloco com trims ⇒ inspect_show expõe tudo para o agente.
+    const { layerId, trackIds } = await t024CreateAudioLayer();
+    const added = parseToolJson(
+      await t024Call({
+        action: 'add_cue',
+        trackId: trackIds[0],
+        assetId: asset.id,
+        startTime: 1.5,
+        trimStartSec: 0.25,
+        trimEndSec: 1.75,
+      })
+    );
+    const cue = added.cue as {
+      id: string;
+      trackId: string;
+      assetId: string;
+      startTime: number;
+    };
+    expect(cue.trackId).toBe(trackIds[0]);
+    expect(cue.assetId).toBe(asset.id);
+    expect(layerId).toBeTruthy();
+
+    const inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    expect(inspected.audioAssetCount).toBe(1);
+    const audioAssets = inspected.audioAssets as Array<{
+      id: string;
+      name: string;
+      hasContent: boolean;
+    }>;
+    expect(audioAssets[0]).toMatchObject({ id: asset.id, name: 'trilha.wav', hasContent: true });
+
+    const audioCues = inspected.audioCues as Array<{
+      id: string;
+      trackId: string;
+      assetId: string;
+      startTime: number;
+      trimStartSec: number;
+      trimEndSec: number;
+      durationSec: number;
+    }>;
+    expect(audioCues).toHaveLength(1);
+    expect(audioCues[0]).toMatchObject({
+      id: cue.id,
+      trackId: trackIds[0],
+      assetId: asset.id,
+      startTime: 1.5,
+      trimStartSec: 0.25,
+      trimEndSec: 1.75,
+    });
+    expect(audioCues[0].durationSec).toBeCloseTo(1.5, 6); // trecho usado no eixo global
+  });
+
+  it('Feature 016 (T024): import_asset maps .opus→ogg and .aac→m4a via detectAudioFile', async () => {
+    await client.callTool({ name: 'create_show', arguments: {} });
+
+    // .opus ⇒ OGG/Opus válido: granule 96312 − preSkip 312 @ 48 kHz = exatamente 2.0 s.
+    const opusPath = await t024WriteAudioFile('intro.opus', t024OpusOgg(48000 * 2 + 312));
+    const opusImported = parseToolJson(await t024Call({ action: 'import_asset', filePath: opusPath }));
+    const opusAsset = opusImported.asset as { name: string; format: string; durationSec: number };
+    expect(opusAsset.name).toBe('intro.opus');
+    expect(opusAsset.format).toBe('ogg');
+    expect(opusAsset.durationSec).toBeCloseTo(2, 3);
+
+    // .aac ⇒ ADTS válido: 20 frames × 1024 / 44100 ≈ 0.4648 s.
+    const aacPath = await t024WriteAudioFile('trecho.aac', t024Adts(20));
+    const aacImported = parseToolJson(await t024Call({ action: 'import_asset', filePath: aacPath }));
+    const aacAsset = aacImported.asset as { name: string; format: string; durationSec: number };
+    expect(aacAsset.name).toBe('trecho.aac');
+    expect(aacAsset.format).toBe('m4a');
+    expect(aacAsset.durationSec).toBeCloseTo((20 * 1024) / 44100, 3);
+  });
+
+  it('Feature 016 (T024): onNameConflict copy/replace/reject mirrors the UI dialog (copy-on-write with clamped trims)', async () => {
+    await client.callTool({ name: 'create_show', arguments: {} });
+    const wavPath = await t024WriteAudioFile('trilha.wav', t024Wav(32000)); // 2.0 s
+
+    const first = parseToolJson(await t024Call({ action: 'import_asset', filePath: wavPath }));
+    const assetId = (first.asset as { id: string }).id;
+
+    // copy (default): segundo import do MESMO nome ⇒ "<base> cópia 2.<ext>".
+    const copied = parseToolJson(await t024Call({ action: 'import_asset', filePath: wavPath }));
+    expect((copied.asset as { name: string }).name).toBe('trilha cópia 2.wav');
+    expect((copied.asset as { id: string }).id).not.toBe(assetId);
+
+    // Bloco referenciando o original com trims [0.5, 1.5] antes do replace.
+    const { trackIds } = await t024CreateAudioLayer();
+    await t024Call({
+      action: 'add_cue',
+      trackId: trackIds[0],
+      assetId,
+      startTime: 0,
+      trimStartSec: 0.5,
+      trimEndSec: 1.5,
+    });
+
+    // replace: conteúdo trocado copy-on-write MESMO id; trims clampados à nova duração.
+    await t024WriteAudioFile('trilha.wav', t024Wav(16000)); // agora 1.0 s
+    const replaced = parseToolJson(
+      await t024Call({ action: 'import_asset', filePath: wavPath, onNameConflict: 'replace' })
+    );
+    const replacedAsset = replaced.asset as { id: string; name: string; durationSec: number };
+    expect(replacedAsset.id).toBe(assetId); // identidade preservada (copy-on-write)
+    expect(replacedAsset.name).toBe('trilha.wav');
+    expect(replacedAsset.durationSec).toBeCloseTo(1, 6);
+
+    const inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const audioCues = inspected.audioCues as Array<{ trimEndSec: number }>;
+    expect(audioCues[0].trimEndSec).toBeLessThanOrEqual(1 + 1e-9); // clamp FR-017
+
+    // reject: erro acionável citando o nome em conflito.
+    const rejected = await t024Call({
+      action: 'import_asset',
+      filePath: wavPath,
+      onNameConflict: 'reject',
+    });
+    expect(rejected.isError).toBe(true);
+    expect(JSON.stringify(parseToolJson(rejected))).toContain('trilha.wav');
+  });
+
+  it('Feature 016 (T024): refuses out-of-allowlist extensions and corrupted/empty audio files with structured pt-BR errors', async () => {
+    await client.callTool({ name: 'create_show', arguments: {} });
+
+    // Fora da allowlist ⇒ recusa citando os formatos suportados.
+    const txtPath = await t024WriteAudioFile('notas.txt', t024Enc.encode('apenas texto'));
+    const badExt = await t024Call({ action: 'import_asset', filePath: txtPath });
+    expect(badExt.isError).toBe(true);
+    const badExtJson = JSON.stringify(parseToolJson(badExt));
+    expect(badExtJson).toMatch(/suportado|MP3|WAV/i);
+
+    // WAV corrompido (não-RIFF) ⇒ erro de decodificação/estrutura.
+    const corruptPath = await t024WriteAudioFile('ruim.wav', t024Enc.encode('isso não é RIFF'));
+    const corrupt = await t024Call({ action: 'import_asset', filePath: corruptPath });
+    expect(corrupt.isError).toBe(true);
+    expect(JSON.stringify(parseToolJson(corrupt))).toMatch(/corrompid|inválid|decodific|estrutura/i);
+
+    // Arquivo vazio ⇒ recusa atômica.
+    const emptyPath = await t024WriteAudioFile('vazio.wav', new Uint8Array(0));
+    const empty = await t024Call({ action: 'import_asset', filePath: emptyPath });
+    expect(empty.isError).toBe(true);
+
+    // Nada foi importado (recusas são atômicas).
+    const inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    expect(inspected.audioAssetCount).toBe(0);
+  });
+
+  it('Feature 016 (T024): delete_asset cascades blocks in one undo entry and reports ASSET_NOT_FOUND for unknown ids', async () => {
+    await client.callTool({ name: 'create_show', arguments: {} });
+    const wavPath = await t024WriteAudioFile('trilha.wav', t024Wav(32000));
+    const imported = parseToolJson(await t024Call({ action: 'import_asset', filePath: wavPath }));
+    const assetId = (imported.asset as { id: string }).id;
+
+    const { trackIds } = await t024CreateAudioLayer();
+    // Blocos de 4 s (trim padrão) em 0 e 5 ⇒ sem sobreposição ([0,4] e [5,9]).
+    for (const startTime of [0, 5]) {
+      await t024Call({ action: 'add_cue', trackId: trackIds[0], assetId, startTime });
+    }
+    let inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    expect(inspected.audioCueCount).toBe(2);
+
+    // Desconhecido ⇒ ASSET_NOT_FOUND com sugestão de inspect_show.
+    const missing = await t024Call({ action: 'delete_asset', assetId: 'audio-ghost' });
+    expect(missing.isError).toBe(true);
+    const missingJson = JSON.stringify(parseToolJson(missing));
+    expect(missingJson).toContain('ASSET_NOT_FOUND');
+    expect(missingJson).toContain('inspect_show');
+
+    // Cascata FR-014: asset + blocos referenciados somem juntos.
+    await t024Call({ action: 'delete_asset', assetId });
+    inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    expect(inspected.audioAssetCount).toBe(0);
+    expect(inspected.audioCueCount).toBe(0);
+
+    // remove_cue desconhecido ⇒ erro acionável.
+    const ghostCue = await t024Call({ action: 'remove_cue', cueId: 'acue-ghost' });
+    expect(ghostCue.isError).toBe(true);
+  });
+
+  it('Feature 016 (T024): add_cue enforces audio-layer tracks and exclusive occupancy (TRACK_OVERLAP); move_cue reports moved/snapped/blocked honestly', async () => {
+    await client.callTool({ name: 'create_show', arguments: {} });
+    const wavPath = await t024WriteAudioFile('trilha-longa.wav', t024Wav(64000)); // 4.0 s
+    const imported = parseToolJson(await t024Call({ action: 'import_asset', filePath: wavPath }));
+    const assetId = (imported.asset as { id: string }).id;
+
+    // Camada errada (faixa de fogos) ⇒ recusa citando camada/faixa de áudio.
+    const fwInspect = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    const fwTrackId = (
+      fwInspect.layers as Array<{ id: string; kind?: string; tracks: Array<{ id: string }> }>
+    )[0].tracks[0].id;
+    const wrongLayer = await t024Call({
+      action: 'add_cue',
+      trackId: fwTrackId,
+      assetId,
+      startTime: 1,
+    });
+    expect(wrongLayer.isError).toBe(true);
+    expect(JSON.stringify(parseToolJson(wrongLayer))).toMatch(/áudio/i);
+
+    const { trackIds } = await t024CreateAudioLayer();
+    const trackId = trackIds[0];
+
+    // Ocupação exclusiva: X[0,1], Y[1,2], Z[2,3] contíguos são aceitos; sobreposição não.
+    for (const startTime of [0, 1, 2]) {
+      const res = await t024Call({
+        action: 'add_cue',
+        trackId,
+        assetId,
+        startTime,
+        trimStartSec: 0,
+        trimEndSec: 1,
+      });
+      expect(res.isError).toBeFalsy();
+    }
+    const overlapping = await t024Call({
+      action: 'add_cue',
+      trackId,
+      assetId,
+      startTime: 0.5,
+      trimStartSec: 0,
+      trimEndSec: 1,
+    });
+    expect(overlapping.isError).toBe(true);
+    expect(parseToolJson(overlapping).code).toBe('TRACK_OVERLAP');
+
+    // A em 20 s com trecho usado de EXATAMENTE 1 s ([20,21]) para os testes
+    // de movimento — o clamp-distance do snap é dur + 0.05 = 1.05 s.
+    const aAdded = parseToolJson(
+      await t024Call({
+        action: 'add_cue',
+        trackId,
+        assetId,
+        startTime: 20,
+        trimStartSec: 0,
+        trimEndSec: 1,
+      })
+    );
+    const cueAId = (aAdded.cue as { id: string }).id;
+
+    // MIN_AUDIO_BLOCK_SEC no resize_trim: trecho de 0.05 s é expandido para o mínimo.
+    const tinyResize = parseToolJson(
+      await t024Call({ action: 'resize_trim', cueId: cueAId, trimStartSec: 0.5, trimEndSec: 0.55 })
+    );
+    const tinyCue = tinyResize.cue as { trimStartSec: number; trimEndSec: number };
+    expect(tinyCue.trimEndSec - tinyCue.trimStartSec).toBeGreaterThanOrEqual(
+      SHOW_LIMITS.MIN_AUDIO_BLOCK_SEC - 1e-9
+    );
+    // Restaura [0,1] (trecho de 1 s) para os cálculos de movimento abaixo.
+    await t024Call({ action: 'resize_trim', cueId: cueAId, trimStartSec: 0, trimEndSec: 1 });
+
+    // Bloqueado: desired 1.5 com A[*,1s] colide com Y[1,2]/Z[2,3]; os flush
+    // candidates (leftFlush < 0 ou sobrepostos; rightFlush=3 a dist 1.5 > 1.05)
+    // ficam todos inválidos ou fora da distância de snap ⇒ cue fica em 20.
+    const blocked = parseToolJson(
+      await t024Call({ action: 'move_cue', cueId: cueAId, targetTrackId: trackId, desiredStartTime: 1.5 })
+    );
+    expect(blocked.moved).toBe(false);
+    expect(blocked.snapped).toBe(false);
+    expect(blocked.blocked).toBe(true);
+    expect((blocked.cue as { startTime: number }).startTime).toBe(20); // cue inalterado, com honestidade
+
+    // Snapped: flush à direita de Z (3 s) a 0.3 s do alvo ⇒ movimento com snap.
+    const snapped = parseToolJson(
+      await t024Call({ action: 'move_cue', cueId: cueAId, targetTrackId: trackId, desiredStartTime: 2.7 })
+    );
+    expect(snapped.moved).toBe(true);
+    expect(snapped.snapped).toBe(true);
+    expect(snapped.blocked).toBe(false);
+    expect((snapped.cue as { startTime: number }).startTime).toBeCloseTo(3, 6);
+
+    // Movimento livre sem sobreposição ⇒ moved sem snap.
+    const free = parseToolJson(
+      await t024Call({ action: 'move_cue', cueId: cueAId, targetTrackId: trackId, desiredStartTime: 5 })
+    );
+    expect(free.moved).toBe(true);
+    expect(free.snapped).toBe(false);
+    expect((free.cue as { startTime: number }).startTime).toBeCloseTo(5, 6);
+
+    // remove_cue conhecido ⇒ bloco removido.
+    const removed = await t024Call({ action: 'remove_cue', cueId: cueAId });
+    expect(removed.isError).toBeFalsy();
+    const afterRemove = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    expect(afterRemove.audioCueCount).toBe(3); // X, Y e Z permanecem
+  });
+
+  it('Feature 016 (T024): audio-layer guard message now cites manage_audio while keeping the refusal behavior (contract §4.5)', async () => {
+    await client.callTool({ name: 'create_show', arguments: {} });
+    const { layerId } = await t024CreateAudioLayer();
+
+    // add_cues de fogos em camada de áudio CONTINUA recusado — mas a mensagem
+    // passa a citar manage_audio (comportamento de recusa intacto).
+    const refused = await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        layerId,
+        cues: [{ type: 'peony', colorPalette: 'gold', startTime: 1, x: 0.5, y: 0.3 }],
+      },
+    });
+    expect(refused.isError).toBe(true);
+    const refusalJson = JSON.stringify(parseToolJson(refused));
+    expect(refusalJson).toContain('manage_audio');
+    expect(refusalJson).toContain('interface web'); // comportamento antigo preservado na mensagem
+  });
 });
+
+// ---------------------------------------------------------------------------
+// Feature 016 (T024) — byte helpers for synthetic audio fixtures.
+// ---------------------------------------------------------------------------
+const t024Enc = new TextEncoder();
+
+function t024Cat(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function t024U16(v: number): Uint8Array {
+  const b = new ArrayBuffer(2);
+  new DataView(b).setUint16(0, v, true);
+  return new Uint8Array(b);
+}
+
+function t024U32(v: number): Uint8Array {
+  const b = new ArrayBuffer(4);
+  new DataView(b).setUint32(0, v, true);
+  return new Uint8Array(b);
+}

@@ -653,9 +653,11 @@ export class ShowStore {
     this.project = cloned;
     this.dirty = false;
     this.dropSpawnIndex = cloned.cues.length;
-    // New project bytes replace the old registry; `.fw` v8 loading registers
-    // decoded blobs right after via registerAudioBlob (T026).
-    this.audioBlobs.clear();
+    // FR-017 (feature 016): the blob registry is replaced ONLY when the caller
+    // supplies decoded blobs (handled above, :586-588). Without the parameter
+    // the live registry stays untouched — critical for bridge undo and remote
+    // apply (`src/main.ts` calls loadProject without blobs). `resetNew` keeps
+    // its explicit clear.
     this.emit();
   }
 
@@ -1666,6 +1668,35 @@ export class ShowStore {
     this.touch();
     this.emit();
     return cue;
+  }
+
+  /**
+   * Feature 016 (T029b, FR-015) — non-mutating placement probe for the MCP
+   * `manage_audio` handler. Resolves startTime/trim EXACTLY like
+   * `addAudioCue` (same clamp + rounding) and reports whether the slot is
+   * free, so callers can reject overlaps BEFORE mutating — the mutator
+   * itself deliberately does not check exclusive occupancy.
+   */
+  public probeAudioCuePlacement(
+    input: AddAudioCueInput
+  ):
+    | { ok: true; startTime: number; usedSec: number }
+    | { ok: false; reason: 'wrong_layer' | 'unknown_asset' | 'overlap' } {
+    if (!this.isAudioTrack(input.trackId)) return { ok: false, reason: 'wrong_layer' };
+    const asset = this.getAudioAssetById(input.assetId);
+    if (!asset) return { ok: false, reason: 'unknown_asset' };
+
+    const startTime = roundTime(clamp(input.startTime, 0, SHOW_LIMITS.MAX_DURATION_SEC));
+    const segment = clampTrimSegment(
+      input.trimStartSec ?? 0,
+      input.trimEndSec ?? asset.durationSec,
+      asset.durationSec
+    );
+    const usedSec = Math.max(0, segment.trimEndSec - segment.trimStartSec);
+    if (this.hasAudioTrackOverlap(input.trackId, startTime, usedSec)) {
+      return { ok: false, reason: 'overlap' };
+    }
+    return { ok: true, startTime, usedSec };
   }
 
   /**

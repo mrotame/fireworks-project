@@ -80,6 +80,11 @@ export interface InspectShowOptions {
   fromSec?: number;
   toSec?: number;
   limit?: number;
+  /**
+   * Feature 016 — audio blob registry (from `store.getAudioBlobs()`), used to
+   * expose `hasContent` per stash item and include `audioCues[]` summaries.
+   */
+  audioBlobs?: ReadonlyMap<string, Uint8Array>;
 }
 
 export interface InspectedTrackSummary {
@@ -155,7 +160,24 @@ export interface ShowInspectionSummary {
   totalCues: number;
   audioAssetCount: number;
   audioCueCount: number;
-  audioAssets?: Array<{ id: string; name: string; format: string; durationSec: number }>;
+  audioAssets?: Array<{
+    id: string;
+    name: string;
+    format: string;
+    durationSec: number;
+    /** Feature 016 — false when the stash item has no bytes (pending). */
+    hasContent: boolean;
+  }>;
+  /** Feature 016 — audio timeline blocks (ids/trims the agent needs for manage_audio). */
+  audioCues?: Array<{
+    id: string;
+    trackId: string;
+    assetId: string;
+    startTime: number;
+    trimStartSec: number;
+    trimEndSec: number;
+    durationSec: number;
+  }>;
   layers: InspectedLayerSummary[];
   timelineBuckets: TimelineBucketSummary[];
   cues?: InspectedCueDetail[];
@@ -326,6 +348,21 @@ export function inspectShow(
             name: a.name,
             format: a.format,
             durationSec: round2(a.durationSec),
+            // Feature 016 — pending items have no registered bytes.
+            hasContent: (options.audioBlobs?.get(a.blobId)?.byteLength ?? 0) > 0,
+          })),
+        }
+      : {}),
+    ...((project.audioCues ?? []).length > 0
+      ? {
+          audioCues: (project.audioCues ?? []).map((c) => ({
+            id: c.id,
+            trackId: c.trackId,
+            assetId: c.assetId,
+            startTime: round3(c.startTime),
+            trimStartSec: round3(c.trimStartSec),
+            trimEndSec: round3(c.trimEndSec),
+            durationSec: round3(c.trimEndSec - c.trimStartSec),
           })),
         }
       : {}),

@@ -206,8 +206,18 @@ export class AudioStashPanel {
     }
   }
 
-  /** Rebuilds the item list; guidance shows while empty and returns when empty again. */
-  public render(project: { audioAssets?: AudioAsset[] }): void {
+  /**
+   * Rebuilds the item list; guidance shows while empty and returns when empty
+   * again. Feature 016 (T017/FR-003): `pendingAssetIds` marks stash items whose
+   * audio blob is absent/empty (e.g. a light `.fw` reopened without the original
+   * files) — they get `.stash-item-pending` + a discreet badge and tooltip.
+   * Dragging to the timeline stays ALLOWED for pending items: the block remains
+   * valid and the content returns on re-import by original name (014 rules).
+   */
+  public render(
+    project: { audioAssets?: AudioAsset[] },
+    pendingAssetIds?: ReadonlySet<string>
+  ): void {
     const assets = project.audioAssets ?? [];
     this.guidanceEl.hidden = assets.length > 0;
     const hint = this.panelEl.querySelector('#audio-stash-hint');
@@ -218,12 +228,18 @@ export class AudioStashPanel {
 
     this.listEl.innerHTML = '';
     for (const asset of assets) {
+      const pending = pendingAssetIds?.has(asset.id) ?? false;
       const row = document.createElement('div');
-      row.className = 'stash-item';
+      row.className = pending ? 'stash-item stash-item-pending' : 'stash-item';
       row.setAttribute('role', 'listitem');
+      if (pending) {
+        row.title =
+          'Sem conteúdo — reimporte o arquivo original para restaurar o áudio';
+      }
       row.innerHTML = `
         <span class="stash-item-icon" aria-hidden="true">${STASH_MUSIC_ICON_SVG}</span>
         <span class="stash-item-name" title="${escapeHtml(asset.name)}">${escapeHtml(asset.name)}</span>
+        ${pending ? '<span class="stash-item-pending-badge" aria-hidden="true">!</span>' : ''}
         <span class="stash-item-dur">${formatDuration(asset.durationSec)}</span>
       `;
 

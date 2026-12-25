@@ -1,6 +1,6 @@
 # PyroLab MCP — Criação Assistida de Shows Pirotécnicos por IA
 
-O **PyroLab MCP** permite que qualquer assistente de IA compatível com o **Model Context Protocol (MCP)** projete, componha, inspecione, diagnostique e edite shows pirotécnicos personalizados compatíveis com o formato nativo `.fw` do PyroLab — mantendo o aplicativo web **100% client-side, estático e offline**.
+O **PyroLab MCP** permite que qualquer assistente de IA compatível com o **Model Context Protocol (MCP)** projete, componha, inspecione, diagnostique e edite shows pirotécnicos personalizados compatíveis com os formatos nativos `.fw`/`.fwc` do PyroLab — mantendo o aplicativo web **100% client-side, estático e offline**.
 
 ---
 
@@ -78,13 +78,14 @@ http://127.0.0.1:47822/mcp
 
 ## 3. Dois Fluxos de Trabalho Complementares
 
-### Fluxo A — Arquivos `.fw` Locais (100% Offline / Universal)
+### Fluxo A — Arquivos `.fw`/`.fwc` Locais (100% Offline / Universal)
 
 - Peça à IA para criar um show (ex.: *"Crie um show de 45s na Praia à Noite com minas na beira-mar a 920 cm, atos principais a 1600 cm e gran finale em alto-mar a 2800 cm"*).
-- A IA consulta o catálogo (17 tipos de fogos, 11 paletas de cor, cenários 3D `black` / `night-beach`, câmera 3D, limites de trajetória `launchX`/`launchAngleDeg`, balanço lateral `swayIntensity`, profundidade de disparo e de explosão em `cm` na escala `1:10` de `250` a `100000 cm`, incluindo horizonte e lançamentos atrás da curvatura da Terra, e escala manual de explosão por fogo de `25%` a `400%` com padrão `100%`), monta camadas temáticas com profundidades próprias opcionais (`manage_layer` `action="set_launch_depth"`/`"set_burst_depth"` ou `layerLaunchDepthCm` em `compose_choreography`) e faixas livres de sobreposição, roda `diagnose_show` para checar qualidade coreográfica e **pergunta onde salvar** antes de gravar o arquivo `.fw` v9.
-- **Segurança de disco**: leitura e escrita são estritamente limitadas à extensão `.fw`, exigem destino explícito e recusam sobrescrever arquivos existentes sem confirmação explícita (`overwrite: true`).
-- Abra o arquivo no PyroLab pelo menu **`Arquivo ▾` → `Abrir existente…`** ou **arrastando e soltando o arquivo `.fw` diretamente sobre a janela do planejador**.
-- Também é possível pedir à IA para abrir qualquer `.fw` existente (v1 a v9) e ajustar apenas partes específicas — incluindo cenário 3D, pose de câmera, profundidade padrão do projeto (`update_show_settings.launchDepthCm`/`burstDepthCm`, ou `null` para automático do cenário), profundidade individual por camada (`manage_layer` `set_launch_depth`/`set_burst_depth`, ou `null` para herdar do projeto), escala manual de explosão por fogo (`explosionScalePct`, ou `null` para restaurar 100%), ponto de partida horizontal, ângulo de disparo (`-60°..+60°`) e balanço lateral (`0..1`) — preservando 100% do restante.
+- A IA consulta o catálogo (17 tipos de fogos, 11 paletas de cor, cenários 3D `black` / `night-beach`, câmera 3D, limites de trajetória `launchX`/`launchAngleDeg`, balanço lateral `swayIntensity`, profundidade de disparo e de explosão em `cm` na escala `1:10` de `250` a `100000 cm`, incluindo horizonte e lançamentos atrás da curvatura da Terra, e escala manual de explosão por fogo de `25%` a `400%` com padrão `100%`), monta camadas temáticas com profundidades próprias opcionais (`manage_layer` `action="set_launch_depth"`/`"set_burst_depth"` ou `layerLaunchDepthCm` em `compose_choreography`) e faixas livres de sobreposição, roda `diagnose_show` para checar qualidade coreográfica e **pergunta onde salvar** antes de gravar o arquivo `.fw` (leve) ou `.fwc` (completo, autocontido) v9.
+- **Segurança de disco**: leitura e escrita são estritamente limitadas às extensões `.fw`/`.fwc`, exigem destino explícito e recusam sobrescrever arquivos existentes sem confirmação explícita (`overwrite: true`).
+- Abra o arquivo no PyroLab pelo menu **`Arquivo ▾` → `Abrir existente…`** ou **arrastando e soltando o arquivo `.fw`/`.fwc` diretamente sobre a janela do planejador**.
+- Também é possível pedir à IA para abrir qualquer show existente (`.fw` v1 a v9 ou `.fwc`) e ajustar apenas partes específicas — incluindo cenário 3D, pose de câmera, profundidade padrão do projeto (`update_show_settings.launchDepthCm`/`burstDepthCm`, ou `null` para automático do cenário), profundidade individual por camada (`manage_layer` `set_launch_depth`/`set_burst_depth`, ou `null` para herdar do projeto), escala manual de explosão por fogo (`explosionScalePct`, ou `null` para restaurar 100%), ponto de partida horizontal, ângulo de disparo (`-60°..+60°`) e balanço lateral (`0..1`) — preservando 100% do restante.
+- **Música no show (`manage_audio`)**: importe faixas de um caminho no servidor MCP (`import_asset` — a duração é medida offline pelos parsers estruturais; o agente nunca a informa), crie uma camada de áudio (`manage_layer` com `kind: "audio"`) e posicione blocos com trims (`add_cue`, `move_cue`, `resize_trim`, `remove_cue`). Para preservar o áudio no arquivo, salve como `.fwc` (completo/autocontido); o `.fw` leve não embute músicas.
 
 ### Fluxo B — Sincronização ao Vivo Opcional (`127.0.0.1`)
 
@@ -103,6 +104,6 @@ Desligada por padrão (zero chamadas de rede quando desconectado). Quando quiser
 
 ## 4. Superfície MCP Exposta
 
-- **18 Tools**: `get_pyrolab_catalog`, `create_show`, `open_fw_show`, `save_fw_show`, `update_show_settings`, `manage_layer`, `duplicate_layer`, `manage_track`, `add_cues`, `update_cues`, `remove_cues`, `compose_choreography`, `inspect_show`, `diagnose_show`, `get_live_bridge_status`, `sync_to_browser`, `pull_from_browser`, `control_browser_preview`.
+- **19 Tools**: `get_pyrolab_catalog`, `create_show`, `open_fw_show`, `save_fw_show`, `update_show_settings`, `manage_layer`, `duplicate_layer`, `manage_track`, `manage_audio`, `add_cues`, `update_cues`, `remove_cues`, `compose_choreography`, `inspect_show`, `diagnose_show`, `get_live_bridge_status`, `sync_to_browser`, `pull_from_browser`, `control_browser_preview`.
 - **2 Resources**: `pyrolab://catalog`, `pyrolab://show/current`.
 - **1 Prompt guiado**: `create_custom_fireworks_show`.

@@ -1,4 +1,8 @@
+import * as fs from 'node:fs/promises';
+import { basename } from 'node:path';
 import { ColorPaletteId, FireworkTypeId } from '../types';
+import { parseAudioMetadata } from '../show/AudioMetadata';
+import { detectAudioFile, generateCopyName } from '../show/AudioStash';
 import {
   estimateAscentDuration,
   hasRocketAscent,
@@ -44,6 +48,8 @@ import {
   isValidFireworkType,
 } from '../show/ShowStore';
 import {
+  AudioAsset,
+  AudioCue,
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
   SHOW_LIMITS,
@@ -121,6 +127,44 @@ export type ManageTrackInput =
   | { action: 'create'; layerId: string; name?: string }
   | { action: 'rename'; trackId: string; name: string }
   | { action: 'remove'; trackId: string; force?: boolean };
+
+/** Feature 016 — stash name-conflict policy mirroring the UI dialog (FR-017). */
+export type ManageAudioNameConflictPolicy = 'copy' | 'replace' | 'reject';
+
+/**
+ * Feature 016 — actions of the composite `manage_audio` tool. Stash actions
+ * (T029a) and cue-level actions on audio layers (T029b: add_cue/move_cue/
+ * resize_trim/remove_cue). Duration is ALWAYS derived offline by the
+ * structural parsers (`parseAudioMetadata`) — agent input never provides it.
+ */
+export type ManageAudioInput =
+  | {
+      action: 'import_asset';
+      filePath: string;
+      onNameConflict?: ManageAudioNameConflictPolicy;
+    }
+  | { action: 'delete_asset'; assetId: string }
+  | {
+      action: 'add_cue';
+      trackId: string;
+      assetId: string;
+      startTime?: number;
+      trimStartSec?: number;
+      trimEndSec?: number;
+    }
+  | {
+      action: 'move_cue';
+      cueId: string;
+      targetTrackId: string;
+      desiredStartTime?: number;
+    }
+  | {
+      action: 'resize_trim';
+      cueId: string;
+      trimStartSec?: number;
+      trimEndSec?: number;
+    }
+  | { action: 'remove_cue'; cueId: string };
 
 export interface McpAddCueItem {
   type: string;
@@ -531,7 +575,15 @@ export class McpShowSession {
   }
 
   public isUntouchedEmptyDraft(): boolean {
-    return this.revision === 0 && this.store.getProject().cues.length === 0;
+    // Feature 016: a music-only show (stash items/audio blocks) is NOT an
+    // empty draft — otherwise the bridge would overwrite it as disposable.
+    const project = this.store.getProject();
+    return (
+      this.revision === 0 &&
+      project.cues.length === 0 &&
+      (project.audioAssets?.length ?? 0) === 0 &&
+      (project.audioCues?.length ?? 0) === 0
+    );
   }
 
   public bumpRevision(source: MutationSource = 'mcp'): number {
@@ -545,8 +597,14 @@ export class McpShowSession {
     this.store.markSaved();
   }
 
-  public loadProjectFromDisk(project: ShowProject, filePath: string): number {
-    this.store.loadProject(project);
+  public loadProjectFromDisk(
+    project: ShowProject,
+    filePath: string,
+    audioBlobs?: ReadonlyMap<string, Uint8Array>
+  ): number {
+    // Feature 016 (FR-017): forward decoded audio blobs so opening a `.fwc`
+    // (or legacy `.fw` with embedded audio) restores the stash content.
+    this.store.loadProject(project, audioBlobs);
     this.lastSavedPath = filePath;
     return this.bumpRevision('mcp');
   }
@@ -556,8 +614,19 @@ export class McpShowSession {
     return this.bumpRevision('browser');
   }
 
+  /** Full package WITH audio blobs — explicit use only (never the SSE bridge). */
   public encodeToFwBase64(): string {
     const buf = encodeFwFile(this.store.getProject(), this.store.getAudioBlobs());
+    return Buffer.from(buf).toString('base64');
+  }
+
+  /**
+   * Feature 016 (live-bridge contract §4): LIGHT package WITHOUT audio blob
+   * bytes — the only encoding allowed in `syncToBrowser()` SSE events. Audio
+   * crosses the bridge through the binary channel (`/audio-blob`) instead.
+   */
+  public encodeToFwBase64Light(): string {
+    const buf = encodeFwFile(this.store.getProject());
     return Buffer.from(buf).toString('base64');
   }
 
@@ -1172,6 +1241,355 @@ export class McpShowSession {
     }
   }
 
+  /**
+   * Feature 016 — actions of the `manage_audio` tool (FR-015). Stash:
+   * `import_asset` measures the REAL duration offline via the structural
+   * parsers (`parseAudioMetadata`) — agent input never provides it; name
+   * conflicts mirror the UI dialog (copy/replace/reject); `delete_asset`
+   * cascades referencing blocks in a single undo entry (FR-014). Cues (T029b,
+   * audio layers only): `add_cue` probes exclusive occupancy BEFORE mutating
+   * (overlap ⇒ TRACK_OVERLAP, contiguous placements accepted); `move_cue`
+   * delegates to the store's flush-snap resolution and reports
+   * {moved, snapped, blocked} honestly — when no valid snap exists the store
+   * keeps the cue in place; `resize_trim` clamps into [0, durationSec] with
+   * the MIN_AUDIO_BLOCK_SEC floor; `remove_cue` deletes a single block.
+   * Mutations bump the revision (blocked/no-op moves do not).
+   */
+  public async manageAudio(input: ManageAudioInput): Promise<{
+    revision: number;
+    asset?: AudioAsset;
+    deletedAssetId?: string;
+    cue?: AudioCue;
+    moved?: boolean;
+    snapped?: boolean;
+    blocked?: boolean;
+    removedCueId?: string;
+  }> {
+    switch (input.action) {
+      case 'import_asset': {
+        const filePath =
+          typeof input.filePath === 'string' ? input.filePath.trim() : '';
+        if (!filePath) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'filePath é obrigatório para action "import_asset".'
+          );
+        }
+
+        // Allowlist + identity by original name (Q9/Q10): .opus→ogg, .aac→m4a.
+        const detection = detectAudioFile({ fileName: basename(filePath) });
+        if (!detection.ok) {
+          throw new McpDomainError('UNSUPPORTED_FORMAT', detection.message);
+        }
+
+        let bytes: Uint8Array;
+        try {
+          const raw = await fs.readFile(filePath);
+          bytes = new Uint8Array(raw);
+        } catch {
+          throw new McpDomainError(
+            'FILE_NOT_FOUND',
+            `Arquivo de áudio não encontrado ou ilegível: "${filePath}".`,
+            'Verifique o caminho informado em filePath.'
+          );
+        }
+
+        // REAL duration via structural parsing — never agent-provided.
+        const metadata = parseAudioMetadata(bytes, detection.format);
+        if (!metadata.ok) {
+          throw new McpDomainError('INVALID_AUDIO_FILE', metadata.message);
+        }
+
+        const policy = input.onNameConflict ?? 'copy';
+        const assets = this.store.getProject().audioAssets ?? [];
+        const existingNames = new Set(assets.map((a) => a.name));
+        const taken = existingNames.has(detection.name);
+
+        if (taken && policy === 'reject') {
+          throw new McpDomainError(
+            'AUDIO_NAME_CONFLICT',
+            `Já existe uma música com o nome "${detection.name}" no stash.`,
+            'Use onNameConflict: "copy" (importar como "<base> cópia N") ou "replace" (substituir o conteúdo mantendo o ID).'
+          );
+        }
+
+        if (taken && policy === 'replace') {
+          const existing = assets.find((a) => a.name === detection.name)!;
+          const replaced = this.store.replaceAudioAssetContent(
+            existing.id,
+            bytes,
+            metadata.durationSec
+          );
+          if (!replaced.ok || !replaced.asset) {
+            throw new McpDomainError(
+              'INVALID_INPUT',
+              replaced.message ?? 'Não foi possível substituir o conteúdo da música.'
+            );
+          }
+          return { revision: this.bumpRevision('mcp'), asset: replaced.asset };
+        }
+
+        const name =
+          taken && policy === 'copy'
+            ? generateCopyName(detection.name, existingNames)
+            : detection.name;
+        const imported = this.store.importAudioAsset({
+          name,
+          format: detection.format,
+          durationSec: metadata.durationSec,
+          bytes,
+        });
+        if (!imported.ok || !imported.asset) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            imported.message ?? 'Não foi possível importar o arquivo de áudio.'
+          );
+        }
+        return { revision: this.bumpRevision('mcp'), asset: imported.asset };
+      }
+
+      case 'delete_asset': {
+        const assetId =
+          typeof input.assetId === 'string' ? input.assetId.trim() : '';
+        if (!assetId) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'assetId é obrigatório para action "delete_asset".'
+          );
+        }
+        // FR-014: asset + referencing blocks vanish together (one undo entry).
+        if (!this.store.deleteAudioAsset(assetId)) {
+          throw new McpDomainError(
+            'ASSET_NOT_FOUND',
+            `Música "${assetId}" não encontrada no stash.`,
+            'Use inspect_show para listar os itens de áudio (audioAssets) e seus IDs.'
+          );
+        }
+        return { revision: this.bumpRevision('mcp'), deletedAssetId: assetId };
+      }
+
+      case 'add_cue': {
+        const trackId =
+          typeof input.trackId === 'string' ? input.trackId.trim() : '';
+        if (!trackId) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'trackId é obrigatório para action "add_cue".'
+          );
+        }
+        const assetId =
+          typeof input.assetId === 'string' ? input.assetId.trim() : '';
+        if (!assetId) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'assetId é obrigatório para action "add_cue".'
+          );
+        }
+
+        // FR-015: probe exclusive occupancy BEFORE mutating — `addAudioCue`
+        // deliberately does not check overlap (the UI allocates free tracks
+        // instead); contiguity at block edges is accepted (OVERLAP_EPS).
+        const probe = this.store.probeAudioCuePlacement({
+          trackId,
+          assetId,
+          startTime: input.startTime ?? 0,
+          trimStartSec: input.trimStartSec,
+          trimEndSec: input.trimEndSec,
+        });
+        if (!probe.ok) {
+          if (probe.reason === 'wrong_layer') {
+            throw new McpDomainError(
+              'INVALID_INPUT',
+              `A faixa "${trackId}" não pertence a uma camada de áudio — blocos de música só podem ser criados em camadas de áudio.`,
+              'Crie uma camada de áudio via manage_layer(action: "create", kind: "audio") e descubra suas faixas via inspect_show.'
+            );
+          }
+          if (probe.reason === 'unknown_asset') {
+            throw new McpDomainError(
+              'ASSET_NOT_FOUND',
+              `Música "${assetId}" não encontrada no stash.`,
+              'Importe a música com import_asset ou liste o stash via inspect_show (audioAssets).'
+            );
+          }
+          throw new McpDomainError(
+            'TRACK_OVERLAP',
+            `Já existe um bloco de música sobrepondo o horário solicitado na faixa "${trackId}" (ocupação exclusiva por faixa).`,
+            'Escolha outro horário, mova o bloco conflitante com move_cue ou use outra faixa da mesma camada de áudio.'
+          );
+        }
+
+        const cue = this.store.addAudioCue({
+          trackId,
+          assetId,
+          startTime: input.startTime ?? 0,
+          trimStartSec: input.trimStartSec,
+          trimEndSec: input.trimEndSec,
+        });
+        if (!cue) {
+          // Defensive: the probe passed moments ago with identical inputs.
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'Não foi possível criar o bloco de música na faixa informada.'
+          );
+        }
+        return { revision: this.bumpRevision('mcp'), cue };
+      }
+
+      case 'move_cue': {
+        const cueId = typeof input.cueId === 'string' ? input.cueId.trim() : '';
+        if (!cueId) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'cueId é obrigatório para action "move_cue".'
+          );
+        }
+        const targetTrackId =
+          typeof input.targetTrackId === 'string'
+            ? input.targetTrackId.trim()
+            : '';
+        if (!targetTrackId) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'targetTrackId é obrigatório para action "move_cue".'
+          );
+        }
+        if (
+          typeof input.desiredStartTime !== 'number' ||
+          !Number.isFinite(input.desiredStartTime)
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'desiredStartTime (número, em segundos da timeline global) é obrigatório para action "move_cue".'
+          );
+        }
+        const cue = this.store.getAudioCueById(cueId);
+        if (!cue) {
+          throw new McpDomainError(
+            'CUE_NOT_FOUND',
+            `Bloco de música "${cueId}" não encontrado.`,
+            'Liste os blocos via inspect_show (audioCues).'
+          );
+        }
+        const targetLayer = this.store.getLayerForTrack(targetTrackId);
+        if (!targetLayer) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `Faixa "${targetTrackId}" não encontrada.`,
+            'Descubra as faixas via inspect_show (layers → tracks).'
+          );
+        }
+        if (targetLayer.kind !== 'audio') {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `A faixa "${targetTrackId}" pertence à camada "${targetLayer.name}", que não é de áudio — blocos de música só podem existir em camadas de áudio.`,
+            'Escolha como targetTrackId uma faixa de uma camada de áudio (kind: "audio").'
+          );
+        }
+
+        // Snapshot scalars BEFORE the call — `getAudioCueById` returns the
+        // LIVE object and `moveAudioCue` mutates it in place.
+        const beforeStart = cue.startTime;
+        const beforeTrack = cue.trackId;
+        // Mirror of ShowStore.moveAudioCue resolution (clamp + ms rounding),
+        // used to distinguish free moves from flush-snapped ones.
+        const desiredResolved =
+          Math.round(
+            Math.min(Math.max(input.desiredStartTime, 0), SHOW_LIMITS.MAX_DURATION_SEC) *
+              1000
+          ) / 1000;
+
+        const result = this.store.moveAudioCue(
+          cueId,
+          targetTrackId,
+          input.desiredStartTime
+        );
+        if (!result) {
+          // Defensive: cue and target track were validated above.
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'Não foi possível mover o bloco de música.'
+          );
+        }
+        const isMoved =
+          result.trackId !== beforeTrack || result.startTime !== beforeStart;
+        const isNoOp =
+          !isMoved &&
+          result.trackId === targetTrackId &&
+          result.startTime === desiredResolved;
+        return {
+          revision: isMoved ? this.bumpRevision('mcp') : this.revision,
+          cue: result,
+          moved: isMoved,
+          snapped: isMoved && result.startTime !== desiredResolved,
+          blocked: !isMoved && !isNoOp,
+        };
+      }
+
+      case 'resize_trim': {
+        const cueId =
+          typeof input.cueId === 'string' ? input.cueId.trim() : '';
+        if (!cueId) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'cueId é obrigatório para action "resize_trim".'
+          );
+        }
+        if (
+          typeof input.trimStartSec !== 'number' ||
+          !Number.isFinite(input.trimStartSec) ||
+          typeof input.trimEndSec !== 'number' ||
+          !Number.isFinite(input.trimEndSec)
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'trimStartSec e trimEndSec (números, em segundos do arquivo de áudio) são obrigatórios para action "resize_trim".'
+          );
+        }
+        if (!this.store.getAudioCueById(cueId)) {
+          throw new McpDomainError(
+            'CUE_NOT_FOUND',
+            `Bloco de música "${cueId}" não encontrado.`,
+            'Liste os blocos via inspect_show (audioCues).'
+          );
+        }
+        // The store clamps into [0, durationSec] and enforces the
+        // MIN_AUDIO_BLOCK_SEC floor (handles never cross, invert or zero out).
+        const resized = this.store.resizeAudioCueTrim(
+          cueId,
+          input.trimStartSec,
+          input.trimEndSec
+        );
+        if (!resized) {
+          throw new McpDomainError(
+            'ASSET_NOT_FOUND',
+            `A música referenciada pelo bloco "${cueId}" não está mais no stash.`,
+            'Reimportar a música ou remover o bloco com remove_cue.'
+          );
+        }
+        return { revision: this.bumpRevision('mcp'), cue: resized };
+      }
+
+      case 'remove_cue': {
+        const cueId =
+          typeof input.cueId === 'string' ? input.cueId.trim() : '';
+        if (!cueId) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'cueId é obrigatório para action "remove_cue".'
+          );
+        }
+        if (!this.store.removeAudioCue(cueId)) {
+          throw new McpDomainError(
+            'CUE_NOT_FOUND',
+            `Bloco de música "${cueId}" não encontrado.`,
+            'Liste os blocos via inspect_show (audioCues).'
+          );
+        }
+        return { revision: this.bumpRevision('mcp'), removedCueId: cueId };
+      }
+    }
+  }
+
   public resolveTargetLayer(
     layerId?: string,
     layerName?: string,
@@ -1377,7 +1795,7 @@ export class McpShowSession {
     if (targetLayer.kind === 'audio') {
       throw new McpDomainError(
         'INVALID_INPUT',
-        'Conteúdo de camada de áudio é criado apenas pela interface web.',
+        'Conteúdo de camada de áudio é criado apenas via manage_audio ou pela interface web.',
         'Escolha uma camada de fogos (kind: "fireworks") para adicionar fogos.'
       );
     }

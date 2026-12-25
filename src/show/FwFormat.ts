@@ -3,6 +3,7 @@ import {
   validateCameraPoseValues,
 } from './CameraState';
 import { isValidLaunchDepthCm } from './LaunchDepth';
+import { buildSaveFilename } from './SaveFormat';
 import {
   DEFAULT_SCENARIO_ID,
   SCENARIO_ORDER,
@@ -1386,12 +1387,8 @@ export function decodeFwFileWithBlobs(buffer: ArrayBuffer): {
 }
 
 export function buildFwFilename(title: string): string {
-  const slug = title
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
-  return `${slug || 'show-pyrolab'}.fw`;
+  // Feature 016 (T009): the slug logic moved to SaveFormat.ts so both save
+  // formats share it; kept exported (delegating) because legacy tests in
+  // tests/unit/fw-format.test.ts call it directly.
+  return buildSaveFilename(title, 'fw');
 }

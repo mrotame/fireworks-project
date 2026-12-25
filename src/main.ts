@@ -23,7 +23,6 @@ import {
 import { getScenarioDefinition } from './show/ScenarioCatalog';
 import {
   FwFileError,
-  buildFwFilename,
   decodeFwFileWithBlobs,
   encodeFwFile,
 } from './show/FwFormat';
@@ -35,6 +34,12 @@ import {
   serializeLayerToClipboard,
 } from './show/ShowClipboard';
 import { ShowStore, snapTime } from './show/ShowStore';
+import {
+  SaveFormat,
+  SAVE_FORMAT_EXTENSIONS,
+  buildSaveFilename,
+  formatFromFileName,
+} from './show/SaveFormat';
 import {
   detectAudioFile,
   generateCopyName,
@@ -411,7 +416,7 @@ new FileDropOverlay({
   },
   onRejectInvalidFile: (filename) => {
     toast.showToast(
-      `Formato inválido ("${filename}"): arraste um arquivo de show ".fw" do PyroLab.`,
+      `Formato inválido ("${filename}"): arraste um arquivo de show ".fw" ou ".fwc" do PyroLab.`,
       'error',
       4200
     );
@@ -443,6 +448,34 @@ interface WritableFileHandleLike {
 }
 
 let currentFileHandle: WritableFileHandleLike | null = null;
+// Feature 016 (data-model §3): transient session state — the save format memory.
+// `null` = project never saved (first "Salvar" asks, FR-004). Set by the first-save
+// choice, the opened file's extension (T014) or "Salvar como…" (T020, FR-008).
+let currentSaveFormat: SaveFormat | null = null;
+// True when the opened file decoded with ≥ 1 audio blob having byteLength > 0;
+// drives the FR-014 discard confirmation when the current format is light.
+// First reader: the FR-014 discard confirmation in handleSaveFile (T016).
+let openedFileHadEmbeddedAudio = false;
+
+const SAVE_FORMAT_CHOICE_FW = 'Projeto simples (.fw)';
+const SAVE_FORMAT_CHOICE_FWC = 'Projeto completo (.fwc)';
+
+/**
+ * Feature 016 (T007): thin typed wrapper over the existing multi-option
+ * ToastOverlay.chooseAction dialog. Resolves the chosen SaveFormat, or null on
+ * cancel/ESC/click-outside (abort without writing anything — US1 scenario 3).
+ */
+async function chooseSaveFormat(): Promise<SaveFormat | null> {
+  const choice = await toast.chooseAction(
+    'Salvar show',
+    'Projeto simples (.fw) é leve e não embute as músicas; projeto completo (.fwc) é autocontido e preserva todo o áudio.',
+    [SAVE_FORMAT_CHOICE_FW, SAVE_FORMAT_CHOICE_FWC],
+    'Cancelar'
+  );
+  if (choice === SAVE_FORMAT_CHOICE_FW) return 'fw';
+  if (choice === SAVE_FORMAT_CHOICE_FWC) return 'fwc';
+  return null;
+}
 
 const resolveCueDepthForProject = (cue: ShowCue) => {
   const project = store.getProject();
@@ -1585,7 +1618,20 @@ function syncAudioStashMode(project: ShowProject): void {
   const audioMode = appMode === 'builder' && activeLayer?.kind === 'audio';
   document.getElementById('sidebar')!.classList.toggle('sidebar-audio-mode', audioMode);
   audioStashPanel.setActive(audioMode);
-  if (audioMode) audioStashPanel.render(project);
+  if (audioMode) {
+    // Feature 016 (T017/FR-003): derive the pending set from the LIVE blob
+    // registry — an item is "sem conteúdo" when its blob is absent or empty
+    // (data-model §1.1; normal state of a light `.fw` reopened without the
+    // original files). Runs on every project change, so re-import by name and
+    // undo clear/refresh the marking automatically.
+    const blobs = store.getAudioBlobs();
+    const pendingIds = new Set<string>();
+    for (const asset of project.audioAssets ?? []) {
+      const bytes = blobs.get(asset.blobId);
+      if (!bytes || bytes.byteLength === 0) pendingIds.add(asset.id);
+    }
+    audioStashPanel.render(project, pendingIds);
+  }
 }
 
 function syncEngineAndSidebarFromProject(): void {
@@ -1822,7 +1868,9 @@ function handlePlayShowEscape(): void {
 }
 
 function triggerBrowserDownload(buffer: ArrayBuffer, filename: string): void {
-  const safeName = filename.toLowerCase().endsWith('.fw')
+  // Feature 016 (FR-006): respect the received extension (.fw OR .fwc) instead
+  // of forcing a `.fw` suffix; only append when the name has no known extension.
+  const safeName = /\.(fw|fwc)$/i.test(filename)
     ? filename
     : `${filename}.fw`;
   const blob = new Blob([buffer], { type: 'application/octet-stream' });
@@ -1846,14 +1894,96 @@ async function writeToFileHandle(
   await writable.close();
 }
 
+/**
+ * Feature 016 (FR-016/SC-010): assets in the stash WITHOUT content (blob absent
+ * or `byteLength === 0` — data-model §1.1 invariant, e.g. a light `.fw` reopened
+ * without the original files). Names are derived from the live blob registry.
+ */
+function findAudioAssetsWithoutContent(): string[] {
+  const project = store.getProject();
+  const blobs = store.getAudioBlobs();
+  const pending: string[] = [];
+  for (const asset of project.audioAssets ?? []) {
+    const bytes = blobs.get(asset.blobId);
+    if (!bytes || bytes.byteLength === 0) pending.push(asset.name);
+  }
+  return pending;
+}
+
+/**
+ * Feature 016 (FR-016): never write a silently-incomplete `.fwc`. Lists the
+ * pending items and offers "Prosseguir mesmo assim" (writes with them marked as
+ * pending) or cancel (reimport first). Resolves true when the user accepts.
+ * `format` lets callers scope the guard: a light `.fw` legitimately omits the
+ * audio bytes (FR-003), so it never triggers this warning.
+ */
+async function confirmIncompleteFwcSave(
+  format?: SaveFormat
+): Promise<boolean> {
+  if (format === 'fw') return true; // FR-016 applies only to `.fwc`.
+  const pending = findAudioAssetsWithoutContent();
+  if (pending.length === 0) return true;
+  const listed = pending.map((n) => `• ${n}`).join('\n');
+  const choice = await toast.chooseAction(
+    'Salvar .fwc incompleto',
+    `Estas músicas não têm conteúdo embutido e serão gravadas como pendentes (o arquivo .fwc não as restaurará): ${listed} Reimporte os arquivos originais antes, ou prossiga mesmo assim.`,
+    ['Prosseguir mesmo assim'],
+    'Cancelar'
+  );
+  return choice === 'Prosseguir mesmo assim';
+}
+
+/**
+ * Feature 016 (FR-001/FR-002): single encoding decision per save format —
+ * `.fwc` embeds the live audio blobs; the light `.fw` never does. Used by both
+ * "Salvar" and "Salvar como…" so semantics can never diverge between flows.
+ */
+function encodeProjectForFormat(
+  project: ShowProject,
+  format: SaveFormat
+): ArrayBuffer {
+  return format === 'fwc'
+    ? encodeFwFile(project, store.getAudioBlobs())
+    : encodeFwFile(project);
+}
+
 async function handleSaveFile(): Promise<void> {
   try {
     const project = store.getProject();
-    const buffer = encodeFwFile(project, store.getAudioBlobs());
+    // Feature 016 (FR-004): a never-saved project asks for the format BEFORE
+    // writing; cancel aborts without touching the project or the disk.
+    if (currentSaveFormat === null) {
+      const chosen = await chooseSaveFormat();
+      if (!chosen) return;
+      currentSaveFormat = chosen;
+    }
+    const format = currentSaveFormat;
+    // Feature 016 (FR-014/SC-007): saving a file that HAD embedded audio with
+    // the light format would drop those songs from the file silently — confirm
+    // BEFORE writing, in every save attempt (never silent audio loss).
+    if (format === 'fw' && openedFileHadEmbeddedAudio) {
+      const choice = await toast.chooseAction(
+        'As músicas sairiam do arquivo',
+        'Este show foi aberto de um arquivo com músicas embutidas. Salvar como projeto simples (.fw) grava o arquivo SEM o áudio: as músicas saem do arquivo (o show continua intacto; reimporte os arquivos originais para restaurá-las). Para preservar tudo, salve o pacote completo (.fwc).',
+        ['Continuar', 'Salvar como .fwc'],
+        'Cancelar'
+      );
+      if (choice === 'Salvar como .fwc') {
+        await handleSaveFileAs('fwc');
+        return;
+      }
+      // Cancelar / ESC aborta sem gravar nada (padrão US1 cenário 3).
+      if (choice !== 'Continuar') return;
+    }
+    // FR-016: a complete package with pending items must warn BEFORE writing.
+    if (!(await confirmIncompleteFwcSave(format))) return;
+    // FR-001/FR-002: `.fwc` embeds audio bytes; the light `.fw` never does.
+    const buffer = encodeProjectForFormat(project, format);
     if (currentFileHandle) {
       try {
         await writeToFileHandle(currentFileHandle, buffer);
-        const savedName = currentFileHandle.name ?? buildFwFilename(project.title);
+        const savedName =
+          currentFileHandle.name ?? buildSaveFilename(project.title, format);
         store.markSaved();
         toast.showToast(`Show salvo em ${savedName}`, 'success');
         return;
@@ -1863,21 +1993,41 @@ async function handleSaveFile(): Promise<void> {
       }
     }
 
-    const filename = buildFwFilename(project.title);
+    const filename = buildSaveFilename(project.title, format);
     triggerBrowserDownload(buffer, filename);
     store.markSaved();
-    toast.showToast(`Show salvo em ${filename}`, 'success');
+    // FR-006: without a write handle the browser downloads a NEW copy instead
+    // of overwriting on disk — say so discreetly.
+    toast.showToast(
+      `Nova cópia baixada: ${filename} (o arquivo original não foi sobrescrito)`,
+      'success'
+    );
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : 'Não foi possível salvar o arquivo .fw.';
+      err instanceof Error
+        ? err.message
+        : 'Não foi possível salvar o arquivo do show (.fw/.fwc).';
     toast.showToast(msg, 'error');
   }
 }
 
-async function handleSaveFileAs(): Promise<void> {
+async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
   try {
     const project = store.getProject();
-    const suggestedName = buildFwFilename(project.title);
+    // Feature 016 (T020/FR-007): "Salvar como…" SEMPRE pergunta formato +
+    // destino em qualquer estado do projeto — o diálogo T007 é a fonte única
+    // da verdade, pulado apenas quando `preselectedFormat` veio da confirmação
+    // de descarte FR-014 (T016), que já escolheu ".fwc" de propósito.
+    const format = preselectedFormat ?? (await chooseSaveFormat());
+    if (!format) return; // Cancelar aborta sem gravar nem alterar o projeto.
+    // FR-008: a escolha vira o formato corrente dos "Salvar" subsequentes.
+    currentSaveFormat = format;
+    const ext = SAVE_FORMAT_EXTENSIONS[format];
+    const suggestedName = buildSaveFilename(project.title, format);
+
+    // Guards de conteúdo antes de gravar (mesma semântica do handleSaveFile).
+    if (!(await confirmIncompleteFwcSave(format))) return;
+
     const winWithPicker = window as unknown as {
       showSaveFilePicker?: (opts: {
         suggestedName?: string;
@@ -1892,14 +2042,35 @@ async function handleSaveFileAs(): Promise<void> {
       try {
         const handle = await winWithPicker.showSaveFilePicker({
           suggestedName,
+          // Contract §3.5: types RESTRITO apenas à extensão escolhida — impede
+          // gravar conteúdo leve com `.fwc` ou vice-versa no seletor do SO.
           types: [
             {
-              description: 'Show Pirotécnico PyroLab (.fw)',
-              accept: { 'application/octet-stream': ['.fw'] },
+              description: `Show Pirotécnico PyroLab (${ext})`,
+              accept: { 'application/octet-stream': [ext] },
             },
           ],
         });
-        const buffer = encodeFwFile(project, store.getAudioBlobs());
+        // Se o usuário ainda assim alterar manualmente a extensão em
+        // handle.name, revalida contra FR-014/FR-016 antes de gravar.
+        const nameFormat = formatFromFileName(handle.name ?? suggestedName);
+        if (nameFormat !== format) {
+          currentSaveFormat = nameFormat;
+          if (!(await confirmIncompleteFwcSave(nameFormat))) return;
+          // FR-014: o destino pode ser um arquivo com músicas embutidas — com
+          // formato leve, confirmar antes de descartar (destino já escolhido,
+          // então Continuar/Cancelar sem re-perguntar formato).
+          if (nameFormat === 'fw' && openedFileHadEmbeddedAudio) {
+            const choice = await toast.chooseAction(
+              'As músicas sairiam do arquivo',
+              'O destino escolhido tem extensão .fw e este show contém músicas: gravar como projeto simples remove o áudio do arquivo de destino (o show continua intacto). Para preservar tudo, cancele e escolha .fwc.',
+              ['Continuar'],
+              'Cancelar'
+            );
+            if (choice !== 'Continuar') return;
+          }
+        }
+        const buffer = encodeProjectForFormat(project, nameFormat);
         await writeToFileHandle(handle, buffer);
         currentFileHandle = handle;
         store.markSaved();
@@ -1917,33 +2088,86 @@ async function handleSaveFileAs(): Promise<void> {
     }
 
     const chosen = await toast.promptText(
-      'Salvar show como (.fw)',
-      'Informe o nome do novo arquivo .fw para salvar uma cópia deste show:',
+      `Salvar show como (${ext})`,
+      `Informe o nome do novo arquivo ${ext} para salvar uma cópia deste show:`,
       suggestedName,
       'Salvar cópia',
       'Cancelar'
     );
     if (!chosen) return;
-    const finalName = chosen.toLowerCase().endsWith('.fw')
+    const finalName = chosen.toLowerCase().endsWith(ext)
       ? chosen
-      : `${chosen}.fw`;
-    const buffer = encodeFwFile(project, store.getAudioBlobs());
+      : `${chosen}${ext}`;
+    const buffer = encodeProjectForFormat(project, format);
     currentFileHandle = null;
     triggerBrowserDownload(buffer, finalName);
     store.markSaved();
     toast.showToast(`Show salvo em ${finalName}`, 'success');
   } catch (err) {
     const msg =
-      err instanceof Error ? err.message : 'Não foi possível salvar o arquivo .fw.';
+      err instanceof Error ? err.message : 'Não foi possível salvar o arquivo (.fw/.fwc).';
     toast.showToast(msg, 'error');
   }
 }
 
-async function handleOpenFile(file: File): Promise<void> {
+interface OpenableFileHandle extends WritableFileHandleLike {
+  getFile(): Promise<File>;
+}
+
+/**
+ * Feature 016 (T014/FR-006): "Abrir existente…" com handle de escrita. O picker
+ * roda DENTRO da user-activation do clique em `#tb-open-btn` (via callback
+ * `onOpenFileRequest` do TopBar) — fora de `handleOpenFile(file)`, onde o
+ * `<input type="file">` já consumiu a ativação. Cancelar (AbortError) é um
+ * no-op; o caller só existe quando `showOpenFilePicker` está disponível.
+ */
+async function handleOpenFileWithPicker(): Promise<void> {
+  const winWithPicker = window as unknown as {
+    showOpenFilePicker?: (opts: {
+      types?: Array<{ description: string; accept: Record<string, string[]> }>;
+    }) => Promise<OpenableFileHandle[]>;
+  };
+  if (typeof winWithPicker.showOpenFilePicker !== 'function') return;
+  let handle: OpenableFileHandle;
+  try {
+    const handles = await winWithPicker.showOpenFilePicker({
+      types: [
+        {
+          description: 'Show Pirotécnico PyroLab (.fw/.fwc)',
+          accept: { 'application/octet-stream': ['.fw', '.fwc'] },
+        },
+      ],
+    });
+    const first = handles[0];
+    if (!first) return;
+    handle = first;
+  } catch {
+    // AbortError = usuário cancelou o picker; outras falhas do picker também
+    // caem aqui silenciosamente — o fluxo legado (<input>/drag) segue disponível.
+    return;
+  }
+  try {
+    const file = await handle.getFile();
+    // Regra 3 (FR-006): o handle de escrita + o formato do nome do arquivo
+    // guiam os "Salvar" seguintes; o dirty-check acontece dentro de
+    // handleOpenFile antes de aplicar o projeto carregado.
+    await handleOpenFile(file, handle);
+  } catch {
+    toast.showToast(
+      'Não foi possível ler o arquivo selecionado (.fw/.fwc).',
+      'error'
+    );
+  }
+}
+
+async function handleOpenFile(
+  file: File,
+  writeHandle?: OpenableFileHandle | null
+): Promise<void> {
   if (store.isDirty()) {
     const ok = await toast.confirmAction(
       'Descartar alterações não salvas?',
-      'Você possui alterações não salvas no show atual. Deseja abrir o novo arquivo .fw mesmo assim?',
+      'Você possui alterações não salvas no show atual. Deseja abrir o novo arquivo .fw/.fwc mesmo assim?',
       'Abrir arquivo',
       'Cancelar'
     );
@@ -1956,7 +2180,19 @@ async function handleOpenFile(file: File): Promise<void> {
     if (playback.isRunning()) {
       playback.stop();
     }
-    currentFileHandle = null;
+    // Feature 016 (T014/data-model §3, regra 3): com handle do picker, o
+    // handle de escrita + o formato derivado do NOME do arquivo abrem a sessão
+    // ("Salvar" seguinte mantém o formato sem perguntar). Sem handle (input
+    // file/drag-and-drop) o formato também vem do nome — só o handle fica nulo.
+    currentFileHandle = writeHandle ?? null;
+    currentSaveFormat = formatFromFileName(writeHandle?.name ?? file.name);
+    openedFileHadEmbeddedAudio = false;
+    for (const bytes of audioBlobs.values()) {
+      if (bytes.byteLength > 0) {
+        openedFileHadEmbeddedAudio = true;
+        break;
+      }
+    }
     engine.reset();
     musicPlayer.dropCachedBuffer(); // Decoded buffers belong to the OLD project.
     store.loadProject(loaded, audioBlobs);
@@ -1986,7 +2222,7 @@ async function handleOpenFile(file: File): Promise<void> {
     const msg =
       err instanceof FwFileError
         ? err.message
-        : 'Arquivo inválido: não foi possível abrir este arquivo .fw.';
+        : 'Arquivo inválido: não foi possível abrir este arquivo .fw/.fwc.';
     toast.showToast(msg, 'error', 4800);
   }
 }
@@ -2006,6 +2242,9 @@ async function handleNewShow(): Promise<void> {
     playback.stop();
   }
   currentFileHandle = null;
+  // Feature 016 (data-model §3): a project switch resets the save-format memory.
+  currentSaveFormat = null;
+  openedFileHadEmbeddedAudio = false;
   engine.reset();
   const keptHeight = currentTimelineHeightPx;
   store.resetNew();
@@ -2018,6 +2257,87 @@ async function handleNewShow(): Promise<void> {
   toast.showToast('Novo show criado.', 'info', 2200);
 }
 
+/**
+ * Feature 016 (T033 / FR-013 iv): Selective `musicPlayer` decoded-buffer cache
+ * synchronization. Compares the bytes previously cached for each `assetId`
+ * against the next project's blobs:
+ * - removed asset  → `dropCachedBuffer(assetId)`
+ * - changed bytes  → `dropCachedBuffer(assetId)` + async re-decode
+ * - identical bytes → cached buffer preserved untouched (zero re-decode)
+ */
+const lastCachedAudioBytesByAssetId = new Map<string, Uint8Array>();
+
+function audioBytesEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function syncMusicPlayerCacheSelectively(nextProject: ShowProject): void {
+  const blobs = store.getAudioBlobs();
+  const nextAssets = nextProject.audioAssets ?? [];
+  const nextAssetIds = new Set(nextAssets.map((a) => a.id));
+
+  // 1. Drop buffers for removed assets.
+  for (const prevAssetId of Array.from(lastCachedAudioBytesByAssetId.keys())) {
+    if (!nextAssetIds.has(prevAssetId)) {
+      musicPlayer.dropCachedBuffer(prevAssetId);
+      lastCachedAudioBytesByAssetId.delete(prevAssetId);
+    }
+  }
+
+  // 2. For present assets, drop & re-decode only those whose bytes changed.
+  const toDecode: Array<{ assetId: string; bytes: Uint8Array }> = [];
+  for (const asset of nextAssets) {
+    const nextBytes = blobs.get(asset.blobId);
+    const hasBytes = Boolean(nextBytes && nextBytes.byteLength > 0);
+    const prevBytes = lastCachedAudioBytesByAssetId.get(asset.id);
+
+    if (!hasBytes) {
+      if (prevBytes !== undefined) {
+        musicPlayer.dropCachedBuffer(asset.id);
+        lastCachedAudioBytesByAssetId.delete(asset.id);
+      }
+      continue;
+    }
+
+    if (
+      prevBytes !== undefined &&
+      audioBytesEqual(prevBytes, nextBytes) &&
+      musicPlayer.getCachedBuffer(asset.id) !== null
+    ) {
+      // Unchanged bytes and already cached: keep buffer untouched.
+      continue;
+    }
+
+    musicPlayer.dropCachedBuffer(asset.id);
+    lastCachedAudioBytesByAssetId.set(asset.id, nextBytes!);
+    toDecode.push({ assetId: asset.id, bytes: nextBytes! });
+  }
+
+  if (toDecode.length > 0) {
+    void (async () => {
+      for (const item of toDecode) {
+        // Guard against superseding project edits while decoding.
+        if (lastCachedAudioBytesByAssetId.get(item.assetId) !== item.bytes) continue;
+        const decoded = await musicPlayer.decode(item.bytes);
+        if (lastCachedAudioBytesByAssetId.get(item.assetId) !== item.bytes) continue;
+        if ('buffer' in decoded) {
+          musicPlayer.cacheBuffer(item.assetId, decoded.buffer);
+        }
+      }
+      if (appMode === 'builder') {
+        const cur = store.getProject();
+        timeline.render(cur);
+        syncAudioStashMode(cur);
+      }
+    })();
+  }
+}
+
 function handleUndoAiUpdate(): void {
   const snapshot = mcpBridge.popUndoSnapshot();
   if (!snapshot) return;
@@ -2026,6 +2346,7 @@ function handleUndoAiUpdate(): void {
   }
   engine.reset();
   store.loadProject(snapshot.previousProject);
+  syncMusicPlayerCacheSelectively(snapshot.previousProject);
   clearTransientLayerUiStates();
   // T016: o restore da ponte também é troca de estado — pilha local reinicia.
   undoHistory.clear();
@@ -2211,6 +2532,7 @@ const mcpBridge = new McpBridgeClient({
     }
     engine.reset();
     store.loadProject(nextProject);
+    syncMusicPlayerCacheSelectively(nextProject);
     clearTransientLayerUiStates();
     // T016 + data-model §3: apply remoto da ponte usa loadProject, logo a
     // pilha local de Ctrl+Z é reiniciada aqui (o "Desfazer" próprio da ponte
@@ -2222,6 +2544,40 @@ const mcpBridge = new McpBridgeClient({
       label: 'Desfazer',
       onClick: handleUndoAiUpdate,
     });
+  },
+  getAudioBlobs: () => store.getAudioBlobs(),
+  registerAudioBlob: (blobId, bytes, assetId) => {
+    store.registerAudioBlob(blobId, bytes);
+    const prevBytes = lastCachedAudioBytesByAssetId.get(assetId);
+    if (
+      prevBytes !== undefined &&
+      audioBytesEqual(prevBytes, bytes) &&
+      musicPlayer.getCachedBuffer(assetId) !== null
+    ) {
+      return;
+    }
+    musicPlayer.dropCachedBuffer(assetId);
+    lastCachedAudioBytesByAssetId.set(assetId, bytes);
+    void (async () => {
+      if (lastCachedAudioBytesByAssetId.get(assetId) !== bytes) return;
+      const decoded = await musicPlayer.decode(bytes);
+      if (lastCachedAudioBytesByAssetId.get(assetId) !== bytes) return;
+      if ('buffer' in decoded) {
+        musicPlayer.cacheBuffer(assetId, decoded.buffer);
+      }
+      if (appMode === 'builder') {
+        const cur = store.getProject();
+        timeline.render(cur);
+        syncAudioStashMode(cur);
+      }
+    })();
+  },
+  onAudioManifestReconciled: () => {
+    if (appMode === 'builder') {
+      const cur = store.getProject();
+      timeline.render(cur);
+      syncAudioStashMode(cur);
+    }
   },
   onPreviewCommand: handleMcpPreviewCommand,
   onConnectionStateChange: (state, message) => {
@@ -2304,6 +2660,17 @@ const topBar = new TopBar({
   onOpenFile: (file) => {
     void handleOpenFile(file);
   },
+  // Feature 016 (T014): "Abrir existente…" — o picker (quando disponível) roda
+  // na user-activation do clique. Sem showOpenFilePicker (ex.: Firefox) o
+  // callback fica ABSENTE de propósito e o TopBar mantém o fallback
+  // <input type="file"> + drag-and-drop.
+  onOpenFileRequest:
+    typeof (window as unknown as { showOpenFilePicker?: unknown })
+      .showOpenFilePicker === 'function'
+      ? () => {
+          void handleOpenFileWithPicker();
+        }
+      : undefined,
   onSaveFile: () => {
     void handleSaveFile();
   },

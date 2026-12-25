@@ -87,6 +87,7 @@ export function createPyroLabMcpServer(
             inspectShow(session.getProject(), {
               sourceFilePath: session.lastSavedPath,
               isDirty: session.isDirty(),
+              audioBlobs: session.store.getAudioBlobs(),
             }),
             null,
             2
@@ -145,7 +146,7 @@ export function createPyroLabMcpServer(
                 '2. Crie o projeto com create_show definindo título, duração, cenário ("black" ou "night-beach"), launchDepthCm opcional (escala 1:10 em cm: 250..100000) e camadas temáticas claras (ex.: Abertura, Ato Principal, Respiro, Gran Finale).',
                 '3. Componha os atos combinando compose_choreography (salvo, fan, wave, symmetric_pair, rhythm, finale — podendo definir layerLaunchDepthCm por ato para múltiplos planos de profundidade!) e add_cues (usando burstTime para explosões sincronizadas e customAfterglowSec para efeitos dramáticos em câmera lenta).',
                 '4. Execute inspect_show e diagnose_show para revisar equilíbrio horizontal, lacunas, acúmulos e silêncio final; ajuste o que melhorar a coreografia.',
-                '5. Se o usuário estiver com a aba conectada ao vivo, use sync_to_browser; para salvar em arquivo .fw, SEMPRE pergunte primeiro em qual pasta/nome o usuário deseja salvar antes de chamar save_fw_show.',
+                '5. Se o usuário estiver com a aba conectada ao vivo, use sync_to_browser; para salvar em arquivo .fw (leve) ou .fwc (completo, preserva músicas), SEMPRE pergunte primeiro em qual pasta/nome e qual formato o usuário deseja antes de chamar save_fw_show.',
               ]
                 .filter((line) => line !== undefined)
                 .join('\n'),
@@ -231,6 +232,7 @@ export function createPyroLabMcpServer(
         const show = inspectShow(session.getProject(), {
           sourceFilePath: session.lastSavedPath,
           isDirty: session.isDirty(),
+          audioBlobs: session.store.getAudioBlobs(),
         });
         return formatMcpJsonResult({ revision, show });
       } catch (err) {
@@ -242,11 +244,11 @@ export function createPyroLabMcpServer(
   server.registerTool(
     'open_fw_show',
     {
-      title: 'Abrir Show .fw',
+      title: 'Abrir Show .fw/.fwc',
       description:
-        'Lê um arquivo .fw (v1 a v9) existente no disco, valida extensão .fw e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera, profundidades de projeto/camadas, aba ativa e seleção múltipla) e retorna o resumo completo.',
+        'Lê um arquivo .fw ou .fwc (v1 a v9) existente no disco, valida extensão e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera, profundidades de projeto/camadas, aba ativa, seleção múltipla e, quando presentes, os bytes de áudio do stash) e retorna o resumo completo. Arquivos .fwc são completos/autocontidos; .fw legados com áudio embutido também restauram o conteúdo.',
       inputSchema: {
-        filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw existente'),
+        filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw/.fwc existente'),
       },
     },
     async ({ filePath }) => {
@@ -254,11 +256,13 @@ export function createPyroLabMcpServer(
         const loaded = await readFwFileFromDisk(filePath);
         const revision = session.loadProjectFromDisk(
           loaded.project,
-          loaded.filePath
+          loaded.filePath,
+          loaded.audioBlobs
         );
         const show = inspectShow(session.getProject(), {
           sourceFilePath: loaded.filePath,
           isDirty: session.isDirty(),
+          audioBlobs: session.store.getAudioBlobs(),
         });
         return formatMcpJsonResult({
           revision,
@@ -274,25 +278,38 @@ export function createPyroLabMcpServer(
   server.registerTool(
     'save_fw_show',
     {
-      title: 'Salvar Show em Arquivo .fw',
+      title: 'Salvar Show em Arquivo .fw/.fwc',
       description:
-        'Salva o rascunho ativo em um arquivo nativo .fw v9 (com cenário 3D, câmera, profundidade de disparo e de explosão do projeto e por camada em cm 1:10, escala manual de explosão por fogo, seeds, cores livres, trajetória/balanço, aba ativa e seleção múltipla). REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente o caminho de destino. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente.',
+        'Salva o rascunho ativo em um arquivo nativo .fw (LEVE — metadados sem bytes de áudio) ou .fwc (COMPLETO/autocontido — embute os bytes do stash quando o destino termina em .fwc), v9, com cenário 3D, câmera, profundidade de disparo e de explosão do projeto e por camada em cm 1:10, escala manual de explosão por fogo, seeds, cores livres, trajetória/balanço, aba ativa, seleção múltipla e áudio. REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar (e qual formato — .fw leve ou .fwc completo) antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente. Sobrescrever um .fw existente que contém áudio embutido exige confirmAudioDiscard=true (as músicas sairiam do arquivo — prefira destino .fwc); salvar .fwc com itens do stash sem conteúdo exige allowIncompleteAudio=true.',
       inputSchema: {
         filePath: z
           .string()
-          .describe('Caminho explícito de destino terminando obrigatoriamente em ".fw"'),
+          .describe('Caminho explícito de destino terminando obrigatoriamente em ".fw" (leve) ou ".fwc" (completo, autocontido)'),
         overwrite: z
           .boolean()
           .optional()
           .describe('Padrão false. Só informe true após confirmação explícita do usuário para substituir arquivo existente.'),
+        confirmAudioDiscard: z
+          .boolean()
+          .optional()
+          .describe('Padrão false. Obrigatório true para sobrescrever um .fw existente QUE CONTENHA áudio embutido no formato leve (as músicas serão descartadas do arquivo; prefira salvar em .fwc).'),
+        allowIncompleteAudio: z
+          .boolean()
+          .optional()
+          .describe('Padrão false. Obrigatório true para gravar um .fwc quando há itens do stash sem conteúdo (pendentes); reimportar os originais é o recomendado.'),
       },
     },
-    async ({ filePath, overwrite }) => {
+    async ({ filePath, overwrite, confirmAudioDiscard, allowIncompleteAudio }) => {
       try {
         const saved = await saveFwFileToDisk(
           session.getProject(),
           filePath,
-          Boolean(overwrite)
+          Boolean(overwrite),
+          session.store.getAudioBlobs(),
+          {
+            confirmAudioDiscard: Boolean(confirmAudioDiscard),
+            allowIncompleteAudio: Boolean(allowIncompleteAudio),
+          }
         );
         session.markSaved(saved.filePath);
         const project = session.getProject();
@@ -648,6 +665,132 @@ export function createPyroLabMcpServer(
             force: args.force,
           })
         );
+      } catch (err) {
+        return formatMcpErrorResult(err);
+      }
+    }
+  );
+
+  // =========================================================================
+  // Feature 016 — Audio stash & blocks (manage_audio, FR-015)
+  // =========================================================================
+
+  server.registerTool(
+    'manage_audio',
+    {
+      title: 'Gerenciar Áudio (Stash e Blocos)',
+      description:
+        'Gerencia músicas e blocos de áudio do show. Stash: import_asset lê um arquivo do sistema de arquivos do servidor MCP — a duração é medida OFFLINE pelos parsers estruturais, o agente nunca a informa — e delete_asset remove itens em cascata (blocos referenciados somem na mesma entrada de undo). Em conflito de nome, onNameConflict espelha o diálogo da interface web: "copy" cria "<base> cópia N", "replace" troca o conteúdo mantendo o ID (trims clampados) e "reject" recusa citando o nome. Blocos (apenas em camadas de áudio, criadas via manage_layer action "create" kind "audio"): add_cue posiciona um bloco com ocupação exclusiva por faixa (sobreposição ⇒ TRACK_OVERLAP; contíguos aceitos), move_cue move com snap automático em bordas de blocos vizinhos e reporta {cue, moved, snapped, blocked} honestamente, resize_trim ajusta o trecho usado dentro do arquivo (piso MIN_AUDIO_BLOCK_SEC) e remove_cue exclui um bloco. Camadas de áudio não aceitam fogos — use manage_audio para conteúdo de áudio.',
+      inputSchema: {
+        action: z
+          .enum([
+            'import_asset',
+            'delete_asset',
+            'add_cue',
+            'move_cue',
+            'resize_trim',
+            'remove_cue',
+          ])
+          .describe('Operação a executar no stash de áudio ou nos blocos'),
+        filePath: z
+          .string()
+          .optional()
+          .describe(
+            'Caminho do arquivo de áudio no servidor MCP (obrigatório em import_asset). Formatos aceitos: MP3, WAV, OGG (+.opus), M4A (+.aac) e FLAC.'
+          ),
+        onNameConflict: z
+          .enum(['copy', 'replace', 'reject'])
+          .optional()
+          .describe(
+            'Política para nome já existente no stash (padrão "copy"): "copy" importa como "<base> cópia N", "replace" substitui o conteúdo mantendo o ID com trims clampados, "reject" recusa citando o nome.'
+          ),
+        assetId: z
+          .string()
+          .optional()
+          .describe(
+            'ID da música no stash (obrigatório em delete_asset e add_cue; descubra os IDs via inspect_show → audioAssets).'
+          ),
+        trackId: z
+          .string()
+          .optional()
+          .describe(
+            'ID da faixa de uma camada de áudio onde o bloco será criado (obrigatório em add_cue; descubra via inspect_show → layers → tracks).'
+          ),
+        startTime: z
+          .number()
+          .optional()
+          .describe(
+            'Início do bloco na timeline global em segundos (add_cue, padrão 0; negativo é clampado para 0).'
+          ),
+        trimStartSec: z
+          .number()
+          .optional()
+          .describe(
+            'Início do trecho usado DENTRO do arquivo de áudio em segundos (add_cue padrão 0; resize_trim obrigatório). Clampado a [0, duração do arquivo] com piso MIN_AUDIO_BLOCK_SEC.'
+          ),
+        trimEndSec: z
+          .number()
+          .optional()
+          .describe(
+            'Fim do trecho usado DENTRO do arquivo de áudio em segundos (add_cue padrão = duração total; resize_trim obrigatório). Clampado a [0, duração do arquivo] com piso MIN_AUDIO_BLOCK_SEC.'
+          ),
+        cueId: z
+          .string()
+          .optional()
+          .describe(
+            'ID do bloco de música (obrigatório em move_cue, resize_trim e remove_cue; descubra via inspect_show → audioCues).'
+          ),
+        targetTrackId: z
+          .string()
+          .optional()
+          .describe(
+            'ID da faixa de destino (obrigatório em move_cue; deve pertencer a uma camada de áudio — camadas de fogos recusam blocos de música).'
+          ),
+        desiredStartTime: z
+          .number()
+          .optional()
+          .describe(
+            'Horário desejado para o bloco na timeline global em segundos (obrigatório em move_cue). Se colidir com vizinhos, o snap encaixa em bordas livres quando possível; caso contrário blocked=true e o bloco permanece onde está.'
+          ),
+      },
+    },
+    async (args) => {
+      try {
+        const input =
+          args.action === 'import_asset'
+            ? {
+                action: 'import_asset' as const,
+                filePath: args.filePath ?? '',
+                onNameConflict: args.onNameConflict,
+              }
+            : args.action === 'delete_asset'
+              ? { action: 'delete_asset' as const, assetId: args.assetId ?? '' }
+              : args.action === 'add_cue'
+                ? {
+                    action: 'add_cue' as const,
+                    trackId: args.trackId ?? '',
+                    assetId: args.assetId ?? '',
+                    startTime: args.startTime,
+                    trimStartSec: args.trimStartSec,
+                    trimEndSec: args.trimEndSec,
+                  }
+                : args.action === 'move_cue'
+                  ? {
+                      action: 'move_cue' as const,
+                      cueId: args.cueId ?? '',
+                      targetTrackId: args.targetTrackId ?? '',
+                      desiredStartTime: args.desiredStartTime,
+                    }
+                  : args.action === 'resize_trim'
+                    ? {
+                        action: 'resize_trim' as const,
+                        cueId: args.cueId ?? '',
+                        trimStartSec: args.trimStartSec,
+                        trimEndSec: args.trimEndSec,
+                      }
+                    : { action: 'remove_cue' as const, cueId: args.cueId ?? '' };
+        const result = await session.manageAudio(input);
+        return formatMcpJsonResult(result);
       } catch (err) {
         return formatMcpErrorResult(err);
       }
@@ -1151,6 +1294,7 @@ export function createPyroLabMcpServer(
           fromSec: args.fromSec,
           toSec: args.toSec,
           limit: args.limit,
+          audioBlobs: session.store.getAudioBlobs(),
         });
         return formatMcpJsonResult(summary);
       } catch (err) {

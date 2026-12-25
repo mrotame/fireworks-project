@@ -1674,6 +1674,41 @@ describe('ShowStore audioCues mutators (feature 014 — T013 / FR-009..FR-012)',
     // Asset não existe ⇒ no-op.
     expect(store.resizeAudioCueTrim('acue-inexistente', 0, 1)).toBeNull();
   });
+
+  it('probeAudioCuePlacement espelha a resolução de addAudioCue e reporta ocupação exclusiva sem mutar (FR-015)', () => {
+    const { store, assetId } = makeAudioStore(); // asset 10 s; track-2 áudio, track-1 fogos
+
+    // Camada errada ⇒ wrong_layer; asset desconhecido ⇒ unknown_asset.
+    expect(
+      store.probeAudioCuePlacement({ trackId: 'track-1', assetId, startTime: 0 })
+    ).toEqual({ ok: false, reason: 'wrong_layer' });
+    expect(
+      store.probeAudioCuePlacement({ trackId: 'track-2', assetId: 'audio-999', startTime: 0 })
+    ).toEqual({ ok: false, reason: 'unknown_asset' });
+
+    // Resolução espelha addAudioCue: clamp de startTime + trecho usado.
+    expect(
+      store.probeAudioCuePlacement({
+        trackId: 'track-2',
+        assetId,
+        startTime: -5,
+        trimStartSec: 0.25,
+        trimEndSec: 1.75,
+      })
+    ).toEqual({ ok: true, startTime: 0, usedSec: 1.5 });
+
+    // Ocupação exclusiva (FR-015): contíguo à borda é aceito; sobreposição não.
+    expect(store.addAudioCue({ trackId: 'track-2', assetId, startTime: 0 })).not.toBeNull(); // [0..10]
+    expect(
+      store.probeAudioCuePlacement({ trackId: 'track-2', assetId, startTime: 10 })
+    ).toEqual({ ok: true, startTime: 10, usedSec: 10 });
+    expect(
+      store.probeAudioCuePlacement({ trackId: 'track-2', assetId, startTime: 5 })
+    ).toEqual({ ok: false, reason: 'overlap' });
+
+    // O probe nunca muta o estado.
+    expect(store.getProject().audioCues ?? []).toHaveLength(1);
+  });
 });
 
 
@@ -1897,5 +1932,89 @@ describe('ShowStore — preservação de escala/burst em duplicação e moviment
     const clone = store.duplicateLayer(audio.layer.id)!;
     expect(clone.kind).toBe('audio');
     expect(clone.burstDepthCm).toBeUndefined();
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Feature 016 (T005) — RED: FR-017 preservação de blobs na abertura.
+// Hoje `ShowStore.loadProject` executa `this.audioBlobs.clear()` incondicionalmente
+// (~:658), apagando o registro vivo mesmo quando os blobs foram recebidos no
+// parâmetro (e mesmo quando NENHUM foi recebido — o que quebra undo da ponte e
+// apply remoto). Contract: fwc-save-formats.md §5; data-model.md §1.3/§7 (SC-009).
+// ---------------------------------------------------------------------------
+
+describe('ShowStore 016 — FR-017: loadProject preserva blobs do registro vivo (T005)', () => {
+  const audioBytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x42]);
+
+  function projectWithAudioAsset(): {
+    project: ReturnType<typeof createDefaultShowProject>;
+    blobId: string;
+  } {
+    const store = new ShowStore();
+    const asset = store.importAudioAsset({
+      name: 'trilha.mp3',
+      format: 'mp3',
+      durationSec: 10,
+      bytes: audioBytes,
+    }).asset!;
+    // Captura escalares ANTES de qualquer mutação (asset é referência viva).
+    const blobId = asset.blobId;
+    const projectId = asset.id;
+    const project = cloneShowProject(store.getProject());
+    return { project };
+  }
+
+  it('loadProject(loaded, audioBlobs) preserva os blobs recebidos no registro vivo', () => {
+    const store = new ShowStore();
+    const { project } = projectWithAudioAsset();
+    // Pré-condição: registro já tem algo que seria apagado pelo clear atual.
+    store.registerAudioBlob('blob-antigo', new Uint8Array([1, 2, 3]));
+
+    store.loadProject(project, new Map([['blob-x', audioBytes]]));
+
+    const registry = store.getAudioBlobs();
+    expect(registry.get('blob-x')).toEqual(audioBytes);
+    // Clear incondicional atual apaga TUDO — este assert deve FALHAR antes do fix.
+    expect(registry.has('blob-antigo')).toBe(false); // substituição total quando há parâmetro
+  });
+
+  it('loadProject(loaded) SEM o parâmetro mantém o registro vivo intocado', () => {
+    const store = new ShowStore();
+    store.registerAudioBlob('blob-manter', audioBytes);
+    const { project } = projectWithAudioAsset();
+
+    store.loadProject(project); // sem blobs — caminho do undo da ponte/apply remoto (main.ts:2028,2213)
+
+    expect(store.getAudioBlobs().get('blob-manter')).toEqual(audioBytes);
+  });
+
+  it('resetNew continua limpando o registro explicitamente', () => {
+    const store = new ShowStore();
+    store.registerAudioBlob('blob-lixo', audioBytes);
+    store.resetNew();
+    expect(store.getAudioBlobs().size).toBe(0);
+  });
+
+  it('SC-009 end-to-end: abrir .fwc com áudio e salvar preserva os bytes de entrada', async () => {
+    const { encodeFwFile, decodeFwFileWithBlobs } = await import(
+      '../../src/show/FwFormat'
+    );
+    // Simula o fluxo handleOpenFile → Salvar: decode do .fwc → loadProject(blobs) → encode.
+    const origem = new ShowStore();
+    origem.importAudioAsset({
+      name: 'cancao.wav',
+      format: 'wav',
+      durationSec: 5,
+      bytes: audioBytes,
+    });
+    const arquivo = encodeFwFile(origem.getProject(), origem.getAudioBlobs());
+
+    const destino = new ShowStore();
+    const { project: loaded, audioBlobs } = decodeFwFileWithBlobs(arquivo);
+    destino.loadProject(loaded, audioBlobs); // handleOpenFile já repassa os blobs (:1962)
+
+    const reencode = encodeFwFile(destino.getProject(), destino.getAudioBlobs());
+    expect(new Uint8Array(reencode)).toEqual(new Uint8Array(arquivo));
   });
 });
