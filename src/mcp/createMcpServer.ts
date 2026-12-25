@@ -678,13 +678,20 @@ export function createPyroLabMcpServer(
   server.registerTool(
     'manage_audio',
     {
-      title: 'Gerenciar Áudio (Stash)',
+      title: 'Gerenciar Áudio (Stash e Blocos)',
       description:
-        'Importa músicas do sistema de arquivos do servidor MCP para o stash compartilhado do show (import_asset) ou remove itens do stash em cascata (delete_asset). A duração de cada importação é medida OFFLINE pelos parsers estruturais — o agente nunca a informa. Em conflito de nome, onNameConflict espelha o diálogo da interface web: "copy" cria "<base> cópia N", "replace" troca o conteúdo mantendo o ID (trims clampados) e "reject" recusa citando o nome. Camadas de áudio são criadas via manage_layer(action: "create", kind: "audio").',
+        'Gerencia músicas e blocos de áudio do show. Stash: import_asset lê um arquivo do sistema de arquivos do servidor MCP — a duração é medida OFFLINE pelos parsers estruturais, o agente nunca a informa — e delete_asset remove itens em cascata (blocos referenciados somem na mesma entrada de undo). Em conflito de nome, onNameConflict espelha o diálogo da interface web: "copy" cria "<base> cópia N", "replace" troca o conteúdo mantendo o ID (trims clampados) e "reject" recusa citando o nome. Blocos (apenas em camadas de áudio, criadas via manage_layer action "create" kind "audio"): add_cue posiciona um bloco com ocupação exclusiva por faixa (sobreposição ⇒ TRACK_OVERLAP; contíguos aceitos), move_cue move com snap automático em bordas de blocos vizinhos e reporta {cue, moved, snapped, blocked} honestamente, resize_trim ajusta o trecho usado dentro do arquivo (piso MIN_AUDIO_BLOCK_SEC) e remove_cue exclui um bloco. Camadas de áudio não aceitam fogos — use manage_audio para conteúdo de áudio.',
       inputSchema: {
         action: z
-          .enum(['import_asset', 'delete_asset'])
-          .describe('Operação a executar no stash de áudio'),
+          .enum([
+            'import_asset',
+            'delete_asset',
+            'add_cue',
+            'move_cue',
+            'resize_trim',
+            'remove_cue',
+          ])
+          .describe('Operação a executar no stash de áudio ou nos blocos'),
         filePath: z
           .string()
           .optional()
@@ -701,23 +708,88 @@ export function createPyroLabMcpServer(
           .string()
           .optional()
           .describe(
-            'ID da música no stash (obrigatório em delete_asset; descubra os IDs via inspect_show → audioAssets).'
+            'ID da música no stash (obrigatório em delete_asset e add_cue; descubra os IDs via inspect_show → audioAssets).'
+          ),
+        trackId: z
+          .string()
+          .optional()
+          .describe(
+            'ID da faixa de uma camada de áudio onde o bloco será criado (obrigatório em add_cue; descubra via inspect_show → layers → tracks).'
+          ),
+        startTime: z
+          .number()
+          .optional()
+          .describe(
+            'Início do bloco na timeline global em segundos (add_cue, padrão 0; negativo é clampado para 0).'
+          ),
+        trimStartSec: z
+          .number()
+          .optional()
+          .describe(
+            'Início do trecho usado DENTRO do arquivo de áudio em segundos (add_cue padrão 0; resize_trim obrigatório). Clampado a [0, duração do arquivo] com piso MIN_AUDIO_BLOCK_SEC.'
+          ),
+        trimEndSec: z
+          .number()
+          .optional()
+          .describe(
+            'Fim do trecho usado DENTRO do arquivo de áudio em segundos (add_cue padrão = duração total; resize_trim obrigatório). Clampado a [0, duração do arquivo] com piso MIN_AUDIO_BLOCK_SEC.'
+          ),
+        cueId: z
+          .string()
+          .optional()
+          .describe(
+            'ID do bloco de música (obrigatório em move_cue, resize_trim e remove_cue; descubra via inspect_show → audioCues).'
+          ),
+        targetTrackId: z
+          .string()
+          .optional()
+          .describe(
+            'ID da faixa de destino (obrigatório em move_cue; deve pertencer a uma camada de áudio — camadas de fogos recusam blocos de música).'
+          ),
+        desiredStartTime: z
+          .number()
+          .optional()
+          .describe(
+            'Horário desejado para o bloco na timeline global em segundos (obrigatório em move_cue). Se colidir com vizinhos, o snap encaixa em bordas livres quando possível; caso contrário blocked=true e o bloco permanece onde está.'
           ),
       },
     },
     async (args) => {
       try {
-        const result =
+        const input =
           args.action === 'import_asset'
-            ? await session.manageAudio({
-                action: 'import_asset',
+            ? {
+                action: 'import_asset' as const,
                 filePath: args.filePath ?? '',
                 onNameConflict: args.onNameConflict,
-              })
-            : await session.manageAudio({
-                action: 'delete_asset',
-                assetId: args.assetId ?? '',
-              });
+              }
+            : args.action === 'delete_asset'
+              ? { action: 'delete_asset' as const, assetId: args.assetId ?? '' }
+              : args.action === 'add_cue'
+                ? {
+                    action: 'add_cue' as const,
+                    trackId: args.trackId ?? '',
+                    assetId: args.assetId ?? '',
+                    startTime: args.startTime,
+                    trimStartSec: args.trimStartSec,
+                    trimEndSec: args.trimEndSec,
+                  }
+                : args.action === 'move_cue'
+                  ? {
+                      action: 'move_cue' as const,
+                      cueId: args.cueId ?? '',
+                      targetTrackId: args.targetTrackId ?? '',
+                      desiredStartTime: args.desiredStartTime,
+                    }
+                  : args.action === 'resize_trim'
+                    ? {
+                        action: 'resize_trim' as const,
+                        cueId: args.cueId ?? '',
+                        trimStartSec: args.trimStartSec,
+                        trimEndSec: args.trimEndSec,
+                      }
+                    : { action: 'remove_cue' as const, cueId: args.cueId ?? '' };
+        const result = await session.manageAudio(input);
         return formatMcpJsonResult(result);
       } catch (err) {
         return formatMcpErrorResult(err);

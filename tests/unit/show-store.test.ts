@@ -1674,6 +1674,41 @@ describe('ShowStore audioCues mutators (feature 014 — T013 / FR-009..FR-012)',
     // Asset não existe ⇒ no-op.
     expect(store.resizeAudioCueTrim('acue-inexistente', 0, 1)).toBeNull();
   });
+
+  it('probeAudioCuePlacement espelha a resolução de addAudioCue e reporta ocupação exclusiva sem mutar (FR-015)', () => {
+    const { store, assetId } = makeAudioStore(); // asset 10 s; track-2 áudio, track-1 fogos
+
+    // Camada errada ⇒ wrong_layer; asset desconhecido ⇒ unknown_asset.
+    expect(
+      store.probeAudioCuePlacement({ trackId: 'track-1', assetId, startTime: 0 })
+    ).toEqual({ ok: false, reason: 'wrong_layer' });
+    expect(
+      store.probeAudioCuePlacement({ trackId: 'track-2', assetId: 'audio-999', startTime: 0 })
+    ).toEqual({ ok: false, reason: 'unknown_asset' });
+
+    // Resolução espelha addAudioCue: clamp de startTime + trecho usado.
+    expect(
+      store.probeAudioCuePlacement({
+        trackId: 'track-2',
+        assetId,
+        startTime: -5,
+        trimStartSec: 0.25,
+        trimEndSec: 1.75,
+      })
+    ).toEqual({ ok: true, startTime: 0, usedSec: 1.5 });
+
+    // Ocupação exclusiva (FR-015): contíguo à borda é aceito; sobreposição não.
+    expect(store.addAudioCue({ trackId: 'track-2', assetId, startTime: 0 })).not.toBeNull(); // [0..10]
+    expect(
+      store.probeAudioCuePlacement({ trackId: 'track-2', assetId, startTime: 10 })
+    ).toEqual({ ok: true, startTime: 10, usedSec: 10 });
+    expect(
+      store.probeAudioCuePlacement({ trackId: 'track-2', assetId, startTime: 5 })
+    ).toEqual({ ok: false, reason: 'overlap' });
+
+    // O probe nunca muta o estado.
+    expect(store.getProject().audioCues ?? []).toHaveLength(1);
+  });
 });
 
 

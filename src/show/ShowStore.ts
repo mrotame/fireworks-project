@@ -1671,6 +1671,35 @@ export class ShowStore {
   }
 
   /**
+   * Feature 016 (T029b, FR-015) — non-mutating placement probe for the MCP
+   * `manage_audio` handler. Resolves startTime/trim EXACTLY like
+   * `addAudioCue` (same clamp + rounding) and reports whether the slot is
+   * free, so callers can reject overlaps BEFORE mutating — the mutator
+   * itself deliberately does not check exclusive occupancy.
+   */
+  public probeAudioCuePlacement(
+    input: AddAudioCueInput
+  ):
+    | { ok: true; startTime: number; usedSec: number }
+    | { ok: false; reason: 'wrong_layer' | 'unknown_asset' | 'overlap' } {
+    if (!this.isAudioTrack(input.trackId)) return { ok: false, reason: 'wrong_layer' };
+    const asset = this.getAudioAssetById(input.assetId);
+    if (!asset) return { ok: false, reason: 'unknown_asset' };
+
+    const startTime = roundTime(clamp(input.startTime, 0, SHOW_LIMITS.MAX_DURATION_SEC));
+    const segment = clampTrimSegment(
+      input.trimStartSec ?? 0,
+      input.trimEndSec ?? asset.durationSec,
+      asset.durationSec
+    );
+    const usedSec = Math.max(0, segment.trimEndSec - segment.trimStartSec);
+    if (this.hasAudioTrackOverlap(input.trackId, startTime, usedSec)) {
+      return { ok: false, reason: 'overlap' };
+    }
+    return { ok: true, startTime, usedSec };
+  }
+
+  /**
    * Allocates a free track for audio drops: scans the target layer's tracks
    * top-to-bottom (NEVER across layers — FR-012/parity with sky drops) and
    * creates a new track INSIDE that same layer when all of them collide.
