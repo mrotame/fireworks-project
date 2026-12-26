@@ -17,8 +17,12 @@ Play Show. Implementação: `src/ui/PlayShowBar.ts` (novo), fiação em
 ## Revelação / ocultação (FR-003, SC-003)
 
 - Zona de revelação: ponteiro a ≤ 96 px da borda inferior ⇒ barra visível com
-  transição ≤ ~300 ms.
+  transição ≤ ~300 ms (opacidade + deslizamento vertical suave a partir da borda
+  inferior, estilo Dock do Lucid).
 - Ocultação automática 1200 ms após o ponteiro sair da zona (sem cliques).
+- Enquanto o ponteiro estiver **sobre a barra** (`pointerenter`/`pointerleave`),
+  durante scrubbing/arrasto de volume ou com foco de teclado dentro dela, a barra
+  permanece visível sem ocultar automaticamente.
 - Se o ponteiro já estiver na zona quando o show inicia, a barra nasce
   visível e só esconde após o atraso de inatividade (edge case "mouse parado
   na borda inferior").
@@ -26,14 +30,37 @@ Play Show. Implementação: `src/ui/PlayShowBar.ts` (novo), fiação em
 
 ## Elementos da barra
 
-1. **Transporte**: botão pausar/reproduzir (toggle); botão retroceder 10 s;
-   botão avançar 10 s.
-2. **Linha de progresso**: do começo ao fim; duração total =
+1. **Linha de progresso (acima dos controles)**: do começo ao fim; duração total =
    `computeTotalShowDurationSec(project)` (research R2); posição atual
    contínua; clique ⇒ seek para o instante proporcional; arrasto contínuo ⇒
-   scrubbing (contrato abaixo).
-3. **Tempo em texto**: "M:SS / M:SS" (decorrido / duração total — Q4).
-4. **Volume**: botão megafone (clique = mute/unmute) + barra arrastável 0..100%.
+   scrubbing (contrato abaixo). Inclui trilha mais espessa no hover/scrub,
+   *thumb* circular com halo âmbar, faixa de prévia de hover e tooltip flutuante
+   `M:SS` acompanhando o cursor.
+2. **Transporte**: botões circulares com ícones SVG vetoriais nítidos (sem
+   glifos Unicode crus) — retroceder 10 s, botão **principal** pausar/reproduzir
+   em destaque âmbar `#f0a429`, avançar 10 s.
+3. **Tempo em texto**: "M:SS / M:SS" (decorrido / duração total — Q4) em
+   algarismos tabulares (`tabular-nums`), com o tempo decorrido destacado em
+   `--text-primary` e o total em `--text-secondary`.
+4. **Volume / status**: botão megafone (clique = mute/unmute) + barra arrastável
+   0..100% na zona direita (junto ou substituindo indicador discreto de estado
+   `Reproduzindo`/`Pausado`/`Fim do show` quando aplicável).
+
+## Apresentação visual e ergonomia (FR-010, Q11)
+
+- **Superfície**: *Obsidian Smoked Glass* coesa com o restante do PyroLab
+  (fundo translúcido escuro + `backdrop-filter: blur(28px) saturate(180%)`,
+  borda hairline com rim light superior e sombra de elevação profunda).
+- **Dimensões**: dock largo e confortável (`width: min(860px, calc(100vw - 48px))`,
+  `bottom: 24px`, `border-radius: 20px`, padding generoso) com adaptação
+  responsiva para viewports estreitos (≤ 640 px).
+- **Layout em 3 zonas**: `grid-template-columns: 1fr auto 1fr` — esquerda
+  (tempo decorrido / total), centro (transporte `−10s`, `▶/❚❚` maior em âmbar,
+  `+10s`), direita (volume e/ou status discreto), garantindo centralização
+  geométrica do Play/Pause.
+- **Acessibilidade**: `:focus-visible` com contorno âmbar nítido em todos os
+  controles interativos; `aria-label` e `title` em pt-BR refletindo o estado
+  atual (`Pausar`, `Retomar`, `Reproduzir novamente`).
 
 ## Scrubbing contínuo (FR-004, Q5/Q7)
 

@@ -22,6 +22,7 @@
 - Q8 (desmutar ao aumentar volume): Com o som mutado, aumentar o volume (↑ ou arrastar acima de 0%) deve desmutar automaticamente? → A: Sim, aumentar o volume acima de 0% desmuta automaticamente; diminuir (↓) ou arrastar para 0% mantém o estado de mudo atual.
 - Q9 (duração total da barra): O que define a duração total exibida na barra de progresso e o limite direito de avançar/arrastar? → A: A duração total da timeline incluindo o período de espera até a última faísca/fumaça apagar.
 - Q10 (fim do show sem loop): Ao atingir o fim da duração total com o Loop desativado (ou ao clicar no fim da barra), o Play Show sai sozinho ou permanece em tela cheia? → A: Permanece em tela cheia no céu escuro com o show pausado no final (saída via duplo ESC, ou revelar a barra para voltar/reproduzir novamente).
+- Q11 (aparência e tamanho da barra inferior): A primeira implementação da barra inferior ficou visualmente simples e pequena demais. Qual o padrão visual esperado? → A: Dock flutuante generoso e refinado estilo player de vídeo moderno / Obsidian Smoked Glass do PyroLab (mais largo e espaçoso, revelação deslizante suave inspirada no Dock do Lucid, linha de progresso no topo com thumb arrastável, prévia de hover e tooltip de tempo, ícones SVG vetoriais nítidos em vez de texto/Unicode simples, botão Play/Pause circular principal em âmbar `#f0a429`, layout em 3 zonas equilibradas `[tempo] [−10 · ▶/❚❚ · +10] [volume/status]` e permanência visível enquanto o ponteiro estiver sobre a barra ou arrastando).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -97,6 +98,7 @@ Durante o Play Show há botão de megafone (muta/desmuta por clique) e barra de 
 - **FR-007**: Volume (0–100%) e estado de mudo MUST ser configurações do projeto, persistidas no formato nativo `.fw` e restauradas pela abertura de arquivo e pelo autosave de sessão (feature 017); qualquer alteração de volume ou mudo (no dropdown do planejador ou durante o Play Show) MUST marcar o projeto como alterado (dirty); abrir um projeto sem esses dados MUST usar o comportamento atual (não mudo, volume padrão).
 - **FR-008**: Os controles novos (barra inferior, atalhos de espaço/setas durante o show) MUST valer exclusivamente no modo Play Show em tela cheia; Planejador e Modo Teste MUST manter seu comportamento atual (o dropdown do planejador é exceção explícita da FR-006).
 - **FR-009**: Os controles MUST respeitar as proteções existentes da apresentação — a saída por duplo ESC MUST continuar funcionando e a barra inferior NÃO MUST interferir nesse fluxo nem exibir telemetria. Ao atingir o fim da duração total com o Loop desativado (ou ao clicar no final da barra), o Play Show MUST permanecer em tela cheia no céu escuro com o show pausado no final, permitindo sair via duplo ESC ou revelar a barra para retroceder/reproduzir novamente.
+- **FR-010**: A barra inferior MUST seguir um padrão visual de dock flutuante generoso e coeso com o estilo *Obsidian Smoked Glass* do PyroLab (Q11): largura confortável em tela cheia (ex.: `min(860px, calc(100vw - 48px))`, responsiva em telas estreitas), revelação com transição suave de opacidade + deslizamento vertical a partir da borda inferior (≤ ~300 ms), linha de progresso posicionada **acima** dos controles com trilha espessa ao hover/arrasto, indicador circular (*thumb*), prévia de hover e tooltip flutuante de tempo (`M:SS`), controles com ícones SVG vetoriais nítidos (sem caracteres Unicode crus), hierarquia clara destacando o botão circular principal Play/Pause em âmbar dourado (`#f0a429`) e layout equilibrado em 3 zonas (`[tempo]` | `[−10s, ▶/❚❚, +10s]` | `[volume / status]`). A barra MUST permanecer visível enquanto o ponteiro estiver sobre ela ou durante o arrasto da linha de progresso/volume.
 
 ### Key Entities
 
@@ -113,6 +115,7 @@ Durante o Play Show há botão de megafone (muta/desmuta por clique) e barra de 
 - **SC-003**: A barra inferior aparece em até ~300 ms após o ponteiro entrar na zona de revelação e esconde-se sozinha quando o ponteiro se afasta (sem cliques extras).
 - **SC-004**: 100% das configurações de volume/mudo definidas antes de salvar um `.fw` voltam idênticas ao reabrir o arquivo ou restaurar a sessão.
 - **SC-005**: Nenhum comportamento novo é observável fora do Play Show e do dropdown do planejador ( Planejador, Modo Teste, Preview e fluxos existentes inalterados).
+- **SC-006**: Em tela cheia (1280×720+ e meia-tela), a barra apresenta hierarquia visual clara de player de vídeo moderno (trilha de progresso acima dos controles com *thumb* e tooltip de hover, ícones SVG nítidos, botão Play/Pause principal em âmbar e 3 zonas equilibradas), sem cortes nem sobreposição entre elementos.
 
 ## Assumptions
 
