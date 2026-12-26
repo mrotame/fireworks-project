@@ -5432,3 +5432,72 @@ body.audio-asset-dragging * {
 .playshow-bar.playshow-bar-scrubbing .playshow-bar-progress-fill {
   transition: none;
 }
+
+/* =========================================================================
+   Feature 021 / T010 — volume dropdown no botão mudo da TopBar (Planejador):
+   abre por hover com grace, controlador vertical arrastável 0–100%.
+   ========================================================================= */
+
+.tb-mute-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.volume-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-control, 10px);
+  background: var(--surface-glass-heavy, rgba(14, 16, 22, 0.78));
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.12));
+  box-shadow: var(--shadow-popover, 0 8px 28px rgba(0, 0, 0, 0.45));
+  backdrop-filter: var(--glass-blur-heavy, blur(16px) saturate(140%));
+  -webkit-backdrop-filter: var(--glass-blur-heavy, blur(16px) saturate(140%));
+}
+
+.volume-pop-value {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary, rgba(238, 240, 244, 0.72));
+}
+
+.volume-pop-track {
+  position: relative;
+  width: 6px;
+  height: 132px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.volume-pop-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-amber, #f0a429);
+}
+
+.volume-pop-thumb {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - 5px);
+  width: 12px;
+  height: 12px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: var(--text-primary, #eef0f4);
+  border: 2px solid var(--accent-amber, #f0a429);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}

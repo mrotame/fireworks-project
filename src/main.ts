@@ -2938,6 +2938,14 @@ const topBar = new TopBar({
     sidebar.setMuted(muted);
     return muted;
   },
+  // Feature 021 / T010 (Q6/R6): arrasto do dropdown = UMA entrada de undo
+  // (captureGestureEdit colapsa o gesto) + dirty automático no store.
+  onVolumeChange: (pct) => {
+    const prev = store.getProject().settings.volumePct ?? 100;
+    if (Math.round(pct) === prev) return;
+    captureGestureEdit('ajustar volume');
+    store.updateSettings({ volumePct: Math.round(pct) });
+  },
   onSelectScenario: (scenario) => {
     if (scenario === store.getProject().settings.scenario) return;
     captureGestureEdit('trocar cenário');
@@ -3060,6 +3068,7 @@ store.subscribe((project, isDirty) => {
   // Feature 021 / T009 — volume do projeto alcança os dois consumidores.
   audio.setVolume(project.settings.volumePct ?? 100);
   musicPlayer.setVolume(project.settings.volumePct ?? 100);
+  topBar.setVolume(project.settings.volumePct ?? 100);
   topBar.syncCameraControls(
     cameraController.isActive(),
     cameraController.isCustomPose()
