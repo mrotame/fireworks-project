@@ -3132,6 +3132,10 @@ topBar.syncMeasuredHeight();
         return;
       }
       sessionAutosave.offerPending = true;
+      // O guard transparente DEVE sair antes do diálogo: com z-index 9999 ele
+      // cobre a tela e intercepta os cliques nos botões da oferta (feedback
+      // pós-entrega 017). A própria chooseBlocking já é bloqueante.
+      releaseBootGuard();
       const choice = await toast.chooseBlocking(
         'Sessão anterior encontrada',
         'Deseja restaurar a última sessão ou começar do zero?',
@@ -3139,7 +3143,6 @@ topBar.syncMeasuredHeight();
         'Começar do zero'
       );
       sessionAutosave.offerPending = false;
-      releaseBootGuard();
       if (choice === 'primary') {
         restoreLastSession(decoded.project, decoded.audioBlobs);
       } else {

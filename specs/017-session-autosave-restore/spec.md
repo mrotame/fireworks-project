@@ -18,6 +18,7 @@
 ### Session 2026-12-26
 
 - Q: Abrir um arquivo `.fw` e recarregar em seguida (F5) zerava o app sem oferta — o show carregado não entrava no cache porque `loadProject` cancela pendência. → A: Abrir arquivo passa a gravar cache imediatamente após aplicar o projeto (`pendingSave = true` + write sem debounce); a oferta na reabertura cobre também o show recém-carregado.
+- Q: Com a oferta aberta, cliques reais nos dois botões não faziam nada (o foco era perdido ao clicar) — havia "uma tela invisível" bloqueando. → A: O guard transparente de boot (`#session-boot-guard`, `z-index: 9999`) permanecia na tela enquanto o diálogo estava aberto e interceptava os cliques; agora é removido ANTES de exibir a oferta (a própria chooseBlocking já é bloqueante).
 
 ## User Scenarios & Testing *(mandatory)*
 
