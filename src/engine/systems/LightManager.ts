@@ -57,7 +57,9 @@ interface TransientLight {
 }
 
 const MAX_TRANSIENT_LIGHTS = 64;
-const MAX_CANDIDATE_LIGHTS = 128;
+// Feature 018 (FR-003): 64 transients + 32x3 sustained sub-lobes can reach ~160
+// candidates in extreme finales; 128 silently dropped late candidates.
+const MAX_CANDIDATE_LIGHTS = 192;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -314,9 +316,16 @@ export class LightManager implements SustainedLightSink {
       a.b = sumB * damp;
 
       const minRad = a.areaRadius < b.areaRadius ? a.areaRadius : b.areaRadius;
-      const maxRad = a.areaRadius > b.areaRadius ? a.areaRadius : b.areaRadius;
+      // Feature 018 (FR-003/FR-005): luminance-weighted second moment instead of
+      // the old step expansion max(maxRad, 0.5*distAB + 0.5*minRad). When a dying
+      // faint light (wB -> 0) is folded in, wA*wB*distAB^2 -> 0 smoothly, so no
+      // areaRadius jump occurs when the candidate count crosses 24 <-> 25.
+      const mergedRadSq =
+        wA * a.areaRadius * a.areaRadius +
+        wB * b.areaRadius * b.areaRadius +
+        wA * wB * distAB * distAB;
       a.areaRadius = clamp(
-        Math.max(maxRad, 0.5 * distAB + 0.5 * minRad),
+        Math.max(minRad, Math.sqrt(mergedRadSq)),
         0.8,
         60.0
       );
@@ -326,8 +335,12 @@ export class LightManager implements SustainedLightSink {
       // Weighted harmonic mean falloff softened slightly by merged spread
       const harmFalloff =
         1.0 / (wA / Math.max(a.falloff, 0.0001) + wB / Math.max(b.falloff, 0.0001));
+      // Feature 018: pair balance 2*sqrt(wA*wB) in [0, 1] scales the spread
+      // softening by pair equilibrium — a vanishing partner (wB -> 0) fades the
+      // softening out continuously instead of flipping falloff in a step.
+      const pairBalance = 2.0 * Math.sqrt(wA * wB);
       const spreadSoften =
-        a.cloudGain > 0.0005 ? 1.0 / (1.0 + distAB * 0.012) : 1.0;
+        a.cloudGain > 0.0005 ? 1.0 / (1.0 + distAB * 0.012 * pairBalance) : 1.0;
       const minFloor = a.cloudGain <= 0.0005 && a.priority === 0 && b.priority === 0 ? 0.05 : 0.0001;
       a.falloff = clamp(harmFalloff * spreadSoften, minFloor, 0.2);
       a.priority = a.priority > b.priority ? a.priority : b.priority;

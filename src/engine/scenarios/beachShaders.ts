@@ -437,41 +437,66 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
               }
 
               if (fwWeightSum > 0.002) {
-                vec3 fwDir = fwDirAccum / max(length(fwDirAccum), 1e-4);
+                // Feature 018 (FR-004): directional self-shadowing weighted by
+                // luminance-coherence. When opposing bursts balance out, the
+                // normalized direction flips ~180° and would snap shadows and
+                // phase abruptly; dirFactor fades the directional relief into
+                // a calibrated isotropic fill BEFORE that singularity is hit.
+                float dirMag = length(fwDirAccum);
+                float dirCoherence = clamp(dirMag / max(fwWeightSum, 1e-4), 0.0, 1.0);
+                float dirFactor = smoothstep(0.08, 0.72, dirCoherence);
 
-                // 4-step 3D volumetric light-march from voxel p toward the explosion:
-                // step 0 (55m, full detail) sculpts fine cauliflower billow relief;
-                // steps 1-3 (170m, 430m, 860m) cast internal & cloud-to-cloud shadows.
-                float odFw = 0.0;
-                vec3 flp = p;
-                flp += fwDir * 55.0;
-                if (flp.y >= BASE) {
-                  odFw += density(flp, false) * 55.0;
-                  flp += fwDir * 170.0;
+                // Calibrated isotropic fill (envelope lighting when no dominant direction)
+                float fwShadowIso = mix(0.68, 0.42, clamp(d * 3.0, 0.0, 1.0));
+                float fwShadow;
+                float fwPhase;
+
+                if (dirFactor > 0.005) {
+                  vec3 fwDir = fwDirAccum / max(dirMag, 1e-4);
+
+                  // 4-step 3D volumetric light-march from voxel p toward the explosion:
+                  // step 0 (55m, full detail) sculpts fine cauliflower billow relief;
+                  // steps 1-3 (170m, 430m, 860m) cast internal & cloud-to-cloud shadows.
+                  float odFw = 0.0;
+                  vec3 flp = p;
+                  flp += fwDir * 55.0;
                   if (flp.y >= BASE) {
-                    odFw += density(flp, true) * 170.0;
-                    flp += fwDir * 430.0;
+                    odFw += density(flp, false) * 55.0;
+                    flp += fwDir * 170.0;
                     if (flp.y >= BASE) {
-                      odFw += density(flp, true) * 430.0;
-                      flp += fwDir * 860.0;
+                      odFw += density(flp, true) * 170.0;
+                      flp += fwDir * 430.0;
                       if (flp.y >= BASE) {
-                        odFw += density(flp, true) * 860.0;
+                        odFw += density(flp, true) * 430.0;
+                        flp += fwDir * 860.0;
+                        if (flp.y >= BASE) {
+                          odFw += density(flp, true) * 860.0;
+                        }
                       }
                     }
                   }
-                }
 
-                // Dual-octave Beer-Lambert multi-scattering: bright facing undersides & rims,
-                // dark self-shadowed cloud cores & cloud-cast shadow pockets
-                float beerDirect = exp(-odFw * 0.0072);
-                float beerMulti = exp(-odFw * 0.0019) * 0.22;
-                float fwShadow = max(beerDirect, beerMulti);
+                  // Dual-octave Beer-Lambert multi-scattering: bright facing undersides & rims,
+                  // dark self-shadowed cloud cores & cloud-cast shadow pockets
+                  float beerDirect = exp(-odFw * 0.0072);
+                  float beerMulti = exp(-odFw * 0.0019) * 0.22;
+                  float fwShadowDir = max(beerDirect, beerMulti);
+
+                  // Two-lobe Henyey-Greenstein phase: back-scatter off facing clouds + forward silver-lining on overhangs
+                  float cosFw = dot(dir, fwDir);
+                  float fwPhaseDir = mix(mix(hg(cosFw, 0.42), hg(cosFw, -0.30), 0.55) * 4.0 * PI, 1.0, 0.55);
+
+                  // Smooth blend isotropic fill -> directional relief by coherence weight
+                  fwShadow = mix(fwShadowIso, fwShadowDir, dirFactor);
+                  fwPhase = mix(1.0, fwPhaseDir, dirFactor);
+                } else {
+                  // Fully omnidirectional balance: skip the light-march entirely
+                  fwShadow = fwShadowIso;
+                  fwPhase = 1.0;
+                }
 
                 // Edge-preserving density response keeps thin wispy fringes luminous
                 float fwEdge = mix(0.88, 1.18, 1.0 - exp(-d * 5.0));
-                // Two-lobe Henyey-Greenstein phase: back-scatter off facing clouds + forward silver-lining on overhangs
-                float cosFw = dot(dir, fwDir);
-                float fwPhase = mix(mix(hg(cosFw, 0.42), hg(cosFw, -0.30), 0.55) * 4.0 * PI, 1.0, 0.55);
                 // Natural upward-flux bias favoring cloud undersides over upper crowns
                 float underside = mix(1.20, 0.42, h);
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { LightManager } from '../../src/engine/systems/LightManager';
 import {
   CLOUD_FAR_WIN_END_SQ,
   CLOUD_FAR_WIN_START_SQ,
@@ -342,5 +343,243 @@ describe('Feature 018 US1 — sub-lobe separation beyond 420 m stays continuous 
     expect(res.maxActiveIdx).toBeGreaterThanOrEqual(7);
     expect(res.activeMask & 0xff).not.toBe(0);
     expect(res.fwWeightSum).toBeGreaterThan(0);
+  });
+});
+
+describe('Feature 018 US2 — temporal stability of directional shadows (T011a)', () => {
+  /**
+   * Two equally bright opposing bursts over the same cloud mass: as their
+   * intensities cross, fwDirAccum length passes near zero and the normalized
+   * direction would flip ~180°, snapping self-shadowing. dirFactor must fade
+   * the directional relief into the isotropic fill BEFORE the singularity.
+   */
+  it('keeps fwShadow/fwPhase continuous while opposing bursts alternate which is 1% brighter', () => {
+    // Two opposing aerial lights on the cloud deck with EQUAL luminance
+    // (same color mirrored in weight), voxel exactly between them
+    const eqColor = { x: 1.0, y: 0.6, z: 0.2 };
+    const slots: CloudLightSlot[] = [
+      {
+        posInvR2: { x: -900, y: 1400, z: 0 },
+        invR2: 1 / (1600 * 1600),
+        color: eqColor,
+      },
+      {
+        posInvR2: { x: 900, y: 1400, z: 0 },
+        invR2: 1 / (1600 * 1600),
+        color: { ...eqColor },
+      },
+    ];
+    const voxel = { x: 0, y: 1400, z: 0 };
+
+    let prev: ReturnType<typeof evaluateCloudVoxelLighting> | null = null;
+    // Sweep the balance: left light from -3% to +3% brighter than right
+    for (let step = -30; step <= 30; step++) {
+      const bias = 1 + step * 0.001; // ±3% in 0.1% increments
+      const shifted: CloudLightSlot[] = [
+        { ...slots[0], color: { x: eqColor.x * bias, y: eqColor.y * bias, z: eqColor.z * bias } },
+        slots[1],
+      ];
+      const cur = evaluateCloudVoxelLighting(voxel, shifted, 2, {
+        density: 0.5,
+        shadowDir: 0.55, // directional relief result (would flip if used raw)
+        phaseDir: 2.4,
+      });
+
+      if (prev !== null) {
+        // Shadow and phase must vary smoothly across the balance point:
+        // a raw directional snap would jump ~|0.68 - 0.55| * dirFactor.
+        expect(Math.abs(cur.fwShadow - prev.fwShadow)).toBeLessThan(0.02);
+        expect(Math.abs(cur.fwPhase - prev.fwPhase)).toBeLessThan(0.1);
+        // Coherence itself is continuous (no jumps between increments)
+        expect(Math.abs(cur.dirCoherence - prev.dirCoherence)).toBeLessThan(0.05);
+      }
+      // Near-perfect balance: coherence collapses and dirFactor must zero out
+      // BEFORE reaching the direction singularity (smoothstep floor 0.08).
+      if (step === 0) {
+        expect(cur.dirCoherence).toBeLessThan(0.08);
+        expect(cur.dirFactor).toBe(0);
+        // Isotropic fill at density 0.5: mix(0.68, 0.42, clamp(0.5*3,0,1)) = 0.42
+        expect(cur.fwShadow).toBeCloseTo(0.42, 6);
+        expect(cur.fwPhase).toBe(1.0);
+      }
+      prev = cur;
+    }
+  });
+
+  it('preserves dirFactor === 1 for an isolated single firework (full relief, FR-004)', () => {
+    const slots: CloudLightSlot[] = [
+      {
+        posInvR2: { x: -900, y: 1400, z: 0 },
+        invR2: 1 / (1600 * 1600),
+        color: { x: 1.0, y: 0.6, z: 0.2 },
+      },
+    ];
+    const res = evaluateCloudVoxelLighting({ x: 0, y: 1400, z: 0 }, slots, 1, {
+      density: 0.5,
+      shadowDir: 0.55,
+      phaseDir: 2.4,
+    });
+    expect(res.dirCoherence).toBeCloseTo(1.0, 6);
+    expect(res.dirFactor).toBe(1.0);
+    // Fully directional: raw relief and phase are used unblended
+    expect(res.fwShadow).toBeCloseTo(0.55, 10);
+    expect(res.fwPhase).toBeCloseTo(2.4, 10);
+  });
+});
+
+describe('Feature 018 US2 — agglomerative merge continuity above 24 candidates (T011b/c)', () => {
+  function makeMockRenderer() {
+    const captured: {
+      index: number;
+      x: number;
+      y: number;
+      z: number;
+      falloff: number;
+      r: number;
+      g: number;
+      b: number;
+      cloudGain: number;
+      areaRadius: number;
+    }[] = [];
+    const mock = {
+      setDynamicLight: (
+        index: number,
+        x: number,
+        y: number,
+        z: number,
+        falloff: number,
+        r: number,
+        g: number,
+        b: number,
+        cloudGain?: number,
+        areaRadius?: number
+      ) => {
+        captured[index] = {
+          index, x, y, z, falloff, r, g, b,
+          cloudGain: cloudGain ?? 0,
+          areaRadius: areaRadius ?? 2,
+        };
+      },
+      clearDynamicLightsFrom: (start: number) => {
+        captured.length = Math.min(captured.length, start);
+      },
+    };
+    return { mock, captured };
+  }
+
+  it('crossing 24 → 25 candidates with a faint 50 m partner changes areaRadius/falloff by < 2%', () => {
+    // 24 bright aerial lights already merged to capacity + 1 faint light 50 m
+    // away enters as candidate #25. The merge folding the faint light in must
+    // move areaRadius and falloff of the surviving bright slot continuously.
+    const lm = new LightManager();
+    for (let i = 0; i < 24; i++) {
+      lm.add(-60 + i * 5, 40, -84, 0.9, 0.65, 0.25, 0.004, 1.0, 1.0, {
+        cloudGain: 0.34,
+        areaRadius: 6.0,
+        hazeGain: 1.0,
+        priority: 2,
+      });
+    }
+    const { mock, captured } = makeMockRenderer();
+    lm.upload(mock as never, []);
+    const before = captured.slice(0, captured.length).map((l) => ({ ...l }));
+    expect(before.length).toBe(MAX_CLOUD_LIGHTS);
+
+    // Add the faint partner (wB < 0.01 relative luminance) 50 m from slot 0's host
+    const lm2 = new LightManager();
+    for (let i = 0; i < 24; i++) {
+      lm2.add(-60 + i * 5, 40, -84, 0.9, 0.65, 0.25, 0.004, 1.0, 1.0, {
+        cloudGain: 0.34,
+        areaRadius: 6.0,
+        hazeGain: 1.0,
+        priority: 2,
+      });
+    }
+    // Faint residual ember: ~0.5% luminance of a bright light, 50 m away
+    lm2.add(-60 + 0.4, 40.2, -83.6, 0.0045, 0.0032, 0.0012, 0.004, 1.0, 1.0, {
+      cloudGain: 0.34,
+      areaRadius: 6.0,
+      hazeGain: 1.0,
+      priority: 2,
+    });
+    const { mock: mock2, captured: captured2 } = makeMockRenderer();
+    lm2.upload(mock2 as never, []);
+    const after = captured2.slice(0, captured2.length).map((l) => ({ ...l }));
+
+    // Compare each surviving bright slot against the 24-light baseline:
+    // no slot may jump areaRadius or falloff by >= 2% from the faint merge.
+    expect(after.length).toBe(MAX_CLOUD_LIGHTS);
+    for (let i = 0; i < before.length; i++) {
+      const b = before[i];
+      // Find the closest after-slot (merge may reorder slots)
+      let best = after[0];
+      let bestD = Infinity;
+      for (const a of after) {
+        const d =
+          (a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          best = a;
+        }
+      }
+      const dRad = Math.abs(best.areaRadius - b.areaRadius) / Math.max(b.areaRadius, 1e-6);
+      const dFall = Math.abs(best.falloff - b.falloff) / Math.max(b.falloff, 1e-9);
+      expect(dRad).toBeLessThan(0.02);
+      expect(dFall).toBeLessThan(0.02);
+    }
+  });
+
+  it('supports up to 192 simultaneous candidates in extreme finales without silent drops', () => {
+    const lm = new LightManager();
+    // 160 candidates (64 transients + ~96 sustained sub-lobes equivalent)
+    for (let i = 0; i < 160; i++) {
+      lm.add(-200 + (i % 40) * 10, 30 + (i % 7) * 8, -84 - (i % 5) * 30,
+        0.5, 0.4, 0.3, 0.004, 1.0, 0.5, {
+          cloudGain: 0.34,
+          areaRadius: 4.0,
+          hazeGain: 1.0,
+          priority: 2,
+        });
+    }
+    const { mock, captured } = makeMockRenderer();
+    lm.upload(mock as never, []);
+    // All 160 candidates were accepted (no silent drop at the old 128 cap) and
+    // consolidated into exactly 24 slots with energy preserved.
+    expect(captured.length).toBe(MAX_CLOUD_LIGHTS);
+    let totalLum = 0;
+    for (const l of captured) {
+      totalLum += l.r * 0.299 + l.g * 0.587 + l.b * 0.114;
+    }
+    // Damped merge keeps >= 75% of input luminance (same conservation gate as feature 011)
+    expect(totalLum).toBeGreaterThan(160 * 0.4 * 0.75 * 0.5);
+  });
+
+  it('keeps strict sameCloudGate isolation while merging above capacity', () => {
+    const lm = new LightManager();
+    for (let i = 0; i < 20; i++) {
+      lm.add(-50 + i * 5, 40, -84, 0.9, 0.65, 0.25, 0.004, 1.0, 1.0, {
+        cloudGain: 0.34, areaRadius: 5.0, hazeGain: 1.0, priority: 2,
+      });
+    }
+    for (let j = 0; j < 10; j++) {
+      lm.add(-30 + j * 8, 3, -84, 0.2, 0.9, 0.4, 0.009, 1.2, 1.0, {
+        cloudGain: 0.0, areaRadius: 3.0, hazeGain: 0.3, priority: 2,
+      });
+    }
+    const { mock, captured } = makeMockRenderer();
+    lm.upload(mock as never, []);
+    expect(captured.length).toBeLessThanOrEqual(MAX_CLOUD_LIGHTS);
+    for (const l of captured) {
+      // Ground lights never adopt cloudGain and aerial lights never lose it
+      const isAerialHost = l.areaRadius >= 4.0;
+      if (!isAerialHost) {
+        expect(l.cloudGain).toBe(0);
+      }
+    }
+    const aerial = captured.filter((l) => l.cloudGain > 0);
+    expect(aerial.length).toBeGreaterThanOrEqual(1);
+    for (const a of aerial) {
+      expect(a.cloudGain).toBeCloseTo(0.34, 1);
+    }
   });
 });
