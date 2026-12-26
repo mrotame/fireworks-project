@@ -2111,6 +2111,22 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(settings.hideAscentVisuals).toBe(false);
     expect(settings.muteLaunchAudio).toBe(false);
   });
+
+  it('Feature 019 (T015): live-bridge parity — ascent flags survive the LIGHT .fw codec round-trip (R6)', () => {
+    // O caminho SSE da ponte usa encodeToFwBase64Light → decodeFromFwBase64;
+    // como o codec é o .fw v10, a paridade é herdada sem endpoint novo.
+    const session = new McpShowSession();
+    session.createShow({ title: 'Ponte 019', settings: { hideAscentVisuals: true, muteLaunchAudio: true } });
+    const lightB64 = session.encodeToFwBase64Light();
+    const decoded = McpShowSession.decodeFromFwBase64(lightB64);
+    expect(decoded.settings.hideAscentVisuals).toBe(true);
+    expect(decoded.settings.muteLaunchAudio).toBe(true);
+    // E o pacote completo (com stash) também preserva as flags.
+    const fullB64 = session.encodeToFwBase64();
+    const decodedFull = McpShowSession.decodeFromFwBase64(fullB64);
+    expect(decodedFull.settings.hideAscentVisuals).toBe(true);
+    expect(decodedFull.settings.muteLaunchAudio).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
