@@ -1079,6 +1079,13 @@ export class SceneRenderer {
   };
 
   public render(): void {
+    // Feature 018: project dynamic lights onto the cloud deck ONCE per frame
+    // (night-beach only; zero cost while "Fundo Preto" is active). Runs even
+    // with the simulation paused so free 3D camera rotation stays coherent.
+    if (this.currentScenario === 'night-beach' && this.nightBeachScenario) {
+      this.nightBeachScenario.syncCloudLights(this.camera.position);
+    }
+
     const hasEmissives =
       this.sparkGeo.instanceCount > 0 ||
       this.flashGeo.instanceCount > 0 ||

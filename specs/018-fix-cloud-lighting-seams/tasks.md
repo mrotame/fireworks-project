@@ -24,7 +24,7 @@ description: "Task list for 018-fix-cloud-lighting-seams — Correção Definiti
 
 **Purpose**: Confirmar que a suíte existente e o build de produção estão verdes antes de qualquer modificação.
 
-- [ ] T001 Executar baseline de testes (`PATH="$HOME/.local/node/bin:$PATH" npm test`) e build (`PATH="$HOME/.local/node/bin:$PATH" npm run build`) para confirmar estado inicial limpo em `tests/unit/realistic-firework-lighting.test.ts`
+- [X] T001 Executar baseline de testes (`PATH="$HOME/.local/node/bin:$PATH" npm test`) e build (`PATH="$HOME/.local/node/bin:$PATH" npm run build`) para confirmar estado inicial limpo em `tests/unit/realistic-firework-lighting.test.ts`
 
 ---
 
@@ -34,9 +34,9 @@ description: "Task list for 018-fix-cloud-lighting-seams — Correção Definiti
 
 **⚠️ CRITICAL**: Concluir esta fase antes de iniciar `US1`, `US2` ou `US3`.
 
-- [ ] T002 Criar `src/engine/systems/CloudLightProjector.ts` com buffers pré-alocados zero-GC conforme `data-model.md` (`CloudLightBuffer.posInvR2`, `CloudLightBuffer.color`, `CloudLightBuffer.count`) e `contracts/cloud-lighting-contract.md`, exportando `MAX_CLOUD_LIGHTS = MAX_DYNAMIC_LIGHTS` (`24`), `CLOUD_FAR_WIN_START_SQ = 9.0`, `CLOUD_FAR_WIN_END_SQ = 17.64` e método `clear()`
-- [ ] T003 Implementar `CloudLightProjector.project(cameraPos, lightPos, lightColor, lightMeta, lightCount)` em `src/engine/systems/CloudLightProjector.ts` projetando todas as luzes aéreas válidas conforme `data-model.md` (`CloudLightSlot.posInvR2.x`, `CloudLightSlot.posInvR2.y`, `CloudLightSlot.posInvR2.z`, `CloudLightSlot.posInvR2.w`, `CloudLightSlot.color.rgb` e as 4 regras de filtragem de isolamento `FR-007`) de forma pura, determinística e sem alocações
-- [ ] T004 Exportar helper puro `evaluateCloudVoxelLighting(...)` em `src/engine/systems/CloudLightProjector.ts` espelhando exatamente o bitmask `activeMask`, `fwIrradiance`, `fwDirAccum`, `fwWeightSum`, `dirCoherence`, `dirFactor`, `fwShadow` e `fwPhase` definidos em `data-model.md` (seção 3) para testes determinísticos de continuidade C¹ em Vitest
+- [X] T002 Criar `src/engine/systems/CloudLightProjector.ts` com buffers pré-alocados zero-GC conforme `data-model.md` (`CloudLightBuffer.posInvR2`, `CloudLightBuffer.color`, `CloudLightBuffer.count`) e `contracts/cloud-lighting-contract.md`, exportando `MAX_CLOUD_LIGHTS = MAX_DYNAMIC_LIGHTS` (`24`), `CLOUD_FAR_WIN_START_SQ = 9.0`, `CLOUD_FAR_WIN_END_SQ = 17.64` e método `clear()`
+- [X] T003 Implementar `CloudLightProjector.project(cameraPos, lightPos, lightColor, lightMeta, lightCount)` em `src/engine/systems/CloudLightProjector.ts` projetando todas as luzes aéreas válidas conforme `data-model.md` (`CloudLightSlot.posInvR2.x`, `CloudLightSlot.posInvR2.y`, `CloudLightSlot.posInvR2.z`, `CloudLightSlot.posInvR2.w`, `CloudLightSlot.color.rgb` e as 4 regras de filtragem de isolamento `FR-007`) de forma pura, determinística e sem alocações
+- [X] T004 Exportar helper puro `evaluateCloudVoxelLighting(...)` em `src/engine/systems/CloudLightProjector.ts` espelhando exatamente o bitmask `activeMask`, `fwIrradiance`, `fwDirAccum`, `fwWeightSum`, `dirCoherence`, `dirFactor`, `fwShadow` e `fwPhase` definidos em `data-model.md` (seção 3) para testes determinísticos de continuidade C¹ em Vitest
 
 **Checkpoint**: Fundação pura pronta e compilando — implementação das User Stories pode prosseguir.
 
@@ -50,9 +50,9 @@ description: "Task list for 018-fix-cloud-lighting-seams — Correção Definiti
 
 ### Implementation for User Story 1
 
-- [ ] T005 [US1] Refatorar `BEACH_SKY_FRAGMENT_SHADER` em `src/engine/scenarios/beachShaders.ts` para declarar `MAX_CLOUD_LIGHTS = 24`, `uCloudLightCount`, `uCloudLightPosInvR2[MAX_CLOUD_LIGHTS]` e `uCloudLightColor[MAX_CLOUD_LIGHTS]`, removendo `MAX_LOCAL_FW = 8`, `fwPosInvR2[8]`, `fwCol[8]`, o loop de projeção/fusão `24×8` por pixel e o limiar binário `d2m < 176400.0`, substituindo pelo bitmask `uint activeMask` + `maxActiveIdx` conforme `data-model.md` (`activeMask`, `fwIrradiance`, `fwDirAccum`, `fwWeightSum`) e `contracts/cloud-lighting-contract.md`
-- [ ] T006 [US1] Integrar `CloudLightProjector` em `src/engine/scenarios/NightBeachScenario.ts`, vinculando `uCloudLightPosInvR2`, `uCloudLightColor` e `uCloudLightCount` aos uniforms de `skyMat` e expondo `syncCloudLights(cameraPos: THREE.Vector3): void` conforme `contracts/cloud-lighting-contract.md`
-- [ ] T007 [US1] Invocar `this.nightBeachScenario.syncCloudLights(this.camera.position)` em `SceneRenderer.render()` em `src/engine/SceneRenderer.ts` imediatamente antes de `this.composer.render()` sempre que `this.currentScenario === 'night-beach'` estiver ativo (mantendo custo zero quando `currentScenario === 'black'`)
+- [X] T005 [US1] Refatorar `BEACH_SKY_FRAGMENT_SHADER` em `src/engine/scenarios/beachShaders.ts` para declarar `MAX_CLOUD_LIGHTS = 24`, `uCloudLightCount`, `uCloudLightPosInvR2[MAX_CLOUD_LIGHTS]` e `uCloudLightColor[MAX_CLOUD_LIGHTS]`, removendo `MAX_LOCAL_FW = 8`, `fwPosInvR2[8]`, `fwCol[8]`, o loop de projeção/fusão `24×8` por pixel e o limiar binário `d2m < 176400.0`, substituindo pelo bitmask `uint activeMask` + `maxActiveIdx` conforme `data-model.md` (`activeMask`, `fwIrradiance`, `fwDirAccum`, `fwWeightSum`) e `contracts/cloud-lighting-contract.md`
+- [X] T006 [US1] Integrar `CloudLightProjector` em `src/engine/scenarios/NightBeachScenario.ts`, vinculando `uCloudLightPosInvR2`, `uCloudLightColor` e `uCloudLightCount` aos uniforms de `skyMat` e expondo `syncCloudLights(cameraPos: THREE.Vector3): void` conforme `contracts/cloud-lighting-contract.md`
+- [X] T007 [US1] Invocar `this.nightBeachScenario.syncCloudLights(this.camera.position)` em `SceneRenderer.render()` em `src/engine/SceneRenderer.ts` imediatamente antes de `this.composer.render()` sempre que `this.currentScenario === 'night-beach'` estiver ativo (mantendo custo zero quando `currentScenario === 'black'`)
 
 ### Tests for User Story 1
 

@@ -70,7 +70,10 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
   precision highp sampler3D;
 
   #define MAX_LIGHTS ${MAX_DYNAMIC_LIGHTS}
-  #define MAX_LOCAL_FW 8
+  // Feature 018: CPU-projected cloud-deck lights (one uniform slot per dynamic
+  // light — no local 8-slot array, so a distant light can never evict a bright
+  // nearby one and cut hard strips/squares over the clouds).
+  #define MAX_CLOUD_LIGHTS ${MAX_DYNAMIC_LIGHTS}
   #define MAX_CLOUD_STEPS ${SONORA_CLOUDS.steps}
   #define LIGHT_STEPS ${SONORA_CLOUDS.lightSteps}
 
@@ -87,6 +90,10 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
   uniform vec4 uLightPos[MAX_LIGHTS];
   uniform vec3 uLightColorFw[MAX_LIGHTS];
   uniform vec4 uLightMeta[MAX_LIGHTS];
+  // Feature 018: uniforms bound to CloudLightProjector (projected once per frame)
+  uniform int uCloudLightCount;
+  uniform vec4 uCloudLightPosInvR2[MAX_CLOUD_LIGHTS]; // xyz = pEff, w = invR2 = 1 / (rEff * rEff)
+  uniform vec3 uCloudLightColor[MAX_CLOUD_LIGHTS];    // rgb = effCol (weighted by burstWeight, horizVis, farCloudFade)
 
   in vec3 vRayDir;
   out vec4 fragColor;
@@ -94,6 +101,10 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
   const float BASE = ${SONORA_CLOUDS.base.toFixed(1)};
   const float TOP = ${SONORA_CLOUDS.top.toFixed(1)};
   const float PI = 3.14159265;
+  // Feature 018: far-window smoothstep bounds on normalized squared distance
+  // (mirrors CLOUD_FAR_WIN_START_SQ / CLOUD_FAR_WIN_END_SQ in CloudLightProjector.ts)
+  const float CLOUD_FAR_WIN_START_SQ = 9.0;
+  const float CLOUD_FAR_WIN_END_SQ = 17.64;
 
   float ign(vec2 p) {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -352,98 +363,22 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
         float depthSum = 0.0;
         float weightSum = 0.0;
 
-        // Precompute nearby aerial firework 3D cloud-deck light sources ONCE per pixel.
-        // Each burst projects an effective 3D light anchor beneath the cloud base along its
-        // sky region (merging co-located primary flash + secondary ember lights per shell)
-        // and culls bursts whose 3D influence zone never reaches this ray's cloud segment.
-        vec4 fwPosInvR2[MAX_LOCAL_FW];
-        vec3 fwCol[MAX_LOCAL_FW];
-        int fwCount = 0;
-
-        for (int li = 0; li < MAX_LIGHTS; li++) {
-          if (li >= uLightCount) break;
-          vec3 lCol = uLightColorFw[li];
-          if (lCol.r + lCol.g + lCol.b <= 0.0005) continue;
-
-          // Explicit two-phase cloud gate via uLightMeta[li].x (1.0=aerial flash, ~0.34=sustained canopy,
-          // 0.0=mortar/ascending rocket/Mine) paired with falloff safety gate (FR-005)
-          float cloudGain = uLightMeta[li].x;
-          if (cloudGain <= 0.005) continue;
-          float falloffGate = 1.0 - smoothstep(0.014, 0.028, uLightPos[li].w);
-          float burstWeight = cloudGain * falloffGate * smoothstep(2.0, 11.0, uLightPos[li].y);
-          if (burstWeight <= 0.004) continue;
-
-          vec3 toLightCam = uLightPos[li].xyz - cameraPosition;
-          float lightCamDist = length(toLightCam);
-          vec3 lightDir = toLightCam / max(lightCamDist, 1.0);
-
-          // Bursts hidden below the curved sea horizon do not light overhead clouds
-          float horizVis = smoothstep(-0.045, 0.025, lightDir.y);
-          if (horizVis <= 0.005) continue;
-
-          float cloudAlt = max(BASE - cameraPosition.y, 120.0);
-          float effElev = max(lightDir.y, 0.095);
-          vec3 anchorDir = normalize(vec3(lightDir.x, effElev, lightDir.z));
-          float tCloud = min(cloudAlt / max(anchorDir.y, 0.095), 26000.0);
-          vec3 cloudAnchor = cameraPosition + anchorDir * tCloud;
-
-          // Position effective 3D light cleanly beneath cloud base so clouds are sculpted from below
-          float belowOffset = clamp(tCloud * 0.085, 420.0, 920.0);
-          vec3 pEff = vec3(cloudAnchor.x, BASE - belowOffset, cloudAnchor.z);
-
-          float distNorm = clamp(lightCamDist / 2600.0, 0.0, 1.0);
-          float areaR = max(uLightMeta[li].y, 1.0);
-          float canopyExpand = 1.0 + clamp(areaR / 38.0, 0.0, 0.45);
-          float rEff = clamp(tCloud * 0.24 * canopyExpand, 1150.0, 4200.0) * mix(1.0, 0.72, sqrt(distNorm));
-
-          // Exact 3D ray-segment cull against this pixel's cloud traversal [t0, t1]
-          vec3 camToPeff = pEff - cameraPosition;
+        // Feature 018: cloud-deck lights are projected ONCE PER FRAME on the CPU
+        // (CloudLightProjector.syncCloudLights) with the exact physical gates of
+        // the old per-pixel loop (cloudGain, falloff safety, altitude, curved
+        // horizon). Per pixel we only run a cheap ray-segment cull building a
+        // 24-bit bitmask — there is NO local slot array anymore, so no light can
+        // ever evict another one and cut hard strips/squares over the clouds.
+        uint activeMask = 0u;
+        int maxActiveIdx = -1;
+        for (int fi = 0; fi < MAX_CLOUD_LIGHTS; fi++) {
+          if (fi >= uCloudLightCount) break;
+          vec3 camToPeff = uCloudLightPosInvR2[fi].xyz - cameraPosition;
           float tProj = clamp(dot(camToPeff, dir), t0, t1);
-          vec3 rayDiff = pEff - (cameraPosition + dir * tProj);
-          float maxRange = rEff * 4.2;
-          if (dot(rayDiff, rayDiff) > maxRange * maxRange) continue;
-
-          // Harmonized maritime distance curve: gentler up close (prevents near-burst cloud blow-out)
-          // while staying clearly perceptible for far offshore bursts (2km..8km)
-          float nearCloudTame = mix(0.68, 1.0, smoothstep(100.0, 520.0, lightCamDist));
-          float farCloudFade = nearCloudTame / (1.0 + (lightCamDist / 4800.0) + (lightCamDist * lightCamDist) / 45000000.0);
-          vec3 effCol = lCol * (burstWeight * horizVis * farCloudFade);
-          float invR2 = 1.0 / (rEff * rEff);
-
-          // Merge co-located primary flash + secondary ember lights from the same firework shell
-          bool merged = false;
-          int nearestSlot = -1;
-          float nearestD2 = 1e30;
-          for (int m = 0; m < MAX_LOCAL_FW; m++) {
-            if (m >= fwCount) break;
-            vec3 deltaP = pEff - fwPosInvR2[m].xyz;
-            float d2m = dot(deltaP, deltaP);
-            if (d2m < nearestD2) {
-              nearestD2 = d2m;
-              nearestSlot = m;
-            }
-            if (d2m < 176400.0) {
-              fwCol[m] += effCol;
-              merged = true;
-              break;
-            }
-          }
-          if (!merged && fwCount < MAX_LOCAL_FW) {
-            for (int m = 0; m < MAX_LOCAL_FW; m++) {
-              if (m == fwCount) {
-                fwPosInvR2[m] = vec4(pEff, invR2);
-                fwCol[m] = effCol;
-                break;
-              }
-            }
-            fwCount++;
-          } else if (!merged && nearestSlot >= 0) {
-            // Slots exhausted (dense finales with >8 aerial lights): instead of dropping this
-            // light abruptly — which makes clouds pop in/out between identical neighbouring
-            // shells — fold its energy into the nearest slot with a smooth Gaussian weight.
-            // Zero extra registers/pass cost; far slots contribute ~0, so the fade is seamless.
-            float sigma2 = max(rEff * rEff, 1.0);
-            fwCol[nearestSlot] += effCol * exp(-nearestD2 / (2.0 * sigma2));
+          vec3 rayDiff = uCloudLightPosInvR2[fi].xyz - (cameraPosition + dir * tProj);
+          if (dot(rayDiff, rayDiff) * uCloudLightPosInvR2[fi].w < CLOUD_FAR_WIN_END_SQ) {
+            activeMask |= 1u << uint(fi);
+            maxActiveIdx = fi;
           }
         }
 
@@ -472,23 +407,29 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
             // Darken ONLY the clouds' ambient/lunar scatter so they stay moody & subtle against fireworks
             vec3 scatter = (direct * 1.15 + ambient) * 0.52;
 
-            // Volumetric 3D firework cloud illumination with directional self-shadowing
-            // & cloud-to-cloud occlusion so nearby clouds organically sculpt & block the burst light
-            if (fwCount > 0) {
+            // Volumetric 3D firework cloud illumination from the CPU-projected
+            // cloud-deck lights, culled per-voxel through the 24-bit activeMask.
+            // Bit fi is set iff this ray's cloud segment can reach light fi's
+            // influence zone; since every voxel p on the segment satisfies
+            // dot(pEff - p, pEff - p) >= dot(rayDiff, rayDiff), a cleared bit
+            // always implies normD2 >= 17.64 and farWin === 0.0 — the cull is
+            // therefore exactly C¹ continuous at the boundary (FR-001/FR-002).
+            if (activeMask != 0u) {
               vec3 fwIrradiance = vec3(0.0);
               vec3 fwDirAccum = vec3(0.0);
               float fwWeightSum = 0.0;
 
-              for (int fi = 0; fi < MAX_LOCAL_FW; fi++) {
-                if (fi >= fwCount) break;
-                vec3 toFw = fwPosInvR2[fi].xyz - p;
+              for (int fi = 0; fi <= maxActiveIdx; fi++) {
+                if ((activeMask & (1u << uint(fi))) == 0u) continue;
+                vec4 cloudLight = uCloudLightPosInvR2[fi];
+                vec3 toFw = cloudLight.xyz - p;
                 float d2 = dot(toFw, toFw);
-                float normD2 = d2 * fwPosInvR2[fi].w;
-                float farWin = 1.0 - smoothstep(9.0, 17.64, normD2);
+                float normD2 = d2 * cloudLight.w;
+                float farWin = 1.0 - smoothstep(CLOUD_FAR_WIN_START_SQ, CLOUD_FAR_WIN_END_SQ, normD2);
                 if (farWin <= 0.001) continue;
                 // Smooth physical 3D inverse-square falloff (zero hard circular boundary)
                 float atten = farWin / (1.0 + normD2 * 1.45 + normD2 * normD2 * 0.24);
-                vec3 contrib = fwCol[fi] * atten;
+                vec3 contrib = uCloudLightColor[fi] * atten;
                 float lum = contrib.r * 0.299 + contrib.g * 0.587 + contrib.b * 0.114;
                 fwIrradiance += contrib;
                 fwDirAccum += (toFw * inversesqrt(max(d2, 1.0))) * lum;
