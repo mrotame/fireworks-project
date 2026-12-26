@@ -8,6 +8,7 @@ import {
   SONORA_CLOUDS,
 } from './beachShaders';
 import { CLOUD_NOISE_SIZE, buildCloudNoise } from './cloudNoise';
+import { CloudLightProjector } from '../systems/CloudLightProjector';
 
 const SKY_DOME_RADIUS = 18000;
 const GRID_SEGMENTS_X = 280;
@@ -279,6 +280,14 @@ export class NightBeachScenario {
   private readonly oceanMat: THREE.ShaderMaterial;
   private readonly oceanMesh: THREE.Mesh;
 
+  // Feature 018: CPU-side projection of dynamic lights onto the cloud deck,
+  // refreshed once per frame by SceneRenderer.render() via syncCloudLights().
+  private readonly cloudLightProjector: CloudLightProjector;
+  private readonly fwLightPos: readonly Readonly<{ x: number; y: number; z: number; w: number }>[];
+  private readonly fwLightColor: readonly Readonly<{ x: number; y: number; z: number }>[];
+  private readonly fwLightMeta: readonly Readonly<{ x: number; y: number; z: number; w: number }>[];
+  private readonly fwLightCount: { value: number };
+
   private scenarioTime = 0;
   private cloudSteps: number = SONORA_CLOUDS.steps;
   private slowFrameAccum = 0;
@@ -302,6 +311,14 @@ export class NightBeachScenario {
         () => new THREE.Vector4(0, 2.0, 0, 0)
       );
     const sharedLightCount = lightCountUniform ?? { value: 0 };
+
+    // Feature 018: keep references to the shared dynamic-light uniforms and
+    // instantiate the CPU cloud-deck projector bound to dedicated sky uniforms.
+    this.fwLightPos = lightPosUniform;
+    this.fwLightColor = lightColorUniform;
+    this.fwLightMeta = sharedLightMeta;
+    this.fwLightCount = sharedLightCount;
+    this.cloudLightProjector = new CloudLightProjector();
 
     let resolvedPlanar: PlanarReflectionUniforms;
     if (planarUniforms) {
@@ -344,6 +361,10 @@ export class NightBeachScenario {
         uLightColorFw: { value: lightColorUniform },
         uLightMeta: { value: sharedLightMeta },
         uLightCount: sharedLightCount,
+        // Feature 018: CPU-projected cloud-deck lights (zero allocation per frame)
+        uCloudLightPosInvR2: this.cloudLightProjector.uniforms.uCloudLightPosInvR2,
+        uCloudLightColor: this.cloudLightProjector.uniforms.uCloudLightColor,
+        uCloudLightCount: this.cloudLightProjector.uniforms.uCloudLightCount,
       },
       side: THREE.BackSide,
       depthTest: false,
@@ -417,6 +438,23 @@ export class NightBeachScenario {
 
   public getCloudSteps(): number {
     return this.cloudSteps;
+  }
+
+  /**
+   * Feature 018: projects the current dynamic lights onto the cloud deck for
+   * this frame's camera position. Called once per frame by SceneRenderer.render()
+   * while "Praia à Noite" is active. Pure/stateless (no temporal accumulation),
+   * zero-allocation and deterministic — scrubbing reproduces identical output.
+   * When no dynamic light is active, uCloudLightCount returns cleanly to 0.
+   */
+  public syncCloudLights(cameraPos: THREE.Vector3): void {
+    this.cloudLightProjector.project(
+      cameraPos,
+      this.fwLightPos,
+      this.fwLightColor,
+      this.fwLightMeta,
+      this.fwLightCount.value
+    );
   }
 
   public update(dt: number, emaDtMs?: number): void {

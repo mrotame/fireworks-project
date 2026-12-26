@@ -62,9 +62,11 @@ describe('GLSL shader contracts (B1, B2, B3, B8)', () => {
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform float uCloudSteps;');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform vec4 uLightPos[MAX_LIGHTS];');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform vec3 uLightColorFw[MAX_LIGHTS];');
-    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightPos[li].w');
-    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('MAX_LOCAL_FW');
-    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('fwPosInvR2');
+    // Feature 018: cloud lighting moved to CPU-projected uniforms + 24-bit bitmask cull
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uCloudLightPosInvR2');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('activeMask');
+    expect(BEACH_SKY_FRAGMENT_SHADER).not.toContain('MAX_LOCAL_FW');
+    expect(BEACH_SKY_FRAGMENT_SHADER).not.toContain('fwPosInvR2');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('odFw');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('beerDirect');
 
@@ -115,12 +117,18 @@ describe('GLSL shader contracts (B1, B2, B3, B8)', () => {
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('#define MAX_LIGHTS 24');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform int uLightCount;');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform vec4 uLightMeta[MAX_LIGHTS];');
-    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightMeta[li].x');
-    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightMeta[li].y');
-    // Existing Feature 009 volumetric contracts remain preserved
-    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightPos[li].w');
-    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('MAX_LOCAL_FW');
-    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('fwPosInvR2');
+    // Feature 018: the two-phase cloud gate (cloudGain/falloff/altitude/horizon) now
+    // lives in CloudLightProjector.project() on the CPU; the shader consumes the
+    // projected result through dedicated uniforms and a slotless 24-bit bitmask.
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('#define MAX_CLOUD_LIGHTS 24');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform int uCloudLightCount;');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform vec4 uCloudLightPosInvR2[MAX_CLOUD_LIGHTS];');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uniform vec3 uCloudLightColor[MAX_CLOUD_LIGHTS];');
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uint activeMask = 0u;');
+    expect(BEACH_SKY_FRAGMENT_SHADER).not.toContain('MAX_LOCAL_FW');
+    expect(BEACH_SKY_FRAGMENT_SHADER).not.toContain('fwPosInvR2');
+    // Coastal haze block keeps evaluating all lights via uLightMeta[li].z
+    expect(BEACH_SKY_FRAGMENT_SHADER).toContain('uLightMeta[li].z');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('odFw');
     expect(BEACH_SKY_FRAGMENT_SHADER).toContain('beerDirect');
   });
