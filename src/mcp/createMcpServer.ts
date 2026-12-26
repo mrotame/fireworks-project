@@ -229,6 +229,12 @@ export function createPyroLabMcpServer(
               .describe(
                 'Silencia APENAS o áudio de subida/morteiro dos lançamentos (explosões e jato contínuo do Mine intactos); omitir = false (comportamento clássico)'
               ),
+            volumePct: z
+              .number()
+              .optional()
+              .describe(
+                'Nível persistente de volume do show em % (inteiro 0..100, padrão 100); fora da faixa ou não inteiro é recusado com erro acionável'
+              ),
           })
           .optional()
           .describe('Configurações de apresentação (cenário, câmera 3D, profundidade de disparo/explosão, água/reflexo, loop, mudo, apresentação da subida)'),
@@ -384,6 +390,12 @@ export function createPyroLabMcpServer(
           .optional()
           .describe(
             'Silencia APENAS o áudio de subida/morteiro dos lançamentos (explosões e jato contínuo do Mine intactos); false = comportamento clássico'
+          ),
+        volumePct: z
+          .number()
+          .optional()
+          .describe(
+            'Novo nível persistente de volume do show em % (inteiro 0..100, padrão 100); fora da faixa ou não inteiro é recusado com erro acionável'
           ),
       },
     },

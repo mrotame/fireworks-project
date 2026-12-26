@@ -1546,6 +1546,76 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
   });
 
   // -------------------------------------------------------------------------
+  // Feature 021 / T012 (US3 — RED): MCP parity for the persistent volume.
+  // create_show/update_show_settings accept an optional strict integer
+  // volumePct (0..100); inspect_show reports the effective value; out-of-range
+  // and non-integer inputs are refused with an actionable error; tool count
+  // stays at 20 (no new tool).
+  // -------------------------------------------------------------------------
+
+  describe('Feature 021 / T012 — volumePct MCP parity', () => {
+    it('create_show accepts settings.volumePct and inspect_show reports it', async () => {
+      parseToolJson(
+        await client.callTool({
+          name: 'create_show',
+          arguments: { title: 'Vol', settings: { volumePct: 73 } },
+        })
+      );
+      const inspected = parseToolJson(
+        await client.callTool({ name: 'inspect_show', arguments: {} })
+      ) as { settings?: { volumePct?: number } };
+      expect(inspected.settings?.volumePct).toBe(73);
+    });
+
+    it('update_show_settings sets volumePct; inspect reflects the new effective value', async () => {
+      parseToolJson(
+        await client.callTool({
+          name: 'create_show',
+          arguments: { title: 'Vol2', settings: { volumePct: 30 } },
+        })
+      );
+      const updated = parseToolJson(
+        await client.callTool({
+          name: 'update_show_settings',
+          arguments: { volumePct: 90 },
+        })
+      ) as { settings?: { volumePct?: number } };
+      expect(updated.settings?.volumePct).toBe(90);
+      const inspected = parseToolJson(
+        await client.callTool({ name: 'inspect_show', arguments: {} })
+      ) as { settings?: { volumePct?: number } };
+      expect(inspected.settings?.volumePct).toBe(90);
+    });
+
+    it('refuses out-of-range and non-integer volumePct at the edge', async () => {
+      for (const bad of [120, -5, 42.5]) {
+        const res = await client.callTool({
+          name: 'update_show_settings',
+          arguments: { volumePct: bad },
+        });
+        expect(res.isError).toBe(true);
+        const text = JSON.stringify(parseToolJson(res));
+        expect(text).toContain('volumePct');
+      }
+    });
+
+    it('inspect_show reports the effective volumePct even when never set (undefined ⇒ 100)', async () => {
+      parseToolJson(
+        await client.callTool({ name: 'create_show', arguments: { title: 'Vol3' } })
+      );
+      const inspected = parseToolJson(
+        await client.callTool({ name: 'inspect_show', arguments: {} })
+      ) as { settings?: { volumePct?: number } };
+      expect(inspected.settings?.volumePct).toBe(100);
+    });
+
+    it('keeps the tool count at 20 (no new tool)', async () => {
+      const tools = await client.listTools();
+      expect(tools.tools.length).toBe(20);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Feature 016 (US5 — T024 RED): tool `manage_audio` — full audio editing
   // parity via MCP. These tests MUST FAIL until T029a/T029b register the tool
   // and its handlers (contracts/mcp-audio-parity.md §4.1–§4.5, §7).
