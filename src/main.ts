@@ -2966,6 +2966,12 @@ store.subscribe((project, isDirty) => {
 const sessionAutosave = createSessionAutosaveState(store.getAuthorialRevision());
 let autosaveDebounceTimer: number | null = null;
 let inFlightAutosaveWrite: Promise<void> | null = null;
+// Feedback pós-entrega 017 (leading-edge): F5 dentro da janela de debounce
+// perdia o trabalho — a primeira alteração autoral após 2s de inatividade
+// grava IMEDIATAMENTE; edições contínuas seguem com o debounce trailing de
+// ~1s (SC-005: encode+IDB nunca roda a cada frame de arrasto).
+const AUTOSAVE_LEADING_IDLE_MS = 2000;
+let lastAutosaveWriteAt = 0;
 
 function isQuotaExceededError(err: unknown): boolean {
   return (
@@ -2991,6 +2997,9 @@ function runAutosaveWrite(): Promise<void> {
       if (store.getAuthorialRevision() === revisionAtStart) {
         markWritten(sessionAutosave);
       }
+      // Escrita bem-sucedida ⇒ o cache está atualizado AGORA: reseta a
+      // inatividade do leading-edge mesmo se uma revisão nova chegou no meio.
+      lastAutosaveWriteAt = Date.now();
     } catch (err) {
       if (isQuotaExceededError(err)) {
         // FR-008: mantém o record anterior intacto; aviso único por sessão.
@@ -3017,6 +3026,12 @@ function runAutosaveWrite(): Promise<void> {
 
 function scheduleAutosaveWrite(): void {
   if (autosaveDebounceTimer !== null) window.clearTimeout(autosaveDebounceTimer);
+  if (Date.now() - lastAutosaveWriteAt >= AUTOSAVE_LEADING_IDLE_MS) {
+    // Primeira alteração autoral após inatividade: grava já (janela de perda
+    // do debounce coberta para F5/fechamento imediato).
+    void runAutosaveWrite();
+    return;
+  }
   autosaveDebounceTimer = window.setTimeout(() => {
     autosaveDebounceTimer = null;
     if (!sessionAutosave.pendingSave) return;
