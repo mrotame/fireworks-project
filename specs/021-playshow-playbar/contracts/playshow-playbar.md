@@ -1,0 +1,85 @@
+# Contract: PlayShowBar + transporte do Play Show (UI)
+
+Contrato normativo da interação da barra inferior e dos atalhos de teclado do
+Play Show. Implementação: `src/ui/PlayShowBar.ts` (novo), fiação em
+`src/main.ts`, estilos em `src/style.css`.
+
+## Escopo e exclusividade (FR-008)
+
+- Todos os controles descritos valem EXCLUSIVAMENTE em `appMode === 'play-show'`
+  com tela cheia; Planejador e Modo Teste inalterados.
+- Exceção explícita: dropdown de volume na TopBar do planejador (FR-006).
+- A barra NÃO entra na lista de HUD recolhida do play-show
+  (`#app.mode-play-show ... { display: none !important }`, `style.css:156-170`)
+  nem exibe telemetria; o duplo ESC (`DoubleEscGuard`) permanece intocado e a
+  barra não intercepta ESC.
+
+## Revelação / ocultação (FR-003, SC-003)
+
+- Zona de revelação: ponteiro a ≤ 96 px da borda inferior ⇒ barra visível com
+  transição ≤ ~300 ms.
+- Ocultação automática 1200 ms após o ponteiro sair da zona (sem cliques).
+- Se o ponteiro já estiver na zona quando o show inicia, a barra nasce
+  visível e só esconde após o atraso de inatividade (edge case "mouse parado
+  na borda inferior").
+- O show terminar/entrar em loop NÃO revela a barra sozinha.
+
+## Elementos da barra
+
+1. **Transporte**: botão pausar/reproduzir (toggle); botão retroceder 10 s;
+   botão avançar 10 s.
+2. **Linha de progresso**: do começo ao fim; duração total =
+   `computeTotalShowDurationSec(project)` (research R2); posição atual
+   contínua; clique ⇒ seek para o instante proporcional; arrasto contínuo ⇒
+   scrubbing (contrato abaixo).
+3. **Tempo em texto**: "M:SS / M:SS" (decorrido / duração total — Q4).
+4. **Volume**: botão megafone (clique = mute/unmute) + barra arrastável 0..100%.
+
+## Scrubbing contínuo (FR-004, Q5/Q7)
+
+- Ao iniciar arrasto (`pointerdown` na linha): entrar em modo scrub —
+  silenciar áudio (ganho 0 + parar blocos de música), pausar avanço
+  automático, `setPointerCapture`.
+- Durante o arrasto: a cada movimento, atualizar o céu para o instante sob o
+  cursor via `engine.seekShowToTime` (caminho determinístico silencioso) e o
+  texto/tempo junto.
+- Ao soltar (`pointerup`/`pointercancel`): sair do modo scrub restaurando o
+  estado ANTERIOR de reprodução (tocando ou pausado) e o ganho de áudio.
+
+## Teclado no Play Show (FR-001, FR-002, FR-005)
+
+Handler existente com early-return em play-show (`main.ts:3356-3363`):
+
+| Tecla | Ação | Clamp |
+| :--- | :--- | :--- |
+| `Space` | toggle pause/resume (simulação + áudio + loop congelados no mesmo instante) | — |
+| `ArrowLeft` | retroceder 10 s | mínimo 0 |
+| `ArrowRight` | avançar 10 s | máximo = duração total |
+| `ArrowUp` | volume +5 | máximo 100; acima de 0 partindo de mutado ⇒ unmute automático (Q8) |
+| `ArrowDown` | volume −5 | mínimo 0; mantém estado de mudo |
+| `Escape` | INALTERADO — duplo ESC continua sendo a única saída | — |
+
+## Fim do show sem loop (FR-009, Q10)
+
+Ao atingir a duração total com Loop desativado: permanecer em tela cheia no
+céu escuro com o show pausado no final (`finished-dark`); sair via duplo ESC
+ou revelar a barra para retroceder/reproduzir novamente. Com Loop ativo, a
+regra existente (céu limpo + 3 s) vale; pausar durante `waiting-clear` congela
+a espera também (edge case da spec).
+
+## Volume — regras de estado (FR-005, Q8, edge cases)
+
+- Mudo não sobrescreve o nível salvo: desmutar restaura o último `volumePct`.
+- Arrastar o volume para 0 NÃO ativa mudo.
+- Aumentar acima de 0 (teclado ou arrasto) partindo de mutado ⇒ unmute
+  automático na mesma alteração.
+- Toda alteração de volume/mudo marca o projeto como dirty (Q6), via
+  `store.updateSettings` com colapso de gesto em uma entrada de undo.
+
+## Dropdown da TopBar do planejador (FR-006, Q2)
+
+- Botão `tb-mute-btn`: clique CONTINUA mutando/desmutando.
+- Hover sobre o botão ⇒ dropdown vertical com controlador de volume
+  arrastável; fechado ao sair do hover (grace curto) e por
+  `closeAllPopovers()` (exclusão mútua com os popovers existentes).
+- Alterações no dropdown seguem as mesmas regras de estado/dirty da barra.
