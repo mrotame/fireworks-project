@@ -1,6 +1,8 @@
 import { ACOUSTIC_MAX_DELAY, FireworkAudio } from './audio/FireworkAudio';
 import { MusicPlayer } from './audio/MusicPlayer';
 import { FIXED_SIM_DT, FireworkEngine } from './engine/FireworkEngine';
+import { computeBurstHeatmap, HEATMAP_GRID_H, HEATMAP_GRID_W } from './show/BurstHeatmap';
+import type { HeatmapScope } from './show/BurstHeatmap';
 import { SceneRenderer } from './engine/SceneRenderer';
 import { FULL_SPECTRUM_COLORS } from './engine/presets';
 import {
@@ -52,6 +54,7 @@ import { FileDropOverlay } from './ui/FileDropOverlay';
 import { AudioCueContextMenu, CueContextMenu } from './ui/CueContextMenu';
 import { LayerTabsBar } from './ui/LayerTabsBar';
 import { DepthDragTarget, LaunchDepthOverlay } from './ui/LaunchDepthOverlay';
+import { HeatmapOverlay } from './ui/HeatmapOverlay';
 import {
   McpBridgeClient,
   PreviewCommandAction,
@@ -1153,6 +1156,33 @@ const layerTabs = new LayerTabsBar(timeline.getLayersPanelMount(), {
   },
 });
 
+// Feature 020 — burst heatmap: ephemeral UI state + overlay (builder only, R6).
+const heatmapState = {
+  enabled: false,
+  view: 'front' as 'front' | 'top',
+  includeHiddenLayers: false,
+};
+const heatmapBuffer = new Float32Array(HEATMAP_GRID_W * HEATMAP_GRID_H);
+const heatmapOverlay = new HeatmapOverlay(appEl);
+
+function heatmapScopeFromProject(project: ShowProject): HeatmapScope {
+  const selected = project.view.selectedCueIds;
+  return {
+    view: heatmapState.view,
+    includeHiddenLayers: heatmapState.includeHiddenLayers,
+    // Selection has priority and ignores layer visibility (US2#3); empty => global.
+    cueIds: selected.length > 0 ? selected : undefined,
+  };
+}
+
+function refreshHeatmap(): void {
+  if (!heatmapState.enabled || appMode !== 'builder') return;
+  const project = store.getProject();
+  heatmapOverlay.render(
+    computeBurstHeatmap(project, heatmapScopeFromProject(project), heatmapBuffer)
+  );
+}
+
 const skyOverlay = new SkyStageOverlay({
   onSelectCue: (cueId) => {
     if (cueId !== null) setLayerSelection(null);
@@ -1721,6 +1751,8 @@ function setAppMode(next: AppMode): void {
       launchDepthOverlay.cancelAndClose();
     }
     closeAllEditorPopovers();
+    // Feature 020 — heatmap is builder-only (FR-008); local state is preserved.
+    heatmapOverlay.setVisible(false);
   }
   if (next === 'play-show') {
     cameraController.setActive(false);
@@ -1738,6 +1770,11 @@ function setAppMode(next: AppMode): void {
   syncAudioStashMode(store.getProject());
   stopHoldBarrage();
   if (next === 'builder') {
+    // Feature 020 — restore the heatmap overlay when returning to the planner.
+    if (heatmapState.enabled) {
+      heatmapOverlay.setVisible(true);
+      refreshHeatmap();
+    }
     requestAnimationFrame(() => {
       topBar.syncMeasuredHeight();
       currentTimelineHeightPx = timeline.reclampTimelineHeight();
@@ -2707,6 +2744,27 @@ const topBar = new TopBar({
   onResetCamera: () => {
     cameraController.resetToDefault();
   },
+  // Feature 020 — burst heatmap (builder only; ephemeral UI state, no undo/.fw).
+  onToggleHeatmap: (active) => {
+    heatmapState.enabled = active;
+    topBar.syncHeatmap(active);
+    if (active) {
+      heatmapOverlay.setView(heatmapState.view);
+      heatmapOverlay.setVisible(true);
+      refreshHeatmap();
+    } else {
+      heatmapOverlay.setVisible(false);
+    }
+  },
+  onHeatmapViewChange: (view) => {
+    heatmapState.view = view;
+    heatmapOverlay.setView(view);
+    refreshHeatmap();
+  },
+  onHeatmapScopeChange: (includeHiddenLayers) => {
+    heatmapState.includeHiddenLayers = includeHiddenLayers;
+    refreshHeatmap();
+  },
   onEnterSandbox: () => {
     if (playback.isRunning()) {
       handleStopPreview();
@@ -2817,6 +2875,8 @@ store.subscribe((project, isDirty) => {
   if (launchDepthOverlay.isActive()) {
     launchDepthOverlay.refresh();
   }
+  // Feature 020 — recompute the burst heatmap on authorship/selection changes.
+  refreshHeatmap();
   mcpBridge.notifyManualEdit();
   if (appMode === 'builder' && playback.getState() !== 'playing') {
     syncBuilderSkyToPlayhead(false);

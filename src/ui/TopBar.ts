@@ -16,6 +16,10 @@ export interface TopBarCallbacks {
   onSelectScenario(scenario: ScenarioId): void;
   onToggleCameraMode(active: boolean): void;
   onResetCamera(): void;
+  /** Feature 020 — burst heatmap overlay (builder only). */
+  onToggleHeatmap(active: boolean): void;
+  onHeatmapViewChange(view: 'front' | 'top'): void;
+  onHeatmapScopeChange(includeHiddenLayers: boolean): void;
   onEnterSandbox(): void;
   onReturnToBuilder(): void;
   onNewShow(): void;
@@ -70,6 +74,12 @@ export class TopBar {
   private cameraBtn!: HTMLButtonElement;
   private cameraResetBtn!: HTMLButtonElement;
   private cameraModeActive = false;
+
+  private heatmapBtn!: HTMLButtonElement;
+  private heatmapPanel!: HTMLDivElement;
+  private heatmapViewButtons: HTMLButtonElement[] = [];
+  private heatmapScopeButtons: HTMLButtonElement[] = [];
+  private heatmapActive = false;
 
   private fileMenuBtn!: HTMLButtonElement;
   private fileMenu!: HTMLDivElement;
@@ -294,6 +304,39 @@ export class TopBar {
             </svg>
           </button>
         </div>
+
+        <div class="heatmap-control-wrap">
+          <button
+            id="tb-heatmap-btn"
+            class="tb-btn tb-btn-secondary tb-btn-heatmap"
+            type="button"
+            aria-pressed="false"
+            title="Mapa de calor das explosões (Planejador)"
+          >
+            <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2"/>
+              <circle cx="9" cy="9" r="2.4"/>
+              <circle cx="15.5" cy="14.5" r="3.4"/>
+            </svg>
+            <span>Mapa de calor</span>
+          </button>
+          <div id="heatmap-panel" class="heatmap-panel" hidden>
+            <div class="heatmap-panel-row">
+              <span class="heatmap-panel-label">Vista</span>
+              <div class="heatmap-seg" role="group" aria-label="Vista do mapa de calor">
+                <button type="button" class="tb-seg-btn active" data-heatmap-view="front" aria-pressed="true">Frontal</button>
+                <button type="button" class="tb-seg-btn" data-heatmap-view="top" aria-pressed="false">Topo</button>
+              </div>
+            </div>
+            <div class="heatmap-panel-row">
+              <span class="heatmap-panel-label">Escopo</span>
+              <div class="heatmap-seg" role="group" aria-label="Escopo de camadas do mapa de calor">
+                <button type="button" class="tb-seg-btn active" data-heatmap-scope="visible" aria-pressed="true">Somente visíveis</button>
+                <button type="button" class="tb-seg-btn" data-heatmap-scope="all" aria-pressed="false">Todas as camadas</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="tb-group tb-right">
@@ -478,6 +521,15 @@ export class TopBar {
     this.cameraBtn = document.getElementById('tb-camera-btn') as HTMLButtonElement;
     this.cameraResetBtn = document.getElementById('tb-camera-reset-btn') as HTMLButtonElement;
 
+    this.heatmapBtn = document.getElementById('tb-heatmap-btn') as HTMLButtonElement;
+    this.heatmapPanel = document.getElementById('heatmap-panel') as HTMLDivElement;
+    this.heatmapViewButtons = Array.from(
+      this.heatmapPanel.querySelectorAll<HTMLButtonElement>('[data-heatmap-view]')
+    );
+    this.heatmapScopeButtons = Array.from(
+      this.heatmapPanel.querySelectorAll<HTMLButtonElement>('[data-heatmap-scope]')
+    );
+
     this.fileMenuBtn = document.getElementById('tb-file-btn') as HTMLButtonElement;
     this.fileMenu = document.getElementById('file-menu') as HTMLDivElement;
     this.fileMenuItems = Array.from(
@@ -591,6 +643,26 @@ export class TopBar {
     this.cameraResetBtn.addEventListener('click', () => {
       this.callbacks.onResetCamera();
     });
+
+    this.heatmapBtn.addEventListener('click', () => {
+      this.closeAllPopovers();
+      this.callbacks.onToggleHeatmap(!this.heatmapActive);
+    });
+
+    for (const btn of this.heatmapViewButtons) {
+      btn.addEventListener('click', () => {
+        const view = btn.dataset.heatmapView === 'top' ? 'top' : 'front';
+        this.syncHeatmapView(view);
+        this.callbacks.onHeatmapViewChange(view);
+      });
+    }
+    for (const btn of this.heatmapScopeButtons) {
+      btn.addEventListener('click', () => {
+        const all = btn.dataset.heatmapScope === 'all';
+        this.syncHeatmapScope(all);
+        this.callbacks.onHeatmapScopeChange(all);
+      });
+    }
 
     this.fileMenuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -837,6 +909,30 @@ export class TopBar {
     this.cameraBtn.classList.toggle('active', isCameraActive);
     this.cameraBtn.setAttribute('aria-pressed', isCameraActive ? 'true' : 'false');
     this.cameraResetBtn.hidden = !isCustomCamera;
+  }
+
+  /** Feature 020 — mirror the ephemeral heatmap state into the toggle + panel. */
+  public syncHeatmap(active: boolean): void {
+    this.heatmapActive = active;
+    this.heatmapBtn.classList.toggle('active', active);
+    this.heatmapBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    this.heatmapPanel.hidden = !active;
+  }
+
+  public syncHeatmapView(view: 'front' | 'top'): void {
+    for (const btn of this.heatmapViewButtons) {
+      const selected = btn.dataset.heatmapView === view;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    }
+  }
+
+  public syncHeatmapScope(includeHiddenLayers: boolean): void {
+    for (const btn of this.heatmapScopeButtons) {
+      const selected = (btn.dataset.heatmapScope === 'all') === includeHiddenLayers;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    }
   }
 
   public setMcpPopoverOpen(open: boolean): void {

@@ -3907,16 +3907,114 @@ select:focus-visible,
 #app.camera-mode-active #sky-stage-overlay,
 #app.camera-mode-active #sandbox-controls,
 #app.camera-mode-active #launch-hint,
+#app.camera-mode-active #heatmap-overlay,
 #app.depth-drag-active #top-bar,
 #app.depth-drag-active #sidebar,
 #app.depth-drag-active #sidebar-toggle,
 #app.depth-drag-active #timeline-dock,
 #app.depth-drag-active #sky-stage-overlay,
 #app.depth-drag-active #sandbox-controls,
-#app.depth-drag-active #launch-hint {
+#app.depth-drag-active #launch-hint,
+#app.depth-drag-active #heatmap-overlay {
   opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
+}
+
+/* Feature 020 — heatmap toggle + compact view/scope panel in the top bar */
+.heatmap-control-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+#heatmap-panel.heatmap-panel,
+.heatmap-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(14, 14, 16, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(6px);
+}
+
+.heatmap-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.heatmap-panel-label {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: rgba(235, 235, 240, 0.6);
+  min-width: 42px;
+}
+
+.heatmap-seg {
+  display: inline-flex;
+  gap: 4px;
+}
+
+/* ==========================================================================
+   Feature 020 — Burst Heatmap overlay (front canvas + top minimap panel)
+   ========================================================================== */
+
+#heatmap-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 6; /* above the sky canvas, below HUD chrome (top bar/sidebar/timeline) */
+  pointer-events: none;
+}
+
+#heatmap-overlay .heatmap-front-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+}
+
+#heatmap-overlay .heatmap-top-panel {
+  position: fixed;
+  right: 16px;
+  bottom: calc(var(--timeline-height, 240px) + 16px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(10, 10, 12, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(4px);
+}
+
+#heatmap-overlay .heatmap-top-canvas {
+  width: 192px;
+  height: 108px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+#heatmap-overlay .heatmap-top-title,
+#heatmap-overlay .heatmap-top-axes {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: rgba(235, 235, 240, 0.72);
+}
+
+#heatmap-overlay .heatmap-empty-label {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--timeline-height, 240px) + 20px);
+  transform: translateX(-50%);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: rgba(235, 235, 240, 0.5);
 }
 
 #app.camera-mode-active .camera-hud-pill,
