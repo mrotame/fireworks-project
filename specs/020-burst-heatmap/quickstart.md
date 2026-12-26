@@ -28,11 +28,14 @@ Esperado: tudo verde; contagem de tools 20; matriz legada `.fw` v1–v9 intocada
 3. Clicar o toggle **"Mapa de calor"** na barra superior.
    - Esperado: overlay aparece em < 100 ms; regiões concentradas em tons quentes (laranja/vermelho), dispersas em azul; céu vazio permanece transparente.
 4. Alternar vista **Topo** no popover.
-   - Esperado: projeção largura × profundidade reflete as diferenças de depth entre camadas.
-5. Desligar o olho de uma camada com fogos e ativar "Todas as camadas" no popover.
+   - Esperado: painel/minimapa compacto translúcido em um canto do palco com eixos rotulados (`Largura` × `Profundidade`), mantendo o céu visível atrás e refletindo as diferenças de depth entre camadas (Q7).
+5. Com o show vazio, verificar o mapa: 100% transparente + indicador discreto `Sem dados`.
+6. Desligar o olho de uma camada com fogos e ativar "Todas as camadas" no popover.
    - Esperado: calor das camadas ocultas passa a contar; desligar a opção remove.
-6. Ligar/desligar o toggle 20 vezes seguidas.
+7. Ligar/desligar o toggle 20 vezes seguidas.
    - Esperado: sem resíduo visual após desligar; FPS do Planejador inalterado.
+8. Criar ou verificar show com explosões isoladas (sem sobreposição):
+   - Esperado: centros aparecem em tons frios (azul/roxo), nunca vermelho (Q6).
 
 ## 3. Mapa temporal por seleção (US2)
 
@@ -52,4 +55,5 @@ Esperado: tudo verde; contagem de tools 20; matriz legada `.fw` v1–v9 intocada
 ## 5. Modos e HUD (FR-008, FR-011)
 
 1. Entrar no Modo Teste e na Apresentação com o toggle ligado antes → overlay suprimido nesses modos; ao voltar ao Planejador o estado local (toggle/vista/escopo) é preservado.
-2. Ativar modo Câmera 3D ou drag da barra tracejada de profundidade → controle e overlay recolhidos com a HUD; restaurados ao sair.
+2. Ativar modo Câmera 3D e girar/mover a câmera (ou drag da barra tracejada de profundidade): controle e overlay recolhidos com a HUD; restaurados ao sair.
+3. Antes de recolher ou via inspeção da vista frontal após redefinir/girar câmera, confirmar que o mapa frontal permanece fixo no plano canônico 2D de referência (Q8).

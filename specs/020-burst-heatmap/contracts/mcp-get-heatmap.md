@@ -31,6 +31,7 @@ Validações e erros (padrão `McpDomainError` com `hint`):
   grid: { width: 96, height: 54 },
   cells: Array<[x: number, y: number, heat: number]>, // SOMENTE heat > 0; ordenado por (y, x)
   maxHeat: number,                                     // 0 ⇒ show sem fogos no escopo
+  normMax: number,                                     // max(maxHeat, 4 * HEATMAP_SINGLE_CUE_PEAK) (Q6)
   cueCount: number                                     // cues que contribuíram
 }
 ```

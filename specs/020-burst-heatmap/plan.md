@@ -4,7 +4,7 @@
 
 ## Summary
 
-Camada pura nova em `src/show/BurstHeatmap.ts` resolve deterministicamente o ponto de detonação de cada cue (posição normalizada `cue.x`/`cue.y` + profundidade efetiva via cascata `resolveCueLaunchDepth`/`resolveCueBurstDepth`) e acumula calor em uma grade 2D fixa (`HEATMAP_GRID_W × HEATMAP_GRID_H`, suavização box-blur, normalização ao máximo) com escopo "somente camadas visíveis" por padrão + opção "todas as camadas". Overlay de UI (canvas 2D dedicado sobre o palco, recalculado só em mudanças de store/seleção/vista — nunca por frame) desenha a rampa transparente → azul → roxo → amarelo → laranja → vermelho, com alternância frontal/topo e toggle discreto na barra superior. Paridade MCP via tool nova `get_heatmap` (escopo global, `cueIds[]` ou janela temporal filtrada pela detonação: `startSec + estimateAscentDuration`), retornando representação esparsa das células não-zero + metadados. Zero mudança de codec `.fw` (estado efêmero de UI) e zero alocação no loop RAF.
+Camada pura nova em `src/show/BurstHeatmap.ts` resolve deterministicamente o ponto de detonação de cada cue (posição normalizada `cue.x`/`cue.y` + profundidade efetiva via cascata `resolveCueLaunchDepth`/`resolveCueBurstDepth`) e acumula calor em uma grade 2D fixa (`HEATMAP_GRID_W × HEATMAP_GRID_H = 96 × 54`) com **splat radial simétrico** (`HEATMAP_SPLAT_RADIUS = 2`, kernel 5×5 normalizado para soma exata `1.0` por cue) e normalização ao máximo com piso mínimo (`normMax = Math.max(maxHeat, 4 * HEATMAP_SINGLE_CUE_PEAK)` — Q6), com escopo "somente camadas visíveis" por padrão + opção "todas as camadas". Overlay de UI (canvas 2D dedicado, recalculado só em mudanças de store/seleção/vista — nunca por frame) desenha a rampa transparente → azul → roxo → amarelo → laranja → vermelho: na vista **frontal** fixado no plano canônico 2D sobre o palco (independente da Câmera 3D — Q8); na vista de **topo** como painel/minimapa compacto translúcido em um canto do palco com eixos rotulados (`Largura` × `Profundidade` — Q7), acionado por toggle discreto na barra superior. Paridade MCP via tool nova `get_heatmap` (escopo global, `cueIds[]` ou janela temporal filtrada pela detonação: `startSec + estimateAscentDuration`), retornando representação esparsa das células não-zero + metadados (`maxHeat`, `normMax`, `cueCount`). Zero mudança de codec `.fw` (estado efêmero de UI) e zero alocação no loop RAF.
 
 ## Technical Context
 
@@ -48,7 +48,7 @@ Como `.specify/memory/constitution.md` é template não preenchido, aplicam-se o
 
 ```text
 specs/020-burst-heatmap/
-├── spec.md              # Especificação clarificada (Q1–Q5)
+├── spec.md              # Especificação clarificada (Q1–Q8)
 ├── plan.md              # Este arquivo (/speckit-plan)
 ├── research.md          # Phase 0 — decisões R1..R6
 ├── data-model.md        # Phase 1 — entidades e validação
