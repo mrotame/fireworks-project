@@ -13,8 +13,10 @@ export interface TopBarCallbacks {
   onPlayShow(): void;
   onToggleLoop(enabled: boolean): void;
   onToggleMute(): boolean;
-  /** Feature 021 / T010 — dropdown de volume (arrasto 0..100%). */
-  onVolumeChange(pct: number): void;
+  /** Feature 021 / T010 — dropdown de volume (arrasto 0..100%).
+   * Durante o arrasto: preview ao vivo (`commit=false`, sem store). No
+   * pointerdown/release: commit (UMA entrada de undo + dirty no store). */
+  onVolumeChange(pct: number, commit: boolean): void;
   onSelectScenario(scenario: ScenarioId): void;
   onToggleCameraMode(active: boolean): void;
   onResetCamera(): void;
@@ -651,25 +653,35 @@ export class TopBar {
       );
     });
 
-    // Arrasto vertical no trilho: 0% embaixo, 100% em cima.
-    const applyVolumeFromPointer = (clientY: number): void => {
+    // Arrasto vertical no trilho: 0% embaixo, 100% em cima. Preview ao vivo
+    // durante o movimento (pinta local + consumidores de áudio sem store);
+    // commit único no pointerdown/release.
+    const applyVolumeFromPointer = (clientY: number, commit: boolean): void => {
       const rect = this.volumePopTrack.getBoundingClientRect();
       if (rect.height <= 0) return;
       const ratio = 1 - Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
-      this.callbacks.onVolumeChange(Math.round(ratio * 100));
+      const pct = Math.round(ratio * 100);
+      this.setVolume(pct); // espelho local imediato (lisura do drag)
+      this.callbacks.onVolumeChange(pct, commit);
     };
     let volumeDragging = false;
+    let lastDragPct = -1;
     this.volumePopTrack.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       volumeDragging = true;
       this.volumePopTrack.setPointerCapture(e.pointerId);
-      applyVolumeFromPointer(e.clientY);
+      applyVolumeFromPointer(e.clientY, false);
       e.preventDefault();
       e.stopPropagation();
     });
     this.volumePopTrack.addEventListener('pointermove', (e) => {
       if (!volumeDragging) return;
-      applyVolumeFromPointer(e.clientY);
+      const rect = this.volumePopTrack.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const ratio = 1 - Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+      lastDragPct = Math.round(ratio * 100);
+      this.setVolume(lastDragPct);
+      this.callbacks.onVolumeChange(lastDragPct, false);
       e.stopPropagation();
     });
     const endVolumeDrag = (e: PointerEvent): void => {
@@ -678,6 +690,15 @@ export class TopBar {
       if (this.volumePopTrack.hasPointerCapture(e.pointerId)) {
         this.volumePopTrack.releasePointerCapture(e.pointerId);
       }
+      // Commit final do gesto (clique simples = down+up no mesmo ponto).
+      const rect = this.volumePopTrack.getBoundingClientRect();
+      if (rect.height > 0) {
+        const ratio = 1 - Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+        this.callbacks.onVolumeChange(Math.round(ratio * 100), true);
+      } else if (lastDragPct >= 0) {
+        this.callbacks.onVolumeChange(lastDragPct, true);
+      }
+      lastDragPct = -1;
     };
     this.volumePopTrack.addEventListener('pointerup', endVolumeDrag);
     this.volumePopTrack.addEventListener('pointercancel', endVolumeDrag);

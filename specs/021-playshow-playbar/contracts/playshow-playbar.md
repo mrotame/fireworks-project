@@ -113,6 +113,12 @@ regra existente (céu limpo + 3 s) vale; pausar durante `waiting-clear` ou
   pressionar `↑` não altera o volume e mantém o mudo.
 - Toda alteração de volume/mudo marca o projeto como dirty (Q6), via
   `store.updateSettings` com colapso de gesto em uma entrada de undo.
+- Feedback pós-entrega (Q13): o arrasto da barra de volume usa PREVIEW ao vivo
+  durante o `pointermove` (pinta o fill local + consumidores de Web Audio, sem
+  store — nada de timeline.render/autosave/bridge por evento) e só COMMITA no
+  pointerdown/release final; a hit area do trilho é generosa (~22px de altura,
+  trilho visual de 4px que engrossa no hover). A mesma classe de correção vale
+  para o dropdown de volume da TopBar.
 
 ## Dropdown da TopBar do planejador (FR-006, Q2)
 

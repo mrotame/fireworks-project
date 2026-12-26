@@ -140,7 +140,7 @@ function ensurePlayShowBar(): void {
     scrubMove: (timeSec: number) => handlePlayShowScrubMove(timeSec),
     scrubEnd: () => handlePlayShowScrubEnd(),
     toggleMute: () => handlePlayShowToggleMute(),
-    setVolumePct: (pct: number) => applyPlayShowVolume(pct),
+    setVolumePct: (pct: number, commit: boolean) => applyPlayShowVolume(pct, commit),
   });
   playShowBar.mount(document.body);
 }
@@ -2056,6 +2056,20 @@ function handlePlayShowSeekBy(deltaSec: number): void {
   engine.seekShowToTime(getVisibleShowCues(project), target, false);
 }
 
+/** Live preview de volume durante arrastos (dock do Play Show E dropdown da
+ * TopBar): alcança os DOIS consumidores diretamente (Web Audio), SEM store —
+ * nada de timeline.render / autosave / bridge MCP por pointermove (o drag roda
+ * liso na taxa do evento). O commit final passa pelo store como sempre. */
+function previewLiveVolume(pct: number): void {
+  const settings = store.getProject().settings;
+  // Q8 ao vivo: subir acima de 0 partindo de mutado dá preview desmutado.
+  const unmutingPreview = settings.muted && pct > 0 && pct > (settings.volumePct ?? 100);
+  audio.setVolume(pct);
+  musicPlayer.setVolume(pct);
+  audio.setMuted(settings.muted && !unmutingPreview);
+  musicPlayer.setMuted(settings.muted && !unmutingPreview);
+}
+
 // ---------------------------------------------------------------------------
 // Feature 021 / T007 — scrubbing na barra (Q7/R3): durante o arrasto o áudio
 // silencia e o avanço automático pausa (playback.pause quando ativo); a cada
@@ -2106,10 +2120,16 @@ function handlePlayShowScrubEnd(): void {
 // mantém. O mudo nunca sobrescreve o nível salvo (volumePct).
 // ---------------------------------------------------------------------------
 
-function applyPlayShowVolume(nextPct: number): void {
+function applyPlayShowVolume(nextPct: number, commit = true): void {
   const settings = store.getProject().settings;
   const prevPct = settings.volumePct ?? 100;
   const clamped = Math.min(100, Math.max(0, Math.round(nextPct)));
+  if (!commit) {
+    // Arrasto em curso: preview ao vivo direto nos consumidores de Web Audio
+    // (sem store — timeline.render/autosave/bridge não rodam por pointermove).
+    previewLiveVolume(clamped);
+    return;
+  }
   // Q8: nextPct > prevPct && nextPct > 0 partindo de mutado ⇒ unmute na
   // mesma alteração; ↑ já em 100% mutado, ↓/arrasto até 0 e demais casos
   // mantém o estado de mudo atual (o mudo nunca sobrescreve volumePct).
@@ -2122,7 +2142,7 @@ function applyPlayShowVolume(nextPct: number): void {
 function handlePlayShowVolumeDelta(delta: number): void {
   if (appMode !== 'play-show') return;
   const prevPct = store.getProject().settings.volumePct ?? 100;
-  applyPlayShowVolume(prevPct + delta);
+  applyPlayShowVolume(prevPct + delta); // teclado = commit imediato
 }
 
 function handlePlayShowToggleMute(): void {
@@ -2973,13 +2993,19 @@ const topBar = new TopBar({
     sidebar.setMuted(muted);
     return muted;
   },
-  // Feature 021 / T010 (Q6/R6): arrasto do dropdown = UMA entrada de undo
-  // (captureGestureEdit colapsa o gesto) + dirty automático no store.
-  onVolumeChange: (pct) => {
+  // Feature 021 / T010 (Q6/R6): arrasto do dropdown = preview ao vivo durante
+  // o movimento (só os consumidores de áudio, SEM store) + UMA entrada de undo
+  // no commit final (captureGestureEdit colapsa o gesto) + dirty automático.
+  onVolumeChange: (pct, commit) => {
+    const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+    if (!commit) {
+      previewLiveVolume(clamped);
+      return;
+    }
     const prev = store.getProject().settings.volumePct ?? 100;
-    if (Math.round(pct) === prev) return;
+    if (clamped === prev) return;
     captureGestureEdit('ajustar volume');
-    store.updateSettings({ volumePct: Math.round(pct) });
+    store.updateSettings({ volumePct: clamped });
   },
   onSelectScenario: (scenario) => {
     if (scenario === store.getProject().settings.scenario) return;

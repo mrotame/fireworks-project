@@ -18,9 +18,11 @@ export interface PlayShowBarCommands {
   scrubStart: () => void;
   scrubMove: (timeSec: number) => void;
   scrubEnd: () => void;
-  /** Volume zone (T011): megafone = mute/unmute; barra arrastável 0..100%. */
+  /** Volume zone (T011): megafone = mute/unmute; barra arrastável 0..100%.
+   * `commit=false` = preview ao vivo durante o arrasto (sem store);
+   * `commit=true` (pointerdown/up final) = entrada de undo + dirty. */
   toggleMute: () => void;
-  setVolumePct: (pct: number) => void;
+  setVolumePct: (pct: number, commit: boolean) => void;
 }
 
 function formatTimecode(sec: number): string {
@@ -80,6 +82,8 @@ export class PlayShowBar {
   private hidden = true;
   private pointerOverBar = false;
   private dragging = false;
+  /** Drag de volume em curso: syncVolume não sobrescreve o fill local. */
+  private volDragging = false;
 
   constructor(private commands: PlayShowBarCommands) {
     this.root = document.createElement('div');
@@ -169,6 +173,9 @@ export class PlayShowBar {
     transport.append(backBtn, this.playBtn, fwdBtn);
 
     // Zona de volume (T011 / FR-005): megafone + barra arrastável 0..100%.
+    // Alvo de clique generoso (~20px) com trilho visual fino centralizado —
+    // o drag é preview ao vivo (`commit=false`) e só o pointerdown/release
+    // commitam no store (uma entrada de undo por gesto, sem DOM storm).
     const volumeWrap = document.createElement('div');
     volumeWrap.className = 'playshow-bar-volume';
 
@@ -188,34 +195,48 @@ export class PlayShowBar {
 
     const volTrack = document.createElement('div');
     volTrack.className = 'playshow-bar-vol-track';
+    const volRail = document.createElement('div');
+    volRail.className = 'playshow-bar-vol-rail';
     this.volFill = document.createElement('div');
     this.volFill.className = 'playshow-bar-vol-fill';
-    volTrack.append(this.volFill);
+    volRail.append(this.volFill);
+    volTrack.append(volRail);
     let volDragging = false;
     const pctAt = (clientX: number): number => {
       const rect = volTrack.getBoundingClientRect();
       if (rect.width <= 0) return 0;
       return Math.round(Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)) * 100);
     };
+    const paintVol = (pct: number): void => {
+      this.volFill.style.width = `${pct}%`;
+    };
     volTrack.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       volDragging = true;
+      this.volDragging = true; // syncVolume não sobrescreve o fill local
       this.dragging = true; // permanece visível durante o arrasto (FR-010)
       volTrack.setPointerCapture(e.pointerId);
-      this.commands.setVolumePct(pctAt(e.clientX));
+      const pct = pctAt(e.clientX);
+      paintVol(pct);
+      this.commands.setVolumePct(pct, false);
       e.preventDefault();
       e.stopPropagation();
     });
     volTrack.addEventListener('pointermove', (e) => {
       if (!volDragging) return;
-      this.commands.setVolumePct(pctAt(e.clientX));
+      const pct = pctAt(e.clientX);
+      paintVol(pct); // feedback visual instantâneo (taxa do evento)
+      this.commands.setVolumePct(pct, false);
       e.stopPropagation();
     });
     const endVolDrag = (e: PointerEvent): void => {
       if (!volDragging) return;
       volDragging = false;
+      this.volDragging = false;
       this.dragging = false;
       if (volTrack.hasPointerCapture(e.pointerId)) volTrack.releasePointerCapture(e.pointerId);
+      // Commit final: UMA entrada de undo + dirty no store.
+      this.commands.setVolumePct(pctAt(e.clientX), true);
       this.scheduleHide();
     };
     volTrack.addEventListener('pointerup', endVolDrag);
@@ -385,7 +406,11 @@ export class PlayShowBar {
   /** Espelha volume + mudo do projeto na zona de volume (T011). */
   public syncVolume(volumePct: number | undefined, muted: boolean): void {
     const pct = Math.min(100, Math.max(0, Math.round(volumePct ?? 100)));
-    this.volFill.style.width = `${pct}%`;
+    // Durante o arrasto o fill local já é pintado na taxa do evento — o
+    // espelho do store (atrasado) não pode sobrescrevê-lo (lisura do drag).
+    if (!this.volDragging) {
+      this.volFill.style.width = `${pct}%`;
+    }
     const silenced = muted || pct === 0;
     this.muteIconOn.style.display = silenced ? 'none' : '';
     this.muteIconOff.style.display = silenced ? '' : 'none';
