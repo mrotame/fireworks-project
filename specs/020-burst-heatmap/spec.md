@@ -17,6 +17,9 @@
 - Q3 (FR-005): No mapa de calor global, fogos de camadas OCULTAS devem contribuir calor? → A: Por padrão, somente cues de camadas visíveis; com opção extra no modo mapa de calor para alternar entre "somente visíveis" e "todas as camadas" (inclusive ocultas).
 - Q4 (FR-009): Qual tempo decide se um fogo participa de um filtro por janela temporal? → A: Tempo de detonação (início do bloco + tempo de subida resolvido) — o calor nasce da explosão.
 - Q5 (FR-002): Explosões maiores devem contribuir mais calor? → A: Não — v1 conta 1 ponto por fogo (densidade = número de explosões).
+- Q6 (FR-003): Quando todas as explosões visíveis estão isoladas, qual cor o centro de cada explosão deve mostrar? → A: Escala relativa ao máximo atual com piso mínimo — explosões isoladas ficam sempre frias (azul/roxo); só concentrações/sobreposições chegam a amarelo/laranja/vermelho.
+- Q7 (FR-004): Como a vista de topo (largura × profundidade) deve ser exibida na tela do Planejador? → A: Painel/minimapa compacto translúcido sobre um canto do palco, com eixos rotulados (largura × profundidade), mantendo o céu visível atrás.
+- Q8 (FR-004): Se o usuário girar ou mover a Câmera 3D no Planejador, como o mapa frontal deve se comportar? → A: Fixo no plano canônico de referência do palco (2D largura × altura), independente do giro da Câmera 3D — mantendo paridade exata com os dados do MCP.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -84,8 +87,8 @@ Um agente integrador (via servidor MCP local do PyroLab) precisa da mesma inform
 
 - **FR-001**: O sistema MUST calcular, para cada fogo do show, o ponto de detonação efetivo (posições horizontal, vertical e de profundidade resolvidas deterministicamente a partir da autoria: `launchX`, trajetória/balanço, seed e profundidades de projeto/camada), sem depender da simulação em tempo real.
 - **FR-002**: O sistema MUST acumular calor em uma grade espacial 2D a partir dos pontos de detonação, com peso igual por foguete (1 por cue) na versão v1 — `explosionScalePct` e tipo de fogo NÃO ponderam o calor.
-- **FR-003**: O sistema MUST mapear a intensidade da grade para a escala de cores fixa: transparente (zero calor) → azul (frio) → roxo → amarelo → laranja → vermelho (mais quente), na ordem informada pelo usuário.
-- **FR-004**: O sistema MUST oferecer duas vistas com alternância na UI: frontal (largura × altura, correspondendo ao palco do Planejador) e de topo (largura × profundidade).
+- **FR-003**: O sistema MUST mapear a intensidade da grade para a escala de cores fixa: transparente (zero calor) → azul (frio) → roxo → amarelo → laranja → vermelho (mais quente), na ordem informada pelo usuário, usando normalização relativa ao máximo atual com piso mínimo (de forma que explosões isoladas permaneçam frias em azul/roxo e apenas concentrações/sobreposições atinjam amarelo, laranja ou vermelho).
+- **FR-004**: O sistema MUST oferecer duas vistas com alternância na UI: frontal (largura × altura, sobreposta ao palco do Planejador e sempre fixada no plano canônico de referência 2D, independente da posição/ângulo da Câmera 3D, garantindo paridade com o MCP) e de topo (largura × profundidade, exibida como painel/minimapa compacto translúcido em um canto do palco com eixos rotulados, mantendo o céu visível atrás).
 - **FR-005**: O sistema MUST gerar o mapa global cobrindo do início ao fim do show, com escopo padrão "somente camadas visíveis" e uma opção extra no modo mapa de calor para alternar entre "somente visíveis" e "todas as camadas (inclusive ocultas)" — essa opção vale para as duas vistas e tem paridade no MCP.
 - **FR-006**: O sistema MUST gerar um mapa temporal localizado restrito aos fogos atualmente selecionados na timeline (seleção múltipla existente); quando não houver seleção, o mapa opera no modo global.
 - **FR-007**: O sistema MUST recalcular o mapa de forma determinística e responsiva whenever a autoria muda (adicionar/mover/excluir fogos), a seleção muda ou a vista é alternada.
