@@ -59,3 +59,30 @@ Show padrão de teste em Play Show com opções ativas vs. clássicas: mesma tax
 ## Critérios de aceite mapeados
 
 SC-001 → §3; SC-002 → §4; SC-003 → §6 + gate §1.3; SC-004 → §3.1 (descoberta em < 15s no menu); SC-005 → §8; SC-006 → §7.
+
+## Registro de validação
+
+Data: 2026-12-26 (branch `019-invisible-rockets`, T016).
+
+### Automatizado — executado e verde nesta data
+
+| Verificação | Mecanismo | Resultado |
+|---|---|---|
+| §1 gates TypeScript estrito | `npm run build` | ✓ verde |
+| §1 suíte completa (matriz legada .fw v1–v9 sem edições) | `npm test` — 39 arquivos, 480 testes | ✓ verde |
+| §1 paridade MCP (`src/show`/`src/mcp`) | `npm run typecheck:mcp` + `npm run build:mcp` | ✓ verdes |
+| §1/§7 smoke stdio do bundle standalone (19 tools) | `python3 scripts/mcp-stdio-smoke.py --expect-tools 19` | SMOKE OK |
+| SC-003 persistência (round-trip v10 + legada) | `tests/unit/fw-format.test.ts` (bloco feature 019: combinações de bits, clássico v10 ausente, legada v2–v9 + v1 intacta, byte truncado ⇒ erro estrutural, bits reservados tolerados) | ✓ verde |
+| SC-006 paridade MCP | `tests/unit/mcp-server-tools.test.ts` (T012/T015: create/update/inspect com estados efetivos, valor não-booleano recusado, abertura de `.fw` v1 legado com opções false; round-trip do codec LIGHT da ponte) | ✓ verde |
+| SC-003 padrão clássico por omissão | `tests/unit/show-store.test.ts` (T003: ausência ⇒ clássico; patch isolado por campo; undo estrutural restaura ambos) + `ascent-presentation.test.ts` (sparks/fumaça/flash/`onLaunch` só com flag ativa) | ✓ verde |
+| SC-005 determinismo de scrub | `tests/unit/deterministic-scrub.test.ts` isolado — 10 testes verdes (< 100 ms por reconstrução) | ✓ verde |
+
+### Pendência honesta — cenários manuais de navegador (§2–§5, §8) não exercitados nesta execução
+
+- §2 comportamento clássico no Planejador (auditoria visual).
+- §3 opção visual em Play Preview/Play Show/Praia à Noite/Modo Teste (reflexos da subida ausentes; explosões intactas).
+- §4 opção acústica + alternância durante reprodução (FR-007).
+- §5 independência das duas opções e undo na UI.
+- §8 desempenho em Play Show (mesma taxa de quadros vs. clássico).
+
+Os gates de código desses cenários estão cobertos por `tests/unit/ascent-presentation.test.ts` (R2/R3: zero spawns de ascensão, `onDetonate` idêntico com/sem flag, Mine intocado), mas a verificação visual em navegador permanece pendente.

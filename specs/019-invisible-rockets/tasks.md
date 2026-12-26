@@ -90,7 +90,7 @@
 ## Phase 6: Polish & Cross-Cutting Concerns
 
 - [X] T015 [P] Verificação de drift de documentação/strings: grep repo-wide por referências a settings que listam campos (`waterEnabled`, `launchDepthCm` em descrições de tools/prompts em `src/mcp/createMcpServer.ts` e README-MCP.md) e decidir se as novas opções precisam aparecer; regenerar bundle se houver mudança em `src/mcp/`.
-- [ ] T016 Executar `quickstart.md` de ponta a ponta: batch automatizado (§1 gates + §7 smoke), rodar `tests/unit/deterministic-scrub.test.ts` isolado (alvo estrito < 100ms — skill) e registrar em quickstart.md uma seção `## Registro de validação` datada mapeando cada cenário/critério (SC-001..SC-006) ao mecanismo que o verificou; cenários manuais de navegador (§3–§5, §8) ficam listados como pendência honesta se não exercitados — só marcar tarefas desta fase como `[X]` o que foi realmente verificado.
+- [X] T016 Executar `quickstart.md` de ponta a ponta: batch automatizado (§1 gates + §7 smoke), rodar `tests/unit/deterministic-scrub.test.ts` isolado (alvo estrito < 100ms — skill) e registrar em quickstart.md uma seção `## Registro de validação` datada mapeando cada cenário/critério (SC-001..SC-006) ao mecanismo que o verificou; cenários manuais de navegador (§3–§5, §8) ficam listados como pendência honesta se não exercitados — só marcar tarefas desta fase como `[X]` o que foi realmente verificado.
 
 ---
 
