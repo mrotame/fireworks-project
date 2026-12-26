@@ -165,6 +165,20 @@ export interface SimpleGpuSpawner {
 export class RocketSystem {
   public readonly rockets: Rocket[] = [];
 
+  /**
+   * Feature 019 (T005/R2): presentation-only ascent suppression flags, propagated by
+   * FireworkEngine.setAscentPresentation. When hideAscentVisuals is true, the rocket still
+   * exists in simulation (ballistics/flightTime/detonation/rngState untouched) but emits no
+   * head/tail sparks and no launch smoke. Default false = classic behavior.
+   */
+  public hideAscentVisuals = false;
+
+  /**
+   * Feature 019 (T007/R3): when true, launches emit no audio.onLaunch (mortar/whistle).
+   * Bursts and the Mine continuous jet are untouched. Default false = classic behavior.
+   */
+  public muteLaunchAudio = false;
+
   public clear(): void {
     this.rockets.length = 0;
   }
@@ -340,7 +354,7 @@ export class RocketSystem {
           ? GOLD_WARM
           : { r: 1.0, g: 0.76, b: 0.36 };
 
-    if (usesSurfaceOrigin) {
+    if (usesSurfaceOrigin && !this.hideAscentVisuals) {
       trajectory?.onSurfaceLaunchFlash?.(
         startX,
         startY + 0.45,
@@ -464,7 +478,13 @@ export class RocketSystem {
 
       enterMulberryState(r.rngState);
       try {
-        if (cullCutoff >= 0 && sparks.replayCurrentTime + headLife < cullCutoff) {
+        // Feature 019 (T005/R2): presentation gate — when hiding ascent visuals, skip ALL
+        // ascent spawn draws (head/tail sparks and launch smoke). Ballistics, flightTime,
+        // detonation and the rngState pipeline stay intact; the rocket rngState is not
+        // consumed downstream of ascent.
+        if (this.hideAscentVisuals) {
+          // No-op: zero ascent presentation for this frame.
+        } else if (cullCutoff >= 0 && sparks.replayCurrentTime + headLife < cullCutoff) {
           // Pure leaf head spark expires before scrub target: O(1) RNG parity skip
           skipRngDraws(2);
         } else if (
@@ -501,7 +521,9 @@ export class RocketSystem {
         const tailCurve = isSilver || isWhistle ? 6 : isCracklingTail ? 7 : 1;
         const maxTailLife = isThickGold ? 1.35 : isSilver ? 0.62 : 0.72;
 
-        if (
+        if (this.hideAscentVisuals) {
+          // Feature 019 (T005/R2): gate — zero tail sparks during ascent.
+        } else if (
           count > 0 &&
           cullCutoff >= 0 &&
           sparks.replayCurrentTime + maxTailLife < cullCutoff
@@ -560,21 +582,24 @@ export class RocketSystem {
           }
         }
 
-        r.smokeAccum += (isThickGold ? 16 : 9) * dt;
-        while (r.smokeAccum >= 1) {
-          r.smokeAccum -= 1;
-          smoke.spawn(
-            x + rand(-0.3, 0.3) * vScale,
-            y + rand(-0.3, 0.3) * vScale,
-            z + rand(-0.3, 0.3) * vScale,
-            rand(-0.4, 0.4) * vScale,
-            rand(0.2, 0.7) * vScale,
-            rand(-0.3, 0.3) * vScale,
-            rand(1.2, 2.0),
-            rand(3.8, 5.8) * vScale,
-            rand(3.2, 5.2) * vScale,
-            isThickGold ? 0.22 : 0.14
-          );
+        // Feature 019 (T005/R2): gate — zero launch smoke during ascent (accumulator untouched).
+        if (!this.hideAscentVisuals) {
+          r.smokeAccum += (isThickGold ? 16 : 9) * dt;
+          while (r.smokeAccum >= 1) {
+            r.smokeAccum -= 1;
+            smoke.spawn(
+              x + rand(-0.3, 0.3) * vScale,
+              y + rand(-0.3, 0.3) * vScale,
+              z + rand(-0.3, 0.3) * vScale,
+              rand(-0.4, 0.4) * vScale,
+              rand(0.2, 0.7) * vScale,
+              rand(-0.3, 0.3) * vScale,
+              rand(1.2, 2.0),
+              rand(3.8, 5.8) * vScale,
+              rand(3.2, 5.2) * vScale,
+              isThickGold ? 0.22 : 0.14
+            );
+          }
         }
       } finally {
         r.rngState = exitMulberryState();
