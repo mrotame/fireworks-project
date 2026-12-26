@@ -4,7 +4,7 @@ Implementado por `src/ui/SessionCacheStore.ts` (único ponto do app com IndexedD
 
 | Operação | Assinatura conceitual | Comportamento |
 |----------|----------------------|---------------|
-| `open()` | `() => Promise<Db>` | abre/cria DB `pyrolab-session`, store `session` (keyPath none, key `"current"` fixa); idempotente |
+| `open()` | `() => Promise<Db>` | abre/cria DB `pyrolab-session`, store `session` (keyPath none, key `"current"` fixa); idempotente. Implementação: função interna `openDb()` com memoização via `dbPromise` — não exportada; a superfície pública do módulo (`src/ui/SessionCacheStore.ts`) usa nomes namespaced: `readSessionCache()`, `writeSessionCache(record)`, `clearSessionCache()` |
 | `read()` | `() => Promise<CacheRecord \| null>` | resolve `null` quando não há record; nunca rejeita por "ausente"; rejeita só por erro de infra (tratado como inválido pelo chamador) |
 | `write(record)` | `(r: CacheRecord) => Promise<void>` | gravação atômica do record único; `QuotaExceededError` propaga ao chamador (aviso FR-008); record anterior é preservado em caso de falha |
 | `clear()` | `() => Promise<void>` | remove o record (usado em "Começar do zero" e em cache inválido) |
