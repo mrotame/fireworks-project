@@ -202,6 +202,74 @@ export class ToastOverlay {
     });
   }
 
+  /**
+   * Feature 017 / T010 (contracts/restore-offer-ui.md): BLOCKING two-choice
+   * prompt for the boot restore offer. Unlike `confirmAction`: no Escape
+   * close, no backdrop click, no Enter auto-confirm — resolution happens ONLY
+   * via explicit button clicks. Primary button uses `tb-btn-primary` (never
+   * the danger style). Resolves 'primary' | 'secondary'.
+   */
+  public chooseBlocking(
+    title: string,
+    description: string,
+    primaryLabel: string,
+    secondaryLabel: string
+  ): Promise<'primary' | 'secondary'> {
+    return new Promise((resolve) => {
+      const backdrop = document.createElement('div');
+      backdrop.className = 'confirm-backdrop';
+      backdrop.setAttribute('role', 'alertdialog');
+      backdrop.setAttribute('aria-modal', 'true');
+
+      const card = document.createElement('div');
+      card.className = 'confirm-card';
+
+      const heading = document.createElement('h2');
+      heading.className = 'confirm-title';
+      heading.textContent = title;
+
+      const body = document.createElement('p');
+      body.className = 'confirm-desc';
+      body.textContent = description;
+
+      const actions = document.createElement('div');
+      actions.className = 'confirm-actions';
+
+      const cleanup = (result: 'primary' | 'secondary'): void => {
+        window.removeEventListener('keydown', onKeyDown, true);
+        backdrop.remove();
+        resolve(result);
+      };
+
+      // Swallow every key: ESC/Enter must never close or auto-confirm.
+      const onKeyDown = (e: KeyboardEvent): void => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+
+      const primaryBtn = document.createElement('button');
+      primaryBtn.type = 'button';
+      primaryBtn.className = 'tb-btn tb-btn-primary';
+      primaryBtn.textContent = primaryLabel;
+      primaryBtn.addEventListener('click', () => cleanup('primary'));
+
+      const secondaryBtn = document.createElement('button');
+      secondaryBtn.type = 'button';
+      secondaryBtn.className = 'tb-btn';
+      secondaryBtn.textContent = secondaryLabel;
+      secondaryBtn.addEventListener('click', () => cleanup('secondary'));
+
+      // No backdrop click handler on purpose: outside clicks must NOT close.
+
+      actions.append(primaryBtn, secondaryBtn);
+      card.append(heading, body, actions);
+      backdrop.appendChild(card);
+      document.body.appendChild(backdrop);
+      window.addEventListener('keydown', onKeyDown, true);
+      primaryBtn.focus();
+    });
+  }
+
   public promptText(
     title: string,
     description: string,
