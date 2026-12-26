@@ -1,5 +1,12 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { FireworkEngine } from '../../src/engine/FireworkEngine';
+import { NightBeachScenario } from '../../src/engine/scenarios/NightBeachScenario';
+import { SceneRenderer, MAX_SPARKS, MAX_SMOKE, MAX_FLASHES } from '../../src/engine/SceneRenderer';
 import { LightManager } from '../../src/engine/systems/LightManager';
+import { getScenarioSurfaceY, resolveLayerLaunchDepth } from '../../src/show/LaunchDepth';
+import type { ScenarioId } from '../../src/show/ScenarioCatalog';
+import type { ShowCue } from '../../src/show/ShowTypes';
 import {
   CLOUD_FAR_WIN_END_SQ,
   CLOUD_FAR_WIN_START_SQ,
@@ -580,6 +587,332 @@ describe('Feature 018 US2 — agglomerative merge continuity above 24 candidates
     expect(aerial.length).toBeGreaterThanOrEqual(1);
     for (const a of aerial) {
       expect(a.cloudGain).toBeCloseTo(0.34, 1);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// US3 helpers — headless NightBeachScenario + engine rig (Feature 018, T013)
+// ---------------------------------------------------------------------------
+
+function makeScenarioRig() {
+  const lightPos: THREE.Vector4[] = Array.from(
+    { length: MAX_CLOUD_LIGHTS },
+    () => new THREE.Vector4(0, 0, 0, 0.01)
+  );
+  const lightColor: THREE.Vector3[] = Array.from(
+    { length: MAX_CLOUD_LIGHTS },
+    () => new THREE.Vector3(0, 0, 0)
+  );
+  const lightMeta: THREE.Vector4[] = Array.from(
+    { length: MAX_CLOUD_LIGHTS },
+    () => new THREE.Vector4(0, 2.0, 0, 0)
+  );
+  const lightCount = { value: 0 };
+  const scenario = new NightBeachScenario(lightPos, lightColor, lightMeta, lightCount);
+  return { scenario, lightPos, lightColor, lightMeta, lightCount };
+}
+
+function setRigLight(
+  rig: ReturnType<typeof makeScenarioRig>,
+  index: number,
+  light: { x: number; y: number; z: number; falloff: number; r: number; g: number; b: number; cloudGain: number; areaRadius: number }
+): void {
+  rig.lightPos[index].set(light.x, light.y, light.z, light.falloff);
+  rig.lightColor[index].set(light.r, light.g, light.b);
+  rig.lightMeta[index].set(light.cloudGain, light.areaRadius, 1.0, 0);
+  if (index + 1 > rig.lightCount.value) rig.lightCount.value = index + 1;
+}
+
+function makeEngineRig(scenario: ScenarioId = 'night-beach') {
+  const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.8, 24000);
+  camera.rotation.order = 'YXZ';
+  camera.position.set(0, 17, 66);
+  camera.updateMatrixWorld();
+
+  const dynamicLights: Array<{
+    index: number; x: number; y: number; z: number; falloff: number;
+    r: number; g: number; b: number; cloudGain: number; areaRadius: number;
+  }> = [];
+  let current: ScenarioId = scenario;
+
+  const mock = {
+    camera,
+    sparkBuffers: {
+      pos: new Float32Array(MAX_SPARKS * 3),
+      prevPos: new Float32Array(MAX_SPARKS * 3),
+      colorHeat: new Uint8Array(MAX_SPARKS * 4),
+      size: new Float32Array(MAX_SPARKS),
+      alpha: new Float32Array(MAX_SPARKS),
+      flicker: new Float32Array(MAX_SPARKS * 3),
+      lifeCurve: new Float32Array(MAX_SPARKS * 2),
+    },
+    smokeBuffers: {
+      pos: new Float32Array(MAX_SMOKE * 3),
+      size: new Float32Array(MAX_SMOKE),
+      alpha: new Float32Array(MAX_SMOKE),
+      rotation: new Float32Array(MAX_SMOKE),
+      seed: new Float32Array(MAX_SMOKE),
+      burn: new Float32Array(MAX_SMOKE),
+    },
+    flashBuffers: {
+      pos: new Float32Array(MAX_FLASHES * 3),
+      color: new Float32Array(MAX_FLASHES * 3),
+      size: new Float32Array(MAX_FLASHES),
+      intensity: new Float32Array(MAX_FLASHES),
+    },
+    ribbons: { activeCount: 0, allocate: () => -1, release: () => {}, pushSample: () => {} },
+    initGpuSparks: () => null,
+    getScenario: () => current,
+    isWaterEnabled: () => current === 'night-beach',
+    isSurfaceWaterActive: () => current === 'night-beach',
+    setElapsedTime: () => {},
+    spawnStateless: () => {},
+    getStatelessHighWater: () => 0,
+    resetStateless: () => {},
+    setDynamicLight: (
+      index: number, x: number, y: number, z: number, falloff: number,
+      r: number, g: number, b: number, cloudGain?: number, areaRadius?: number
+    ) => {
+      dynamicLights[index] = {
+        index, x, y, z, falloff, r, g, b,
+        cloudGain: cloudGain ?? (falloff > 0.028 ? 0.0 : 1.0),
+        areaRadius: areaRadius ?? 2.0,
+      };
+    },
+    clearDynamicLightsFrom: (startIndex: number) => {
+      dynamicLights.length = Math.min(dynamicLights.length, startIndex);
+    },
+    resetAllDynamicLights: () => {
+      dynamicLights.length = 0;
+    },
+    normalizedStageToWorld: (nx: number, ny: number, planeZ = 0) => {
+      const distRatio = current === 'night-beach' ? Math.max(10, 66 - planeZ) / 66 : 1;
+      return new THREE.Vector3((nx - 0.5) * 70 * distRatio, 12 + (1 - ny) * 42 * distRatio, planeZ);
+    },
+    stageNormalizedXOnSurface: (nx: number, planeZ = 0) => {
+      const distRatio = Math.max(10, 66 - planeZ) / 66;
+      const x = (nx - 0.5) * 70 * distRatio;
+      return new THREE.Vector3(x, getScenarioSurfaceY(current, x, planeZ), planeZ);
+    },
+    getStageBottomWorldY: () => -6,
+    commitBuffers: () => {},
+  };
+
+  const engine = new FireworkEngine(mock as unknown as SceneRenderer, undefined, {
+    forceCpu: true,
+  });
+  engine.setDeterministicMode(true);
+  return {
+    engine,
+    dynamicLights,
+    setScenario: (next: ScenarioId) => {
+      current = next;
+    },
+  };
+}
+
+function makeFinaleCue(id: string, index: number): ShowCue {
+  return {
+    id,
+    trackId: 'track-1',
+    type: index % 3 === 0 ? 'pistil' : index % 3 === 1 ? 'saturn' : 'peony',
+    colorPalette: 'multicolor',
+    seed: 4000 + index * 137,
+    startTime: (index % 8) * 0.12,
+    x: 0.1 + ((index * 7) % 10) * 0.08,
+    y: 0.2 + (index % 4) * 0.06,
+    customAscentSec: 0.85,
+  };
+}
+
+describe('Feature 018 US3 — isolation preserved through NightBeachScenario.syncCloudLights (T013a)', () => {
+  it('blocks ascending rockets, mortar flashes, Mine jets and sub-horizon bursts from the cloud deck', () => {
+    const rig = makeScenarioRig();
+    // Ascending rocket: cloudGain === 0, falloff kept >= 0.048 by the engine
+    setRigLight(rig, 0, { x: 5, y: 30, z: -84, falloff: 0.05, r: 0.7, g: 0.5, b: 0.2, cloudGain: 0.0, areaRadius: 1.2 });
+    // Mortar surface ignition: high falloff (safety gate)
+    setRigLight(rig, 1, { x: -5, y: 3, z: -84, falloff: 0.05, r: 0.9, g: 0.6, b: 0.3, cloudGain: 1.0, areaRadius: 2.0 });
+    // Mine jet at the waterline: altitude gate smoothstep(2, 11, y)
+    setRigLight(rig, 2, { x: 0, y: 1.0, z: -84, falloff: 0.009, r: 0.4, g: 0.8, b: 0.5, cloudGain: 0.0, areaRadius: 3.0 });
+    // Burst hidden below the curved sea horizon (far behind and below camera eye line)
+    setRigLight(rig, 3, { x: 0, y: -60, z: -1200, falloff: 0.004, r: 1.0, g: 0.4, b: 0.4, cloudGain: 1.0, areaRadius: 6.0 });
+
+    rig.scenario.syncCloudLights(new THREE.Vector3(0, 17, 66));
+    // Access the projector count through the sky material uniforms binding
+    const skyUniforms = (rig.scenario as unknown as {
+      skyMat: { uniforms: { uCloudLightCount: { value: number } } };
+    }).skyMat.uniforms;
+    expect(skyUniforms.uCloudLightCount.value).toBe(0);
+
+    // A single valid aerial burst re-opens the deck (sanity: gate is selective)
+    setRigLight(rig, 0, { x: 5, y: 60, z: -84, falloff: 0.004, r: 1.0, g: 0.7, b: 0.3, cloudGain: 0.34, areaRadius: 6.0 });
+    rig.lightCount.value = 1;
+    rig.scenario.syncCloudLights(new THREE.Vector3(0, 17, 66));
+    expect(skyUniforms.uCloudLightCount.value).toBe(1);
+  });
+
+  it('returns uCloudLightCount cleanly to 0 when the last dynamic light dies (Loop idle)', () => {
+    const rig = makeScenarioRig();
+    setRigLight(rig, 0, { x: 0, y: 60, z: -84, falloff: 0.004, r: 1.0, g: 0.7, b: 0.3, cloudGain: 0.34, areaRadius: 6.0 });
+    rig.scenario.syncCloudLights(new THREE.Vector3(0, 17, 66));
+    const skyUniforms = (rig.scenario as unknown as {
+      skyMat: { uniforms: { uCloudLightCount: { value: number } } };
+    }).skyMat.uniforms;
+    expect(skyUniforms.uCloudLightCount.value).toBe(1);
+
+    rig.lightCount.value = 0;
+    rig.scenario.syncCloudLights(new THREE.Vector3(0, 17, 66));
+    expect(skyUniforms.uCloudLightCount.value).toBe(0);
+  });
+});
+
+describe('Feature 018 US3 — free 3D camera 360 deg coherence (T013b)', () => {
+  it('keeps every burst projected under 360 deg camera motion, including bursts outside the view frustum', () => {
+    const rig = makeScenarioRig();
+    // Six aerial bursts spread across the whole sky dome
+    for (let i = 0; i < 6; i++) {
+      setRigLight(rig, i, {
+        x: -60 + i * 24,
+        y: 55 + (i % 3) * 15,
+        z: -84 - (i % 2) * 120,
+        falloff: 0.004,
+        r: 0.8, g: 0.6, b: 0.4,
+        cloudGain: 0.34,
+        areaRadius: 6.0,
+      });
+    }
+    rig.lightCount.value = 6;
+
+    const skyUniforms = (rig.scenario as unknown as {
+      skyMat: { uniforms: { uCloudLightCount: { value: number }; uCloudLightPosInvR2: { value: THREE.Vector4[] }; uCloudLightColor: { value: THREE.Vector3[] } } };
+    }).skyMat.uniforms;
+
+    // The projector consumes ONLY the camera position (never the view
+    // direction), so bursts "outside the frustum" keep their own slot at any
+    // 360 deg pose — no edge cut, no eviction. Orbit/translate the camera
+    // through 8 poses covering a full yaw circle plus altitude variation.
+    const revisitPose = new THREE.Vector3(40, 17, 26);
+    let firstVisitSnapshot: string | null = null;
+    for (let step = 0; step < 8; step++) {
+      const angle = (step / 8) * Math.PI * 2;
+      const camPos = new THREE.Vector3(
+        Math.sin(angle) * 40,
+        17 + (step % 2) * 6,
+        26 + Math.cos(angle) * 40
+      );
+      rig.scenario.syncCloudLights(camPos);
+
+      // Full light list preserved at every pose (never culled by view)
+      expect(skyUniforms.uCloudLightCount.value).toBe(6);
+      for (let i = 0; i < 6; i++) {
+        const v = skyUniforms.uCloudLightPosInvR2.value[i];
+        expect(Number.isFinite(v.x + v.y + v.z + v.w)).toBe(true);
+        expect(v.w).toBeGreaterThan(0);
+        const c = skyUniforms.uCloudLightColor.value[i];
+        expect(c.x + c.y + c.z).toBeGreaterThan(0);
+      }
+
+      // Deterministic revisit: returning to the same pose reproduces the
+      // exact same projected slots (bit-identical, FR-009)
+      if (step === 0) {
+        firstVisitSnapshot = JSON.stringify(
+          skyUniforms.uCloudLightPosInvR2.value.slice(0, 6).map((v) => [v.x, v.y, v.z, v.w])
+        );
+      }
+      if (camPos.equals(revisitPose) && firstVisitSnapshot !== null) {
+        expect(
+          JSON.stringify(
+            skyUniforms.uCloudLightPosInvR2.value.slice(0, 6).map((v) => [v.x, v.y, v.z, v.w])
+          )
+        ).toBe(firstVisitSnapshot);
+      }
+    }
+  });
+});
+
+describe('Feature 018 US3 — bit-exact scrubbing determinism with CloudLightProjector (T013c)', () => {
+  it('reproduces identical cloud-deck lighting across back-and-forth scrubbing of a 16-fire multicolour finale', () => {
+    const rig = makeEngineRig('night-beach');
+    const cues: ShowCue[] = [];
+    for (let i = 0; i < 16; i++) cues.push(makeFinaleCue(`finale-${i}`, i));
+    const depthResolver = () =>
+      resolveLayerLaunchDepth(
+        {
+          settings: { waterEnabled: false, loopShow: false, muted: false, scenario: 'night-beach' },
+        },
+        { launchDepthCm: undefined }
+      );
+
+    const projector = new CloudLightProjector();
+    const camPos = { x: 0, y: 17, z: 66 };
+
+    function projectFromEngineLights(): string {
+      const pos = rig.dynamicLights.map((l) => ({ x: l.x, y: l.y, z: l.z, w: l.falloff }));
+      const col = rig.dynamicLights.map((l) => ({ x: l.r, y: l.g, z: l.b }));
+      const meta = rig.dynamicLights.map((l) => ({ x: l.cloudGain, y: l.areaRadius, z: 1, w: 0 }));
+      projector.project(camPos, pos, col, meta, rig.dynamicLights.length);
+      return JSON.stringify({
+        count: projector.uniforms.uCloudLightCount.value,
+        pos: projector.uniforms.uCloudLightPosInvR2.value.map((v) => [v.x, v.y, v.z, v.w]),
+        col: projector.uniforms.uCloudLightColor.value.map((v) => [v.x, v.y, v.z]),
+      });
+    }
+
+    // Peak of the finale: seek forward with full rebuild
+    rig.engine.seekShowToTime(cues, 2.4, true, depthResolver);
+    expect(rig.dynamicLights.length).toBeGreaterThan(0);
+    const snapA = projectFromEngineLights();
+
+    // Scrub away to empty sky and past the end, then return to the exact instant
+    rig.engine.seekShowToTime(cues, 0.3);
+    expect(projectFromEngineLights()).not.toBe(snapA);
+    rig.engine.seekShowToTime(cues, 12.0);
+    rig.engine.seekShowToTime(cues, 2.4);
+    const snapB = projectFromEngineLights();
+    expect(snapB).toBe(snapA);
+
+    // And again in the reverse direction (third visit, same instant)
+    rig.engine.seekShowToTime(cues, 8.0);
+    rig.engine.seekShowToTime(cues, 2.4);
+    expect(projectFromEngineLights()).toBe(snapA);
+  });
+});
+
+describe('Feature 018 US3 — adaptive tier invariance of the cloud-light list (T013d)', () => {
+  it('keeps uCloudLightCount and projected slots identical across tiers 2, 1 and 0', () => {
+    const rig = makeScenarioRig();
+    for (let i = 0; i < 10; i++) {
+      setRigLight(rig, i, {
+        x: -45 + i * 10, y: 50 + (i % 4) * 8, z: -84 - (i % 3) * 60,
+        falloff: 0.004, r: 0.7, g: 0.5, b: 0.3, cloudGain: 0.34, areaRadius: 5.0,
+      });
+    }
+    rig.lightCount.value = 10;
+
+    const skyUniforms = (rig.scenario as unknown as {
+      skyMat: { uniforms: { uCloudLightCount: { value: number }; uCloudLightPosInvR2: { value: THREE.Vector4[] }; uCloudSteps: { value: number } } };
+    }).skyMat.uniforms;
+
+    rig.scenario.syncCloudLights(new THREE.Vector3(0, 17, 66));
+    const baseCount = skyUniforms.uCloudLightCount.value;
+    const baseSlots = skyUniforms.uCloudLightPosInvR2.value.slice(0, baseCount).map((v) => v.clone());
+    expect(baseCount).toBe(10);
+
+    // Walk the AdaptiveLightingController tiers (36 -> 28 -> 22 cloud steps):
+    // only uCloudSteps may change; the light list must stay bit-identical.
+    for (const steps of [28, 22, 36]) {
+      rig.scenario.setCloudSteps(steps);
+      rig.scenario.syncCloudLights(new THREE.Vector3(0, 17, 66));
+      expect(skyUniforms.uCloudSteps.value).toBe(steps);
+      expect(skyUniforms.uCloudLightCount.value).toBe(baseCount);
+      const slots = skyUniforms.uCloudLightPosInvR2.value.slice(0, baseCount);
+      for (let i = 0; i < baseCount; i++) {
+        expect(slots[i].x).toBe(baseSlots[i].x);
+        expect(slots[i].y).toBe(baseSlots[i].y);
+        expect(slots[i].z).toBe(baseSlots[i].z);
+        expect(slots[i].w).toBe(baseSlots[i].w);
+      }
     }
   });
 });

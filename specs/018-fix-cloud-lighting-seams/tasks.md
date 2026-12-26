@@ -93,7 +93,7 @@ description: "Task list for 018-fix-cloud-lighting-seams — Correção Definiti
 
 ### Tests for User Story 3
 
-- [ ] T013 [US3] Adicionar testes de US3 em `tests/unit/cloud-lighting-continuity.test.ts` validando: (a) bloqueio estrito (`uCloudLightCount === 0`) para foguetes em subida, clarão de morteiro, `Mine` e fogos abaixo do horizonte curvo (`FR-007`); (b) atualização contínua de `CloudLightProjector.project` em rotação/translação 360° da Câmera 3D livre inclusive com fogos fora do campo de visão (`FR-008`); (c) determinismo bit-exato de `FireworkEngine.seekShowToTime` + `CloudLightProjector` em scrubbing de ida e volta sobre um finale de 16 fogos multicoloridos (`FR-009`); (d) invariância da lista de luzes de nuvem entre tiers adaptativos `2`, `1` e `0` (`FR-011`)
+- [X] T013 [US3] Adicionar testes de US3 em `tests/unit/cloud-lighting-continuity.test.ts` validando: (a) bloqueio estrito (`uCloudLightCount === 0`) para foguetes em subida, clarão de morteiro, `Mine` e fogos abaixo do horizonte curvo (`FR-007`); (b) atualização contínua de `CloudLightProjector.project` em rotação/translação 360° da Câmera 3D livre inclusive com fogos fora do campo de visão (`FR-008`); (c) determinismo bit-exato de `FireworkEngine.seekShowToTime` + `CloudLightProjector` em scrubbing de ida e volta sobre um finale de 16 fogos multicoloridos (`FR-009`); (d) invariância da lista de luzes de nuvem entre tiers adaptativos `2`, `1` e `0` (`FR-011`)
 
 **Checkpoint**: Todas as User Stories (`US1`, `US2`, `US3`) implementadas e validadas independentemente.
 
