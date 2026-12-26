@@ -2507,6 +2507,11 @@ function handleUndoAiUpdate(): void {
   store.loadProject(snapshot.previousProject);
   // Feature 017 / T007: restore da ponte realinha o baseline do autosave.
   cancelPendingAutosave();
+  // T016: o undo também é troca de estado — como `loadProject` não avança a
+  // revisão, o cache já gravado com o estado da IA ficaria obsoleto; agenda a
+  // regravação do projeto restaurado (mesmo padrão de `onApplyRemoteProject`).
+  sessionAutosave.pendingSave = true;
+  scheduleAutosaveWrite();
   syncMusicPlayerCacheSelectively(snapshot.previousProject);
   clearTransientLayerUiStates();
   // T016: o restore da ponte também é troca de estado — pilha local reinicia.
@@ -2968,13 +2973,19 @@ function isQuotaExceededError(err: unknown): boolean {
 function runAutosaveWrite(): Promise<void> {
   const write = (async () => {
     try {
+      // T015: snapshot da revisão ANTES do encode — se a revisão avançar
+      // durante a escrita em voo, `pendingSave` permanece true e o debounce
+      // já agendado pela política regrava o estado mais recente (SC-001).
+      const revisionAtStart = store.getAuthorialRevision();
       const fw = encodeFwFile(store.getProject(), store.getAudioBlobs());
       await writeSessionCache({
         schemaVersion: CACHE_SCHEMA_VERSION,
         savedAt: new Date().toISOString(),
         fw,
       });
-      markWritten(sessionAutosave);
+      if (store.getAuthorialRevision() === revisionAtStart) {
+        markWritten(sessionAutosave);
+      }
     } catch (err) {
       if (isQuotaExceededError(err)) {
         // FR-008: mantém o record anterior intacto; aviso único por sessão.
