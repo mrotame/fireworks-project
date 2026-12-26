@@ -35,7 +35,7 @@ import {
   serializeCuesToClipboard,
   serializeLayerToClipboard,
 } from './show/ShowClipboard';
-import { ShowStore, snapTime } from './show/ShowStore';
+import { ShowStore, createDefaultShowProject, snapTime } from './show/ShowStore';
 import {
   CACHE_SCHEMA_VERSION,
   createSessionAutosaveState,
@@ -2263,6 +2263,74 @@ async function handleOpenFileWithPicker(): Promise<void> {
   }
 }
 
+/**
+ * Feature 017 / T008 (research D5): shared full-open pipeline extracted from
+ * `handleOpenFile` so the session-restore handler (T009) applies an already
+ * decoded `{ project, audioBlobs }` with IDENTICAL semantics — engine reset,
+ * audio cache cleanup, loadProject + autosave cancel, async audio decode +
+ * timeline render, transient UI states, undo stack and sidebar sync.
+ * Does NOT touch save-session memory (handle/format/embedded-audio) — those
+ * belong to the file-opening flow only.
+ */
+function applyLoadedProject(loaded: ShowProject, audioBlobs: ReadonlyMap<string, Uint8Array>): void {
+  if (playback.isRunning()) {
+    playback.stop();
+  }
+  engine.reset();
+  musicPlayer.dropCachedBuffer(); // Decoded buffers belong to the OLD project.
+  lastCachedAudioBytesByAssetId.clear();
+  store.loadProject(loaded, audioBlobs);
+  // Feature 017 / T007: troca de show cancela pendência do autosave.
+  cancelPendingAutosave();
+  const assetsToDecode = loaded.audioAssets ?? [];
+  if (assetsToDecode.length > 0) {
+    for (const asset of assetsToDecode) {
+      const bytes = audioBlobs.get(asset.blobId);
+      if (bytes && bytes.byteLength > 0) {
+        lastCachedAudioBytesByAssetId.set(asset.id, bytes);
+      }
+    }
+    void (async () => {
+      for (const asset of assetsToDecode) {
+        const bytes = audioBlobs.get(asset.blobId);
+        if (!bytes || bytes.byteLength === 0) continue;
+        if (lastCachedAudioBytesByAssetId.get(asset.id) !== bytes) continue;
+        const decoded = await musicPlayer.decode(bytes);
+        if (lastCachedAudioBytesByAssetId.get(asset.id) !== bytes) continue;
+        if ('buffer' in decoded) {
+          musicPlayer.cacheBuffer(asset.id, decoded.buffer);
+        }
+      }
+      if (appMode === 'builder') timeline.render(store.getProject());
+    })();
+  }
+  clearTransientLayerUiStates();
+  // T016 (FR-008): troca de show reinicia o histórico de undo. O mesmo
+  // handler serve ao drag-and-drop de .fw (FileDropOverlay → handleOpenFile).
+  undoHistory.clear();
+  syncEngineAndSidebarFromProject();
+}
+
+/**
+ * Feature 017 / T009: session-restore handler. Receives the ALREADY decoded
+ * `{ project, audioBlobs }` from the boot check (no double decode of tens of
+ * MB of audio) and applies the shared open pipeline. Clarification Q2=A: the
+ * transient view state is reset to default and every layer is uncollapsed
+ * BEFORE loading — authorial content stays intact (SC-004).
+ */
+function restoreLastSession(
+  loaded: ShowProject,
+  audioBlobs: ReadonlyMap<string, Uint8Array>
+): void {
+  loaded.view = createDefaultShowProject().view;
+  for (const layer of loaded.layers) {
+    layer.collapsed = false;
+  }
+  applyLoadedProject(loaded, audioBlobs);
+  topBar.syncPlaybackState('stopped');
+  toast.showToast(`Sessão anterior restaurada: "${loaded.title}".`, 'success');
+}
+
 async function handleOpenFile(
   file: File,
   writeHandle?: OpenableFileHandle | null
@@ -2280,9 +2348,6 @@ async function handleOpenFile(
   try {
     const buffer = await file.arrayBuffer();
     const { project: loaded, audioBlobs } = decodeFwFileWithBlobs(buffer);
-    if (playback.isRunning()) {
-      playback.stop();
-    }
     // Feature 016 (T014/data-model §3, regra 3): com handle do picker, o
     // handle de escrita + o formato derivado do NOME do arquivo abrem a sessão
     // ("Salvar" seguinte mantém o formato sem perguntar). Sem handle (input
@@ -2296,39 +2361,7 @@ async function handleOpenFile(
         break;
       }
     }
-    engine.reset();
-    musicPlayer.dropCachedBuffer(); // Decoded buffers belong to the OLD project.
-    lastCachedAudioBytesByAssetId.clear();
-    store.loadProject(loaded, audioBlobs);
-    // Feature 017 / T007: troca de show cancela pendência do autosave.
-    cancelPendingAutosave();
-    const assetsToDecode = loaded.audioAssets ?? [];
-    if (assetsToDecode.length > 0) {
-      for (const asset of assetsToDecode) {
-        const bytes = audioBlobs.get(asset.blobId);
-        if (bytes && bytes.byteLength > 0) {
-          lastCachedAudioBytesByAssetId.set(asset.id, bytes);
-        }
-      }
-      void (async () => {
-        for (const asset of assetsToDecode) {
-          const bytes = audioBlobs.get(asset.blobId);
-          if (!bytes || bytes.byteLength === 0) continue;
-          if (lastCachedAudioBytesByAssetId.get(asset.id) !== bytes) continue;
-          const decoded = await musicPlayer.decode(bytes);
-          if (lastCachedAudioBytesByAssetId.get(asset.id) !== bytes) continue;
-          if ('buffer' in decoded) {
-            musicPlayer.cacheBuffer(asset.id, decoded.buffer);
-          }
-        }
-        if (appMode === 'builder') timeline.render(store.getProject());
-      })();
-    }
-    clearTransientLayerUiStates();
-    // T016 (FR-008): troca de show reinicia o histórico de undo. O mesmo
-    // handler serve ao drag-and-drop de .fw (FileDropOverlay → handleOpenFile).
-    undoHistory.clear();
-    syncEngineAndSidebarFromProject();
+    applyLoadedProject(loaded, audioBlobs);
     writeStoredTimelineHeight(loaded.view.timelineHeightPx);
     topBar.syncPlaybackState('stopped');
     toast.showToast(`Show "${loaded.title}" carregado com sucesso.`, 'success');
