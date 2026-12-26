@@ -14,6 +14,10 @@ import type { ShowProject } from '../show/ShowTypes';
 export interface PlayShowBarCommands {
   togglePause: () => void;
   seekBy: (deltaSec: number) => void;
+  /** Scrubbing mode (data-model §4 `PlayShowBar.scrubbing`): begin/move/end. */
+  scrubStart: () => void;
+  scrubMove: (timeSec: number) => void;
+  scrubEnd: () => void;
 }
 
 function formatTimecode(sec: number): string {
@@ -94,8 +98,40 @@ export class PlayShowBar {
     this.progressFill = document.createElement('div');
     this.progressFill.className = 'playshow-bar-progress-fill';
 
+    // Interactive scrub strip (T007): click seeks, drag scrubs continuously.
+    const rail = document.createElement('div');
+    rail.className = 'playshow-bar-rail';
+    rail.title = 'Clique ou arraste para navegar no show';
+    let scrubbing = false;
+    const ratioAt = (clientX: number): number => {
+      const rect = rail.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
+      return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    };
+    rail.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      scrubbing = true;
+      rail.setPointerCapture(e.pointerId);
+      this.commands.scrubStart();
+      this.commands.scrubMove(ratioAt(e.clientX) * this.totalSec);
+      e.preventDefault();
+    });
+    rail.addEventListener('pointermove', (e) => {
+      if (!scrubbing) return;
+      this.commands.scrubMove(ratioAt(e.clientX) * this.totalSec);
+    });
+    const endScrub = (e: PointerEvent) => {
+      if (!scrubbing) return;
+      scrubbing = false;
+      if (rail.hasPointerCapture(e.pointerId)) rail.releasePointerCapture(e.pointerId);
+      this.commands.scrubEnd();
+    };
+    rail.addEventListener('pointerup', endScrub);
+    rail.addEventListener('pointercancel', endScrub);
+    rail.append(this.progressFill);
+
     controls.append(backBtn, this.playBtn, fwdBtn, timeWrap);
-    this.root.append(controls, this.progressFill);
+    this.root.append(controls, rail);
   }
 
   public mount(container: HTMLElement): void {
@@ -165,5 +201,10 @@ export class PlayShowBar {
 
   public containsNode(node: Node): boolean {
     return this.root.contains(node);
+  }
+
+  /** Scrubbing visual state (T007): desliga a transição de largura durante o arrasto. */
+  public setScrubbing(active: boolean): void {
+    this.root.classList.toggle('playshow-bar-scrubbing', active);
   }
 }

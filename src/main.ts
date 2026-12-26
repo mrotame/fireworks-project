@@ -136,6 +136,9 @@ function ensurePlayShowBar(): void {
   playShowBar = new PlayShowBar({
     togglePause: () => handlePlayShowTogglePause(),
     seekBy: (deltaSec: number) => handlePlayShowSeekBy(deltaSec),
+    scrubStart: () => handlePlayShowScrubStart(),
+    scrubMove: (timeSec: number) => handlePlayShowScrubMove(timeSec),
+    scrubEnd: () => handlePlayShowScrubEnd(),
   });
   playShowBar.mount(document.body);
 }
@@ -2045,6 +2048,49 @@ function handlePlayShowSeekBy(deltaSec: number): void {
   playback.seekShow(target);
   simAccumulator = 0;
   engine.seekShowToTime(getVisibleShowCues(project), target, false);
+}
+
+// ---------------------------------------------------------------------------
+// Feature 021 / T007 — scrubbing na barra (Q7/R3): durante o arrasto o áudio
+// silencia e o avanço automático pausa (playback.pause quando ativo); a cada
+// movimento o céu é reconstruído via engine.seekShowToTime. No release o estado
+// anterior é restaurado: resume() devolve pausedFromState e re-sincroniza os
+// blocos de música na nova posição (stopAllBlocks se t passou do fim do áudio).
+// ---------------------------------------------------------------------------
+const playShowScrub = { active: false, wasPlaying: false };
+
+function handlePlayShowScrubStart(): void {
+  if (appMode !== 'play-show' || playShowScrub.active) return;
+  const state = playback.getState();
+  playShowScrub.wasPlaying =
+    state === 'playing' || state === 'waiting-clear' || state === 'waiting-loop-delay';
+  if (playShowScrub.wasPlaying) playback.pause(); // congela o avanço automático
+  playShowScrub.active = true;
+  audio.setMuted(true);
+  musicPlayer.setMuted(true);
+  playShowBar?.setScrubbing(true);
+}
+
+function handlePlayShowScrubMove(timeSec: number): void {
+  if (!playShowScrub.active) return;
+  const project = store.getProject();
+  playback.seekShow(timeSec); // clamp + consumo silencioso de cues passados
+  simAccumulator = 0;
+  engine.seekShowToTime(getVisibleShowCues(project), timeSec, false);
+  playShowBar?.syncTime(playback.getCurrentTime(), project);
+}
+
+function handlePlayShowScrubEnd(): void {
+  if (!playShowScrub.active) return;
+  playShowScrub.active = false;
+  const projectMuted = store.getProject().settings.muted;
+  audio.setMuted(projectMuted);
+  musicPlayer.setMuted(projectMuted);
+  playShowBar?.setScrubbing(false);
+  if (playShowScrub.wasPlaying) {
+    playback.resume(store.getProject()); // retoma a fase + re-sync de blocos
+  }
+  simAccumulator = 0;
 }
 
 function triggerBrowserDownload(buffer: ArrayBuffer, filename: string): void {

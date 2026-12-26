@@ -5401,10 +5401,34 @@ body.audio-asset-dragging * {
 }
 
 /* Thin progress rail under the controls (R2/Q9 zero-duration guard keeps it 0). */
+.playshow-bar-rail {
+  position: relative;
+  height: 10px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.playshow-bar-rail::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
 .playshow-bar-progress-fill {
+  position: relative;
   height: 3px;
   border-radius: 2px;
   background: var(--accent-amber, #f0a429);
   width: 0%;
   transition: width 0.12s linear;
+}
+
+.playshow-bar.playshow-bar-scrubbing .playshow-bar-progress-fill {
+  transition: none;
 }
