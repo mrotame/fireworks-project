@@ -42,6 +42,7 @@ import {
   markQuotaWarned,
   markWritten,
   observeRevision,
+  realignAfterProjectReplace,
 } from './show/SessionAutosavePolicy';
 import { writeSessionCache } from './ui/SessionCacheStore';
 import {
@@ -2076,7 +2077,7 @@ async function handleSaveFile(): Promise<void> {
           // The file on disk no longer contains embedded audio after a confirmed light save.
           openedFileHadEmbeddedAudio = false;
         }
-        store.markSaved();
+        await flushAndMarkSaved();
         toast.showToast(`Show salvo em ${savedName}`, 'success');
         return;
       } catch {
@@ -2091,7 +2092,7 @@ async function handleSaveFile(): Promise<void> {
     if (format === 'fw') {
       openedFileHadEmbeddedAudio = false;
     }
-    store.markSaved();
+    await flushAndMarkSaved();
     // FR-006: without a write handle the browser downloads a NEW copy instead
     // of overwriting on disk — say so discreetly.
     toast.showToast(
@@ -2171,7 +2172,7 @@ async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
         if (nameFormat === 'fw') {
           openedFileHadEmbeddedAudio = false;
         }
-        store.markSaved();
+        await flushAndMarkSaved();
         toast.showToast(`Show salvo em ${handle.name ?? suggestedName}`, 'success');
         return;
       } catch (pickerErr) {
@@ -2203,7 +2204,7 @@ async function handleSaveFileAs(preselectedFormat?: SaveFormat): Promise<void> {
     if (format === 'fw') {
       openedFileHadEmbeddedAudio = false;
     }
-    store.markSaved();
+    await flushAndMarkSaved();
     toast.showToast(`Show salvo em ${finalName}`, 'success');
   } catch (err) {
     const msg =
@@ -2299,6 +2300,8 @@ async function handleOpenFile(
     musicPlayer.dropCachedBuffer(); // Decoded buffers belong to the OLD project.
     lastCachedAudioBytesByAssetId.clear();
     store.loadProject(loaded, audioBlobs);
+    // Feature 017 / T007: troca de show cancela pendência do autosave.
+    cancelPendingAutosave();
     const assetsToDecode = loaded.audioAssets ?? [];
     if (assetsToDecode.length > 0) {
       for (const asset of assetsToDecode) {
@@ -2359,6 +2362,8 @@ async function handleNewShow(): Promise<void> {
   engine.reset();
   const keptHeight = currentTimelineHeightPx;
   store.resetNew();
+  // Feature 017 / T007: novo show cancela qualquer gravação pendente.
+  cancelPendingAutosave();
   musicPlayer.dropCachedBuffer(); // Fresh project ⇒ empty decoded cache.
   lastCachedAudioBytesByAssetId.clear();
   // T016 (FR-008): novo show reinicia o histórico de undo.
@@ -2458,6 +2463,8 @@ function handleUndoAiUpdate(): void {
   }
   engine.reset();
   store.loadProject(snapshot.previousProject);
+  // Feature 017 / T007: restore da ponte realinha o baseline do autosave.
+  cancelPendingAutosave();
   syncMusicPlayerCacheSelectively(snapshot.previousProject);
   clearTransientLayerUiStates();
   // T016: o restore da ponte também é troca de estado — pilha local reinicia.
@@ -2644,6 +2651,11 @@ const mcpBridge = new McpBridgeClient({
     }
     engine.reset();
     store.loadProject(nextProject);
+    // Feature 017 (spec Assumption): mutações da Ponte MCP ao vivo contam
+    // como autorais — cancela pendência antiga e agenda gravação do novo estado.
+    cancelPendingAutosave();
+    sessionAutosave.pendingSave = true;
+    scheduleAutosaveWrite();
     syncMusicPlayerCacheSelectively(nextProject);
     clearTransientLayerUiStates();
     // T016 + data-model §3: apply remoto da ponte usa loadProject, logo a
@@ -2957,6 +2969,37 @@ function scheduleAutosaveWrite(): void {
 /** Flush em melhor esforço ao escondido/fechar (sem garantia de transação grande). */
 function bestEffortAutosaveFlush(): void {
   if (sessionAutosave.pendingSave) void runAutosaveWrite();
+}
+
+/**
+ * Feature 017 / T007 (research D3): todo salvamento manual aguarda a escrita
+ * em voo e faz flush do `pendingSave` ANTES de `store.markSaved()` — evita a
+ * race com o debounce (edição feita < 1s antes do Ctrl+S nunca se perde).
+ */
+async function flushAndMarkSaved(): Promise<void> {
+  if (autosaveDebounceTimer !== null) {
+    window.clearTimeout(autosaveDebounceTimer);
+    autosaveDebounceTimer = null;
+  }
+  if (sessionAutosave.pendingSave) {
+    await runAutosaveWrite();
+  } else if (inFlightAutosaveWrite) {
+    await inFlightAutosaveWrite.catch(() => undefined);
+  }
+  store.markSaved();
+}
+
+/**
+ * Feature 017 / T007 (research D3/D5): `resetNew()` e `loadProject()` cancelam
+ * qualquer gravação pendente e realinham a baseline com a revisão atual do
+ * store — troca de projeto nunca agenda autosave da sessão antiga.
+ */
+function cancelPendingAutosave(): void {
+  if (autosaveDebounceTimer !== null) {
+    window.clearTimeout(autosaveDebounceTimer);
+    autosaveDebounceTimer = null;
+  }
+  realignAfterProjectReplace(sessionAutosave, store.getAuthorialRevision());
 }
 
 store.subscribe(() => {
