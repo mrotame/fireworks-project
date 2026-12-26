@@ -14,6 +14,9 @@
 
 - Q1 (FR-004): Em qual plano o mapa de calor deve ser projetado? → A: As duas vistas — frontal (largura × altura) e de topo (largura × profundidade) — com alternância na UI.
 - Q2 (FR-008): Onde o overlay do mapa de calor deve estar disponível? → A: Somente no Planejador (builder), como toggle discreto sobre o palco.
+- Q3 (FR-005): No mapa de calor global, fogos de camadas OCULTAS devem contribuir calor? → A: Por padrão, somente cues de camadas visíveis; com opção extra no modo mapa de calor para alternar entre "somente visíveis" e "todas as camadas" (inclusive ocultas).
+- Q4 (FR-009): Qual tempo decide se um fogo participa de um filtro por janela temporal? → A: Tempo de detonação (início do bloco + tempo de subida resolvido) — o calor nasce da explosão.
+- Q5 (FR-002): Explosões maiores devem contribuir mais calor? → A: Não — v1 conta 1 ponto por fogo (densidade = número de explosões).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -29,7 +32,8 @@ O usuário termina de montar um show com dezenas de fogos distribuídos pelo cé
 
 1. **Given** um show com fogos em várias posições, **When** o usuário ativa o mapa de calor global na vista frontal, **Then** cada explosão contribui calor no ponto (largura × altura) onde detonaria e a escala de cores vai do transparente (sem calor) ao azul (frio) → roxo → amarelo → laranja → vermelho (mais quente).
 2. **Given** o mesmo show, **When** o usuário alterna para a vista de topo, **Then** o mapa é projezionado em largura × profundidade, refletindo também as diferenças de distância (depth) entre camadas e fogos.
-3. **Given** o mapa de calor ativado, **When** o usuário desativa o toggle, **Then** o palco volta ao estado normal sem nenhum resíduo visual.
+3. **Given** o mapa de calor ativado, **When** o usuário alterna o escopo de visibilidade, **Then** o mapa passa de "somente camadas visíveis" (padrão) para "todas as camadas (inclusive ocultas)" e vice-versa, recalculando a grade.
+4. **Given** o mapa de calor ativado, **When** o usuário desativa o toggle, **Then** o palco volta ao estado normal sem nenhum resíduo visual.
 
 ---
 
@@ -79,14 +83,14 @@ Um agente integrador (via servidor MCP local do PyroLab) precisa da mesma inform
 ### Functional Requirements
 
 - **FR-001**: O sistema MUST calcular, para cada fogo do show, o ponto de detonação efetivo (posições horizontal, vertical e de profundidade resolvidas deterministicamente a partir da autoria: `launchX`, trajetória/balanço, seed e profundidades de projeto/camada), sem depender da simulação em tempo real.
-- **FR-002**: O sistema MUST acumular calor em uma grade espacial 2D a partir dos pontos de detonação, com pesos iguais por foguete (1 por cue) na versão v1.
+- **FR-002**: O sistema MUST acumular calor em uma grade espacial 2D a partir dos pontos de detonação, com peso igual por foguete (1 por cue) na versão v1 — `explosionScalePct` e tipo de fogo NÃO ponderam o calor.
 - **FR-003**: O sistema MUST mapear a intensidade da grade para a escala de cores fixa: transparente (zero calor) → azul (frio) → roxo → amarelo → laranja → vermelho (mais quente), na ordem informada pelo usuário.
 - **FR-004**: O sistema MUST oferecer duas vistas com alternância na UI: frontal (largura × altura, correspondendo ao palco do Planejador) e de topo (largura × profundidade).
-- **FR-005**: O sistema MUST gerar o mapa global cobrindo do início ao fim do show (todos os fogos das camadas de fogos).
+- **FR-005**: O sistema MUST gerar o mapa global cobrindo do início ao fim do show, com escopo padrão "somente camadas visíveis" e uma opção extra no modo mapa de calor para alternar entre "somente visíveis" e "todas as camadas (inclusive ocultas)" — essa opção vale para as duas vistas e tem paridade no MCP.
 - **FR-006**: O sistema MUST gerar um mapa temporal localizado restrito aos fogos atualmente selecionados na timeline (seleção múltipla existente); quando não houver seleção, o mapa opera no modo global.
 - **FR-007**: O sistema MUST recalcular o mapa de forma determinística e responsiva whenever a autoria muda (adicionar/mover/excluir fogos), a seleção muda ou a vista é alternada.
 - **FR-008**: O overlay do mapa de calor MUST estar disponível somente no Planejador (builder), como toggle discreto que não polui a interface minimalista; Modo Teste e Apresentação não exibem o mapa.
-- **FR-009**: O sistema MUST expor a funcionalidade completa via servidor MCP local: solicitação do mapa de calor global e restrito (por ids de cue e/ou janela temporal), retornando grade + metadados (resolução, escala normalizada, vista) com paridade de cálculo com o app web; erros devem ser acionáveis.
+- **FR-009**: O sistema MUST expor a funcionalidade completa via servidor MCP local: solicitação do mapa de calor global e restrito (por ids de cue e/ou janela temporal — filtro pela detonação: início do bloco + subida resolvida, Q4), retornando grade + metadados (resolução, escala normalizada, vista, escopo de visibilidade) com paridade de cálculo com o app web; erros devem ser acionáveis.
 - **FR-010**: Blocos de camadas de áudio MUST ser ignorados por todos os modos do mapa de calor.
 - **FR-011**: O toggle e o estado da vista ativa MUST respeitar o recolhimento padrão da HUD (drag da barra tracejada / Câmera 3D) — sem controles flutuantes residuais nesses modos.
 
@@ -110,8 +114,8 @@ Um agente integrador (via servidor MCP local do PyroLab) precisa da mesma inform
 
 ## Assumptions
 
-- Cada foguete contribui peso 1 à célula; `explosionScalePct`, tipo de fogo e quantidade de partículas NÃO ponderam o calor na v1 (refinar ponderação é extensão futura, fora do escopo).
-- O mapa global conta todos os cues de camadas de fogos, inclusive camadas ocultas no momento do cálculo (é uma análise da autoria, não do playback); a seleção explícita também ignora visibilidade. Se o usuário preferir "apenas camadas visíveis", isso é um ajuste trivial de escopo a sinalizar em `/speckit-clarify`.
+- Cada foguete contribui peso 1 à célula; `explosionScalePct`, tipo de fogo e quantidade de partículas NÃO ponderam o calor na v1 (decisão Q5 — refinamento de ponderação é extensão futura).
+- Escopo padrão do mapa global é "somente camadas visíveis", com opção de alternar para "todas as camadas" (decisão Q3); a seleção explícita na timeline também ignora visibilidade de camada (cenário US2).
 - A resolução da grade e o tamanho de célula são decisão de implementação (Phase 0), fixos por vista, sem configuração pelo usuário na v1.
 - O overlay é 100% visual de autoria: não entra na simulação, no áudio, no `.fw` nem em undo/redo (estado efêmero de UI, fora do histórico).
 - O toggle vive junto aos controles existentes do Planejador (barra superior / controles de palco), seguindo o estilo minimalista e discreto do app; a localização exata é decisão de plano.
