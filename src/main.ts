@@ -1783,6 +1783,8 @@ function syncEngineAndSidebarFromProject(): void {
     cameraController.isCustomPose()
   );
   audio.setMuted(settings.muted);
+  audio.setVolume(settings.volumePct ?? 100); // Feature 021 / T009
+  musicPlayer.setVolume(settings.volumePct ?? 100);
   sidebar.setMuted(settings.muted);
   topBar.setMuted(settings.muted);
   currentTimelineHeightPx = timeline.applyTimelineHeight(view.timelineHeightPx);
@@ -1802,6 +1804,8 @@ function resyncSettingsSurfaceAfterUndo(): void {
   sidebar.setWaterEnabled(settings.waterEnabled);
   syncAscentPresentationToEngine();
   audio.setMuted(settings.muted);
+  audio.setVolume(settings.volumePct ?? 100); // Feature 021 / T009 (undo restaura o volume)
+  musicPlayer.setVolume(settings.volumePct ?? 100);
   sidebar.setMuted(settings.muted);
   topBar.setMuted(settings.muted);
   if (!cameraController.isActive()) {
@@ -3053,6 +3057,9 @@ store.subscribe((project, isDirty) => {
   topBar.syncProject(project, isDirty);
   // Feature 014 — music mute mirrors the global setting (R5/FR-015).
   musicPlayer.setMuted(project.settings.muted);
+  // Feature 021 / T009 — volume do projeto alcança os dois consumidores.
+  audio.setVolume(project.settings.volumePct ?? 100);
+  musicPlayer.setVolume(project.settings.volumePct ?? 100);
   topBar.syncCameraControls(
     cameraController.isActive(),
     cameraController.isCustomPose()
