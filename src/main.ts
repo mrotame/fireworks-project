@@ -2368,6 +2368,11 @@ async function handleOpenFile(
       }
     }
     applyLoadedProject(loaded, audioBlobs);
+    // Feedback pós-entrega 017: abrir um arquivo também passa a ser sessão
+    // cacheada — gravação IMEDIATA (sem debounce) para que F5/fechamento logo
+    // em seguida ofereça a restauração do show carregado.
+    sessionAutosave.pendingSave = true;
+    void runAutosaveWrite();
     writeStoredTimelineHeight(loaded.view.timelineHeightPx);
     topBar.syncPlaybackState('stopped');
     toast.showToast(`Show "${loaded.title}" carregado com sucesso.`, 'success');

@@ -15,6 +15,10 @@
 - Q: Como o usuário decide entre restaurar a sessão antiga ou começar do zero na abertura? → A: Diálogo modal bloqueante obrigatório com duas opções explícitas ("Restaurar última sessão" e "Começar do zero"), sem fechamento por `ESC` ou clique fora, para impedir perda acidental do cache ou edição antes da decisão.
 - Q: A restauração deve incluir também o estado visual da interface (altura da timeline, camadas recolhidas, aba ativa, seleção) ou apenas o conteúdo autoral do show? → A: Apenas conteúdo autoral; o estado visual transitório da interface volta ao padrão após a restauração.
 
+### Session 2026-12-26
+
+- Q: Abrir um arquivo `.fw` e recarregar em seguida (F5) zerava o app sem oferta — o show carregado não entrava no cache porque `loadProject` cancela pendência. → A: Abrir arquivo passa a gravar cache imediatamente após aplicar o projeto (`pendingSave = true` + write sem debounce); a oferta na reabertura cobre também o show recém-carregado.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Recuperar trabalho não salvo após fechar ou recarregar a página (Priority: P1)
@@ -108,7 +112,7 @@ O usuário abre o site pela primeira vez, ou fecha sem ter feito nenhuma altera�
 
 - O app roda 100% no navegador; o cache usa a memória persistente local disponível ao usuário para este site (sobrevivendo a F5 e fechamento de aba). Sem servidor: não há sincronização entre máquinas/perfis.
 - Um único show em construção por vez é suportado pelo Planejador atual; o cache guarda esse show ativo. Múltiplos projetos simultâneos ficam fora de escopo.
-- O cache é independente dos arquivos `.fw`/`.fwc`: salvar arquivo não substitui nem apaga o autosave, e abrir um arquivo não oferece restauração automática por cima (a oferta só ocorre na abertura do site).
+- O cache é independente dos arquivos `.fw`/`.fwc`: salvar arquivo não substitui nem apaga o autosave, e abrir um arquivo não oferece restauração automática por cima (a oferta só ocorre na abertura do site). **Revisado pela feedback pós-entrega 017**: abrir um arquivo passa a gravar cache IMEDIATAMENTE (o show carregado vira sessão recuperável no próximo F5/abertura); a oferta continua sendo exibida apenas na abertura do site.
 - Alterações feitas via Ponte MCP ao vivo contam como alterações autorais do show e entram no cache.
 - Estado de runtime (simulação em execução, modo apresentação) não é persistido; a restauração reconstrói o show em estado de edição, com o estado visual da interface no padrão.
 - Alterações exclusivamente visuais da interface não contam como "alteração" para o gatilho do cache (ver FR-001 e FR-003).
