@@ -1283,7 +1283,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
 
   it('supports structural audio layers while refusing fireworks content and launch depth (feature 014 / T027)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(19);
+    expect(tools.tools).toHaveLength(20);
 
     await client.callTool({
       name: 'create_show',
@@ -1348,9 +1348,9 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(inspected.layers.find((l) => l.id === dupLayer.id)?.kind).toBe('audio');
   });
 
-  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (19 tools)', async () => {
+  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (20 tools)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(19);
+    expect(tools.tools).toHaveLength(20);
 
     // 1. Catalog exposes both new ranges alongside launchDepthCm
     const catalog = parseToolJson(
@@ -2039,7 +2039,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
 
   it('Feature 019 (T012): ascent presentation options in create_show, update_show_settings, inspect_show and legacy open', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(19);
+    expect(tools.tools).toHaveLength(20);
 
     // 1. create_show aceita as duas opções no bloco settings e reporta EFETIVAS.
     const created = parseToolJson(
@@ -2126,6 +2126,125 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     const decodedFull = McpShowSession.decodeFromFwBase64(fullB64);
     expect(decodedFull.settings.hideAscentVisuals).toBe(true);
     expect(decodedFull.settings.muteLaunchAudio).toBe(true);
+  });
+
+  it('Feature 020 (T008): get_heatmap returns sparse grid parity with the pure module and refuses invalid inputs (20 tools)', async () => {
+    const tools = await client.listTools();
+    expect(tools.tools).toHaveLength(20);
+    const names = tools.tools.map((tool) => tool.name);
+    expect(names).toContain('get_heatmap');
+
+    await client.callTool({
+      name: 'create_show',
+      arguments: { title: 'Heatmap', durationSec: 30 },
+    });
+    await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        cues: [
+          { type: 'peony', colorPalette: 'gold', startTime: 1, x: 0.2, y: 0.4 },
+          { type: 'peony', colorPalette: 'gold', startTime: 2, x: 0.8, y: 0.2 },
+          { type: 'mine', colorPalette: 'gold', startTime: 3 },
+        ],
+      },
+    });
+
+    const global = parseToolJson(
+      await client.callTool({ name: 'get_heatmap', arguments: {} })
+    );
+    expect(global.view).toBe('front');
+    expect(global.grid).toEqual({ width: 96, height: 54 });
+    expect(global.cueCount).toBe(3);
+    expect(global.maxHeat).toBeGreaterThan(0);
+    // Q6 floor: normMax never below maxHeat.
+    expect(global.normMax).toBeGreaterThanOrEqual(global.maxHeat);
+    for (const cell of global.cells as Array<[number, number, number]>) {
+      expect(cell[2]).toBeGreaterThan(0);
+    }
+    // Sorted by (y, x) and sparse.
+    const cells = global.cells as Array<[number, number, number]>;
+    const sorted = [...cells].sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    expect(cells).toEqual(sorted);
+
+    // Parity with the pure module for the same project+scope (SC-002).
+    const { computeBurstHeatmap } = await import('../../src/show/BurstHeatmap');
+    const sessionProject = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    expect(sessionProject.totalCues).toBe(3);
+    // Rebuild an equivalent project through the store to compare bit-for-bit.
+    const { ShowStore } = await import('../../src/show/ShowStore');
+    const mirror = new ShowStore();
+    mirror.resetNew();
+    mirror.setTitle('Heatmap');
+    for (const cue of [
+      { type: 'peony' as const, colorPalette: 'gold' as const, startTime: 1, x: 0.2, y: 0.4 },
+      { type: 'peony' as const, colorPalette: 'gold' as const, startTime: 2, x: 0.8, y: 0.2 },
+      { type: 'mine' as const, colorPalette: 'gold' as const, startTime: 3 },
+    ]) {
+      mirror.addCue({ trackId: mirror.getProject().tracks[0].id, ...cue });
+    }
+    const pure = computeBurstHeatmap(mirror.getProject(), {});
+    expect(global.cells).toEqual(pure.cells);
+    expect(global.maxHeat).toBe(pure.maxHeat);
+    expect(global.normMax).toBe(pure.normMax);
+
+    // Views and scope parity.
+    const top = parseToolJson(
+      await client.callTool({ name: 'get_heatmap', arguments: { view: 'top' } })
+    );
+    expect(top.view).toBe('top');
+    const withHidden = parseToolJson(
+      await client.callTool({ name: 'get_heatmap', arguments: { includeHiddenLayers: true } })
+    );
+    expect(withHidden.cueCount).toBe(3);
+
+    // Detonation-time window filter (R2/Q4): narrow window around the mine's
+    // detonation (startTime, zero ascent) excludes both rockets.
+    const { estimateAscentDuration } = await import('../../src/show/FireworkTiming');
+    const rocketDet = 2 + estimateAscentDuration('peony', 0.2);
+    expect(rocketDet).toBeGreaterThan(3.05); // sanity: rocket 2 detonates after the window below
+    const windowed = parseToolJson(
+      await client.callTool({
+        name: 'get_heatmap',
+        arguments: { timeRangeSec: { start: 2.95, end: 3.05 } },
+      })
+    );
+    expect(windowed.cueCount).toBe(1);
+
+    // Explicit cueIds ignore layer visibility and reject unknown/empty ids.
+    const inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: { includeCues: true } })
+    );
+    const firstCueId = (inspected.cues as Array<{ id: string }>)[0].id;
+    const restricted = parseToolJson(
+      await client.callTool({ name: 'get_heatmap', arguments: { cueIds: [firstCueId] } })
+    );
+    expect(restricted.cueCount).toBe(1);
+
+    const emptyIds = await client.callTool({ name: 'get_heatmap', arguments: { cueIds: [] } });
+    expect(emptyIds.isError).toBe(true);
+    expect(parseToolJson(emptyIds).code).toBe('INVALID_INPUT');
+
+    const unknownIds = await client.callTool({
+      name: 'get_heatmap',
+      arguments: { cueIds: ['nao-existe'] },
+    });
+    expect(unknownIds.isError).toBe(true);
+    const unknownErr = parseToolJson(unknownIds);
+    expect(`${unknownErr.message ?? ''} ${unknownErr.hint ?? ''}`).toContain('nao-existe');
+
+    const badWindow = await client.callTool({
+      name: 'get_heatmap',
+      arguments: { timeRangeSec: { start: 10, end: 5 } },
+    });
+    expect(badWindow.isError).toBe(true);
+
+    const badView = await client.callTool({
+      name: 'get_heatmap',
+      arguments: { view: 'lateral' },
+    });
+    expect(badView.isError).toBe(true);
   });
 });
 

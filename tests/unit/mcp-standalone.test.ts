@@ -64,7 +64,7 @@ describe('Standalone pyrolab-mcp.mjs bundle (zero node_modules, stdio + --http)'
     try {
       await client.connect(transport);
       const tools = await client.listTools();
-      expect(tools.tools.length).toBe(19);
+      expect(tools.tools.length).toBe(20);
 
       const res = await client.callTool({
         name: 'get_pyrolab_catalog',
@@ -107,7 +107,7 @@ describe('Standalone pyrolab-mcp.mjs bundle (zero node_modules, stdio + --http)'
       await client.connect(transport);
 
       const tools = await client.listTools();
-      expect(tools.tools.length).toBe(19);
+      expect(tools.tools.length).toBe(20);
 
       const res = await client.callTool({
         name: 'get_pyrolab_catalog',

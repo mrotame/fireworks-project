@@ -104,6 +104,6 @@ Desligada por padrão (zero chamadas de rede quando desconectado). Quando quiser
 
 ## 4. Superfície MCP Exposta
 
-- **19 Tools**: `get_pyrolab_catalog`, `create_show`, `open_fw_show`, `save_fw_show`, `update_show_settings`, `manage_layer`, `duplicate_layer`, `manage_track`, `manage_audio`, `add_cues`, `update_cues`, `remove_cues`, `compose_choreography`, `inspect_show`, `diagnose_show`, `get_live_bridge_status`, `sync_to_browser`, `pull_from_browser`, `control_browser_preview`.
+- **20 Tools**: `get_pyrolab_catalog`, `create_show`, `open_fw_show`, `save_fw_show`, `update_show_settings`, `manage_layer`, `duplicate_layer`, `manage_track`, `manage_audio`, `add_cues`, `update_cues`, `remove_cues`, `compose_choreography`, `inspect_show`, `diagnose_show`, `get_heatmap`, `get_live_bridge_status`, `sync_to_browser`, `pull_from_browser`, `control_browser_preview`.
 - **2 Resources**: `pyrolab://catalog`, `pyrolab://show/current`.
 - **1 Prompt guiado**: `create_custom_fireworks_show`.

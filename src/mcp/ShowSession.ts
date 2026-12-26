@@ -40,6 +40,8 @@ import {
   isValidScenarioId,
 } from '../show/ScenarioCatalog';
 import { decodeFwFile, encodeFwFile } from '../show/FwFormat';
+import { computeBurstHeatmap } from '../show/BurstHeatmap';
+import type { HeatmapResult } from '../show/BurstHeatmap';
 import {
   ShowStore,
   UpdateSettingsPatch,
@@ -2362,5 +2364,55 @@ export class McpShowSession {
       removedCount,
       remainingCueCount: this.store.getProject().cues.length,
     };
+  }
+
+  /**
+   * Feature 020 (contracts/mcp-get-heatmap.md): read-only burst heatmap for the
+   * active session. Delegates to the SAME pure `computeBurstHeatmap` used by the
+   * web app (SC-002 bit-for-bit parity). Read-only: no revision bump, no undo.
+   */
+  public getHeatmap(input: {
+    view?: 'front' | 'top';
+    includeHiddenLayers?: boolean;
+    cueIds?: string[];
+    timeRangeSec?: { start: number; end: number };
+  }): HeatmapResult {
+    if (input.cueIds !== undefined) {
+      if (!Array.isArray(input.cueIds) || input.cueIds.length === 0) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          'cueIds vazio: use escopo global (omitir cueIds) ou informe ao menos um id de fogo válido.',
+          'Descubra os ids via inspect_show → cues.'
+        );
+      }
+      const known = new Set(this.store.getProject().cues.map((c) => c.id));
+      const unknown = input.cueIds.filter((id) => !known.has(id));
+      if (unknown.length > 0) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `cueIds desconhecidos: ${unknown.join(', ')}.`,
+          'Verifique os ids via inspect_show → cues.'
+        );
+      }
+    }
+    if (input.timeRangeSec !== undefined) {
+      const { start, end } = input.timeRangeSec;
+      if (
+        !Number.isFinite(start) ||
+        !Number.isFinite(end) ||
+        start > end
+      ) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          'timeRangeSec inválido: exige start e end numéricos finitos com start <= end.'
+        );
+      }
+    }
+    return computeBurstHeatmap(this.store.getProject(), {
+      view: input.view,
+      includeHiddenLayers: input.includeHiddenLayers,
+      cueIds: input.cueIds,
+      timeRangeSec: input.timeRangeSec,
+    });
   }
 }

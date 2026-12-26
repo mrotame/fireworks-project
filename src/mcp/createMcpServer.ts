@@ -1444,5 +1444,44 @@ export function createPyroLabMcpServer(
     }
   );
 
+  server.registerTool(
+    'get_heatmap',
+    {
+      title: 'Mapa de Calor das Explosões',
+      description:
+        'Calcula o mapa de calor das explosões do show ativo (mesma grade e cálculo bit a bit do app web — paridade SC-002). Escopo global por padrão; restrinja por cueIds explícitos (ignora visibilidade de camada) e/ou por janela temporal filtrada pela DETONAÇÃO (início do bloco + subida resolvida). Camadas de áudio nunca contribuem. Retorna grade esparsa: células [x, y, heat] com heat > 0 ordenadas por (y, x), maxHeat, normMax (piso Q6) e cueCount.',
+      inputSchema: {
+        view: z
+          .enum(['front', 'top'])
+          .optional()
+          .describe("Plano de projeção: 'front' = largura × altura (padrão); 'top' = largura × profundidade"),
+        includeHiddenLayers: z
+          .boolean()
+          .optional()
+          .describe('Inclui cues de camadas ocultas no escopo global (padrão false = somente visíveis)'),
+        cueIds: z
+          .array(z.string())
+          .optional()
+          .describe('Restrição explícita por ids de fogos (omitir = global; lista vazia é recusada)'),
+        timeRangeSec: z
+          .object({
+            start: z.number(),
+            end: z.number(),
+          })
+          .optional()
+          .describe('Janela temporal [start, end] em segundos filtrada pela detonação de cada fogo'),
+      },
+    },
+    async ({ view, includeHiddenLayers, cueIds, timeRangeSec }) => {
+      try {
+        return formatMcpJsonResult(
+          session.getHeatmap({ view, includeHiddenLayers, cueIds, timeRangeSec })
+        );
+      } catch (err) {
+        return formatMcpErrorResult(err);
+      }
+    }
+  );
+
   return { server, session, liveBridge };
 }

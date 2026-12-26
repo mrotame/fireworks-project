@@ -82,11 +82,11 @@
 
 ### Tests for User Story 3
 
-- [ ] T008 [US3] RED — estender `tests/unit/mcp-server-tools.test.ts`: registro da tool #20 `get_heatmap`; recusa de `HeatmapScope.view` fora do enum, `HeatmapScope.includeHiddenLayers` não booleano (sem `null`), `HeatmapScope.cueIds` vazios/inexistentes (lista os inválidos no hint), `HeatmapScope.timeRangeSec` com `start > end`/NaN; formato esparso da resposta (`cells` só com heat > 0 ordenado por (y,x), `maxHeat`, `normMax`, `cueCount`); paridade chamando `computeBurstHeatmap` diretamente. Atualizar NO MESMO LOTE as 3 asserções `toHaveLength(19)` (~L1286, ~L1353, ~L2042) e o título "(19 tools)" (~L1351) para 20 — convenção do repo. Falhas atribuíveis à tool AUSENTE.
+- [X] T008 [US3] RED — estender `tests/unit/mcp-server-tools.test.ts`: registro da tool #20 `get_heatmap`; recusa de `HeatmapScope.view` fora do enum, `HeatmapScope.includeHiddenLayers` não booleano (sem `null`), `HeatmapScope.cueIds` vazios/inexistentes (lista os inválidos no hint), `HeatmapScope.timeRangeSec` com `start > end`/NaN; formato esparso da resposta (`cells` só com heat > 0 ordenado por (y,x), `maxHeat`, `normMax`, `cueCount`); paridade chamando `computeBurstHeatmap` diretamente. Atualizar NO MESMO LOTE as 3 asserções `toHaveLength(19)` (~L1286, ~L1353, ~L2042) e o título "(19 tools)" (~L1351) para 20 — convenção do repo. Falhas atribuíveis à tool AUSENTE.
 
 ### Implementation for User Story 3
 
-- [ ] T009 [US3] GREEN conforme contracts/mcp-get-heatmap.md: handler `getHeatmap` em `src/mcp/ShowSession.ts` (guard de sessão padrão; booleano estrito; sem `null`) + registro em `src/mcp/createMcpServer.ts` com schema zod `{view?, includeHiddenLayers?, cueIds?, timeRangeSec?}` (campos `HeatmapScope.view`, `HeatmapScope.includeHiddenLayers`, `HeatmapScope.cueIds`, `HeatmapScope.timeRangeSec` conforme `data-model.md`) e descrição pt-BR citando a semântica de detonação. Gate: T008 verde + `npm test` + `npm run build` + `typecheck:mcp` + `build:mcp` + `python3 scripts/mcp-stdio-smoke.py --expect-tools 20`.
+- [X] T009 [US3] GREEN conforme contracts/mcp-get-heatmap.md: handler `getHeatmap` em `src/mcp/ShowSession.ts` (guard de sessão padrão; booleano estrito; sem `null`) + registro em `src/mcp/createMcpServer.ts` com schema zod `{view?, includeHiddenLayers?, cueIds?, timeRangeSec?}` (campos `HeatmapScope.view`, `HeatmapScope.includeHiddenLayers`, `HeatmapScope.cueIds`, `HeatmapScope.timeRangeSec` conforme `data-model.md`) e descrição pt-BR citando a semântica de detonação. Gate: T008 verde + `npm test` + `npm run build` + `typecheck:mcp` + `build:mcp` + `python3 scripts/mcp-stdio-smoke.py --expect-tools 20`.
 
 **Checkpoint**: todas as stories funcionais.
 
@@ -94,7 +94,7 @@
 
 ## Phase 6: Polish & Cross-Cutting Concerns
 
-- [ ] T010 [P] Correção de drift de contagem de tools: grep `"19 ferramentas"|"19 tools"|tools: 19` repo-wide (`AGENTS.md` L14/L97, `README-MCP.md`, descrições em `src/mcp/createMcpServer.ts`, docs) e atualizar para 20 no mesmo batch; regenerar bundle se código mudou.
+- [X] T010 [P] Correção de drift de contagem de tools: grep `"19 ferramentas"|"19 tools"|tools: 19` repo-wide (`AGENTS.md` L14/L97, `README-MCP.md`, descrições em `src/mcp/createMcpServer.ts`, docs) e atualizar para 20 no mesmo batch; regenerar bundle se código mudou.
 - [ ] T011 Executar a validação completa do quickstart.md (gates automatizados §1 + cenários de navegador §2–§5 numa sessão nomeada, screenshots com caminhos reportados ao usuário) e anexar `## Registro de validação` datado em quickstart.md mapeando cada SC/cenário ao mecanismo que o verificou, listando pendências honestas de cenários não exercitados — só então marcar os checkboxes dos critérios.
 
 ---
