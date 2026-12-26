@@ -9,7 +9,7 @@ import { CacheRecord } from '../show/SessionAutosavePolicy';
 
 const DB_NAME = 'pyrolab-session';
 const STORE_NAME = 'session';
-const RECORD_KEY = '***';
+const RECORD_KEY = 'current';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
