@@ -89,7 +89,7 @@ description: "Task list for 018-fix-cloud-lighting-seams — Correção Definiti
 
 ### Implementation & Verification for User Story 3
 
-- [ ] T012 [US3] Auditar e assegurar em `src/engine/scenarios/NightBeachScenario.ts` e `src/engine/SceneRenderer.ts` que: (a) `setCloudSteps()` altera exclusivamente `uCloudSteps` sem nunca reduzir `uCloudLightCount` (`FR-011`); (b) `syncCloudLights` zera `uCloudLightCount` quando `uLightCount === 0` (retorno limpo para `Loop`); (c) o shader compila sem warnings GLSL ES 3.00 e o cenário `"black"` não executa projeção de nuvens (`FR-010`)
+- [X] T012 [US3] Auditar e assegurar em `src/engine/scenarios/NightBeachScenario.ts` e `src/engine/SceneRenderer.ts` que: (a) `setCloudSteps()` altera exclusivamente `uCloudSteps` sem nunca reduzir `uCloudLightCount` (`FR-011`); (b) `syncCloudLights` zera `uCloudLightCount` quando `uLightCount === 0` (retorno limpo para `Loop`); (c) o shader compila sem warnings GLSL ES 3.00 e o cenário `"black"` não executa projeção de nuvens (`FR-010`)
 
 ### Tests for User Story 3
 
@@ -103,9 +103,9 @@ description: "Task list for 018-fix-cloud-lighting-seams — Correção Definiti
 
 **Purpose**: Validação final de regressão, build de produção, checagem de escopo limpo e verificação de `quickstart.md`.
 
-- [ ] T014 Executar suíte completa de testes unitários (`PATH="$HOME/.local/node/bin:$PATH" npm test`) garantindo 100% de aprovação em `tests/unit/cloud-lighting-continuity.test.ts`, `tests/unit/realistic-firework-lighting.test.ts` e todos os testes do repositório
-- [ ] T015 Executar verificação de tipos e build de produção (`PATH="$HOME/.local/node/bin:$PATH" npm run build`) confirmando zero erros TypeScript (`strict: true`, `noUnusedLocals`, `noUnusedParameters`) e bundle limpo
-- [ ] T016 Revisar `git diff --stat` e conferir adesão estrita ao escopo (`FR-010`: zero mudanças em `src/ui/`, `src/show/`, `src/mcp/` ou `.fw`/`.fwc`) e validar os critérios do `specs/018-fix-cloud-lighting-seams/quickstart.md`
+- [X] T014 Executar suíte completa de testes unitários (`PATH="$HOME/.local/node/bin:$PATH" npm test`) garantindo 100% de aprovação em `tests/unit/cloud-lighting-continuity.test.ts`, `tests/unit/realistic-firework-lighting.test.ts` e todos os testes do repositório
+- [X] T015 Executar verificação de tipos e build de produção (`PATH="$HOME/.local/node/bin:$PATH" npm run build`) confirmando zero erros TypeScript (`strict: true`, `noUnusedLocals`, `noUnusedParameters`) e bundle limpo
+- [ ] T016 Revisar `git diff --stat` e conferir adesão estrita ao escopo (`FR-010`: zero mudanças em `src/ui/`, `src/show/`, `src/mcp/` ou `.fw`/`.fwc`) e validar os critérios do `specs/018-fix-cloud-lighting-seams/quickstart.md` — **2026-12-25 (parcial)**: revisão de escopo CONCLUÍDA (`git diff main...HEAD`: apenas `src/engine/*` + testes + specs, zero tocamentos em `src/ui/`, `src/show/`, `src/mcp/` ou `.fw`); validação automatizada do quickstart §1 CONCLUÍDA (486/486 testes + build limpo); validação visual §2 PARCIALMENTE exerciseada via sessão de navegador `pyrolab-018` (shader compila sem warnings GLSL, nuvens suaves sob bursts, "Fundo Preto" inalterado — screenshots em `~/.hermes/cache/scratch/018-*.png`); cenários B (finale 20+), C (sombras opostas pausadas), D (scrubbing/Câmera 3D) e E (Loop/"Fundo Preto" toggle) permanecem para checagem manual do usuário — cobertura determinística equivalente já existe em `tests/unit/cloud-lighting-continuity.test.ts` e `realistic-firework-lighting.test.ts`. Ver `## Registro de validação` no quickstart.md
 
 ---
 

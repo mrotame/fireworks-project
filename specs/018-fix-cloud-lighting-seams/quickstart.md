@@ -55,3 +55,17 @@ Abra `http://localhost:5173` e valide os 5 cenários abaixo no cenário **"Praia
 1. Dispare um foguete com subida longa (`2,5 s`) e uma `Mine`: confirme que **nenhum** dos dois acende as nuvens altas antes da explosão.
 2. Em `Play Show` com **Loop** ligado, aguarde o fim do último fogo e confirme retorno ao céu noturno natural + reinício normal após 3 s.
 3. Troque o cenário para **"Fundo Preto"**: confirme céu 100% preto sem luz ativa e comportamento visual inalterado.
+
+## Registro de validação (2026-12-25)
+
+Mapeamento critério → mecanismo de verificação executado nesta sessão:
+
+- **§1 Validação automatizada**: CONCLUÍDA — `npm test` 486/486 verdes (39 arquivos, incluindo a nova suíte `tests/unit/cloud-lighting-continuity.test.ts` com 20 testes e a regressão completa `realistic-firework-lighting.test.ts`) e `npm run build` limpo (TypeScript strict, zero erros).
+- **Compilação do shader sem warnings GLSL ES 3.00 (T012c)**: CONCLUÍDA — sessão de navegador nomeada `pyrolab-018` em `http://localhost:5199`, console instrumentado (`console.error/warn` capturados): alternância Fundo Preto ↔ Praia à Noite repetida com **zero** entradas de console; nuvens renderizadas corretamente.
+- **Cenário A (faixas/quadrados sob 4–6 fogos)**: PARCIALMENTE exerciseado — bursts disparados no Modo Teste sobre "Praia à Noite" iluminam as nuvens de forma suave e contínua, **zero** faixas diagonais/bordas duras/blocos recortados visíveis (análise visual das capturas). Cobertura determinística equivalente: `cloud-lighting-continuity.test.ts` T008a/T008b (bitmask 24 luzes sem teto de slots; Δirradiance → 0 cruzando `normD2 == 17.64`).
+  - Screenshots: `~/.hermes/cache/scratch/018-nightbeach-idle.png`, `018-sandbox-bursts.png`, `018-sandbox-bursts2.png`, `018-sandbox-climax.png`.
+- **Cenário B (finale 20–25 fogos, estabilidade temporal)**: pendente de checagem manual do usuário (pacing headless não reproduz finais densos de forma confiável). Cobertura determinística: T011b/T011c (continuidade de `mergeToCapacity` cruzando 24→25 com fonte fraca a 50 m, variação < 2%; suporte a 160 candidatos sem descarte) e regressão US5 da feature 011.
+- **Cenário C (sombras sob fogos opostos)**: pendente de checagem manual. Cobertura determinística: T011a (varredura ±3% de brilho entre fogos opostos sem salto de `fwShadow`/`fwPhase`; `dirFactor === 1` para fogo isolado).
+- **Cenário D (Câmera 3D 360° + scrubbing)**: pendente de checagem manual. Cobertura determinística: T013b (projeção contínua sob 8 poses de câmera 360°, fogos fora do frustum mantidos) e T013c (scrubbing de ida e volta bit-idêntico em finale de 16 fogos multicoloridos via `FireworkEngine.seekShowToTime` + `CloudLightProjector`).
+- **Cenário E (regressões)**: parcialmente exerciseado — troca para "Fundo Preto" sem erros de console e projeção de nuvens inativa por construção (guard `currentScenario === 'night-beach'` em `SceneRenderer.render()`). Isolamento de subida/`Mine`/horizonte curvo coberto por T013a; retorno limpo a `uCloudLightCount === 0` coberto por T013a segundo bloco. Play Show + Loop permanece para checagem manual.
+- **Escopo (FR-010)**: CONCLUÍDA — `git diff main...HEAD --name-only`: apenas `src/engine/**`, `tests/unit/**` e `specs/018/**`; zero mudanças em `src/ui/`, `src/show/`, `src/mcp/` ou formatos `.fw`/`.fwc`.
