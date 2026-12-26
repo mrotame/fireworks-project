@@ -3166,7 +3166,7 @@ function isQuotaExceededError(err: unknown): boolean {
   );
 }
 
-/** Encoda o payload .fw v9 COM bytes reais de áudio e grava o record único. */
+/** Encoda o payload .fw v11 COM bytes reais de áudio e grava o record único. */
 function runAutosaveWrite(): Promise<void> {
   const write = (async () => {
     try {

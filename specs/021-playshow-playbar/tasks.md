@@ -89,7 +89,7 @@
 
 ## Phase 6: Polish & Cross-Cutting Concerns
 
-- [ ] T013 [P] Atualizar a linha de descrição da feature 021 em `AGENTS.md` (uma linha, pt-BR) e verificar drift de documentação: grep de contagens/versões citadas (`.fw` v11, tools 20) nos artefatos e descrições MCP em `src/mcp/createMcpServer.ts`; regenerar bundle se descricao mudada
+- [X] T013 [P] Atualizar a linha de descrição da feature 021 em `AGENTS.md` (uma linha, pt-BR) e verificar drift de documentação: grep de contagens/versões citadas (`.fw` v11, tools 20) nos artefatos e descrições MCP em `src/mcp/createMcpServer.ts`; regenerar bundle se descricao mudada
 - [ ] T014 Executar a validação completa do quickstart.md (S1–S7): gates automatizados em lote + gate de navegador nomeado para barra/scrubbing/volume (assertivas DOM como ground truth; cliques em botões da barra via `Input.dispatchMouseEvent` real, nunca `.click()` sintético); anexar seção datada `## Registro de validação` mapeando cada cenário ao mecanismo verificado e listando pendências honestas; então marcar critérios
 
 ---

@@ -264,7 +264,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Abrir Show .fw/.fwc',
       description:
-        'Lê um arquivo .fw ou .fwc (v1 a v9) existente no disco, valida extensão e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera, profundidades de projeto/camadas, aba ativa, seleção múltipla e, quando presentes, os bytes de áudio do stash) e retorna o resumo completo. Arquivos .fwc são completos/autocontidos; .fw legados com áudio embutido também restauram o conteúdo.',
+        'Lê um arquivo .fw ou .fwc (v1 a v11) existente no disco, valida extensão e integridade CRC-32, carrega no rascunho ativo preservando 100% do estado autoral (incluindo cenário 3D, câmera, profundidades de projeto/camadas, volume persistente, aba ativa, seleção múltipla e, quando presentes, os bytes de áudio do stash) e retorna o resumo completo. Arquivos .fwc são completos/autocontidos; .fw legados com áudio embutido também restauram o conteúdo.',
       inputSchema: {
         filePath: z.string().describe('Caminho completo ou relativo do arquivo .fw/.fwc existente'),
       },
@@ -298,7 +298,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Salvar Show em Arquivo .fw/.fwc',
       description:
-        'Salva o rascunho ativo em um arquivo nativo .fw (LEVE — metadados sem bytes de áudio) ou .fwc (COMPLETO/autocontido — embute os bytes do stash quando o destino termina em .fwc), v9, com cenário 3D, câmera, profundidade de disparo e de explosão do projeto e por camada em cm 1:10, escala manual de explosão por fogo, seeds, cores livres, trajetória/balanço, aba ativa, seleção múltipla e áudio. REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar (e qual formato — .fw leve ou .fwc completo) antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente. Sobrescrever um .fw existente que contém áudio embutido exige confirmAudioDiscard=true (as músicas sairiam do arquivo — prefira destino .fwc); salvar .fwc com itens do stash sem conteúdo exige allowIncompleteAudio=true.',
+        'Salva o rascunho ativo em um arquivo nativo .fw (LEVE — metadados sem bytes de áudio) ou .fwc (COMPLETO/autocontido — embute os bytes do stash quando o destino termina em .fwc), v11, com cenário 3D, câmera, profundidade de disparo e de explosão do projeto e por camada em cm 1:10, escala manual de explosão por fogo, seeds, cores livres, trajetória/balanço, volume persistente, aba ativa, seleção múltipla e áudio. REGRA OBRIGATÓRIA: Sempre pergunte ao usuário em qual pasta/nome salvar (e qual formato — .fw leve ou .fwc completo) antes de chamar esta ferramenta, caso o usuário ainda não tenha informado explicitamente. Não sobrescreve arquivos existentes a menos que overwrite=true seja confirmado explicitamente. Sobrescrever um .fw existente que contém áudio embutido exige confirmAudioDiscard=true (as músicas sairiam do arquivo — prefira destino .fwc); salvar .fwc com itens do stash sem conteúdo exige allowIncompleteAudio=true.',
       inputSchema: {
         filePath: z
           .string()
