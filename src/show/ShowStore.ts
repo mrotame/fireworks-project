@@ -402,6 +402,11 @@ export function cloneShowProject(project: ShowProject): ShowProject {
 export class ShowStore {
   private project: ShowProject;
   private dirty = false;
+  // Monotonic authorial revision (feature 017): advanced ONLY by touch() from
+  // authorial mutators. Purely visual emits (updateView markDirty=false,
+  // toggleLayerCollapsed) never advance it, so the session autosave scheduler
+  // can distinguish real edits from transient UI state (research D3/D4).
+  private authorialRevision = 0;
   private idCounter = 1;
   private dropSpawnIndex = 0;
   private batchDepth = 0;
@@ -417,6 +422,11 @@ export class ShowStore {
 
   public isDirty(): boolean {
     return this.dirty;
+  }
+
+  /** Monotonic counter of authorial mutations (feature 017; never visual-only). */
+  public getAuthorialRevision(): number {
+    return this.authorialRevision;
   }
 
   public markSaved(nowIso = new Date().toISOString()): void {
@@ -444,6 +454,7 @@ export class ShowStore {
   private touch(): void {
     this.project.updatedAt = new Date().toISOString();
     this.dirty = true;
+    this.authorialRevision += 1;
   }
 
   private generateUniqueId(prefix: string, existing: Set<string>): string {
@@ -1021,8 +1032,10 @@ export class ShowStore {
   public toggleLayerCollapsed(layerId: string): boolean {
     const layer = this.getLayerById(layerId);
     if (!layer) return false;
+    // Transient visual state (research D4 / FR-001): collapse/expand never marks
+    // dirty, updates updatedAt nor advances the authorial revision — the
+    // autosave must not persist or schedule a write for it.
     layer.collapsed = !layer.collapsed;
-    this.touch();
     this.emit();
     return layer.collapsed;
   }
