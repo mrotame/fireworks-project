@@ -57,7 +57,7 @@ waiting-loop-delay | finished-dark | stopped`. Novos guards:
 
 | Estado | Valores | Regra |
 | :--- | :--- | :--- |
-| `visible` | boolean | revelado quando ponteiro a ≤ 96 px da borda inferior; oculto após 1200 ms sem ponteiro na zona; nasce visível se o ponteiro já estiver na zona no início |
+| `visible` | boolean | revelado quando ponteiro a ≤ 96 px da borda inferior; **some imediatamente** quando o ponteiro sai da barra (`pointerleave`, Q12 — única guarda: arrasto em curso); fallback de idle 1200 ms quando o ponteiro não passou pela barra; nasce visível se o ponteiro já estiver na zona no início |
 | `scrubbing` | boolean | true durante arrasto na linha de progresso; silencia + pausa avanço (Q7) |
 | `draggingVolume` | boolean | true durante arrasto da barra de volume |
 

@@ -4,9 +4,10 @@ import type { ShowProject } from '../show/ShowTypes';
 /**
  * Feature 021 (T006/T008/T011/T011b) — the Play Show transport dock: a
  * generous floating glass surface pinned to the bottom of the fullscreen
- * stage. Revealed by hover near the bottom edge (or while focused), auto-hides
- * after idle; stays visible while the pointer is over it or scrubbing/dragging
- * volume. Layout: progress rail on top, 3 zones below — time | transport |
+ * stage. Revealed by hover near the bottom edge (or while focused); it hides
+ * IMMEDIATELY when the pointer leaves the surface (Q12), with a 1200 ms idle
+ * fallback when the pointer never entered; stays visible while scrubbing or
+ * dragging volume. Layout: progress rail on top, 3 zones below — time | transport
  * volume/status. All icons are crisp inline SVG (no raw Unicode glyphs).
  */
 
@@ -284,15 +285,16 @@ export class PlayShowBar {
     this.rail.addEventListener('pointerup', endScrub);
     this.rail.addEventListener('pointercancel', endScrub);
 
-    // Contrato atualizado (FR-010): enquanto o ponteiro estiver SOBRE a barra
-    // (ou arrastando) ela permanece visível sem auto-ocultar.
+    // Contrato atualizado (FR-010/Q12): o dock SOME IMEDIATAMENTE quando o
+    // ponteiro sai da barra (sem grace de inatividade); permanece visível
+    // durante scrub/arrasto de volume e com foco em controle.
     this.root.addEventListener('pointerenter', () => {
       this.pointerOverBar = true;
       window.clearTimeout(this.hideTimer);
     });
     this.root.addEventListener('pointerleave', () => {
       this.pointerOverBar = false;
-      this.scheduleHide();
+      this.hideNow();
     });
   }
 
@@ -332,6 +334,15 @@ export class PlayShowBar {
       this.hidden = true;
       this.root.classList.add('playshow-bar-hidden');
     }, AUTO_HIDE_MS);
+  }
+
+  /** Q12: hide instantly (used when the pointer leaves the bar). */
+  private hideNow(): void {
+    window.clearTimeout(this.hideTimer);
+    // Única guarda: arrasto em curso segur a barra até o release.
+    if (this.dragging) return;
+    this.hidden = true;
+    this.root.classList.add('playshow-bar-hidden');
   }
 
   /** Refresh timecode + progress fill from the playback state each frame. */

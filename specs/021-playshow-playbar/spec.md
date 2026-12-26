@@ -52,7 +52,7 @@ Uma barra flutuante na parte de baixo da tela — escondida por padrão, revelad
 
 **Acceptance Scenarios**:
 
-1. **Given** o Play Show tocando com o mouse parado no meio da tela, **When** o usuário move o mouse até a faixa inferior da tela, **Then** a barra de controles desliza para vista em menos de ~300 ms; ao afastar o mouse, esconde-se novamente após um curto atraso.
+1. **Given** o Play Show tocando com o mouse parado no meio da tela, **When** o usuário move o mouse até a faixa inferior da tela, **Then** a barra de controles desliza para vista em menos de ~300 ms; ao afastar o mouse da barra, ela some imediatamente (Q12 — feedback pós-entrega; antes: curto atraso).
 2. **Given** a barra visível sobre um show de 60 s no tempo 10 s, **When** o usuário clica na linha de progresso na posição correspondente a 45 s, **Then** o show pula para 45 s e continua a execução daquele ponto; ao arrastar o cursor pela linha, o show acompanha o movimento contínuamente, e o texto "decorrido / duração" (ex. "0:12 / 1:30") atualiza junto.
 3. **Given** a barra escondida, **When** o show termina (ou entra em loop), **Then** a barra não reaparece sozinha — só o movimento do mouse a revela. Com o Loop desativado, o Play Show permanece em tela cheia no céu escuro pausado no final (saída via duplo ESC, ou revelar a barra para voltar/reproduzir novamente).
 

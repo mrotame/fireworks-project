@@ -45,8 +45,9 @@ Esperado: tudo verde; contagem de tools MCP permanece 20.
 ### S3 — Revelação da barra (US2, SC-003)
 
 4. Mouse parado no meio da tela → mover até a borda inferior: barra visível
-   em ≤ ~300 ms; afastar: esconde sozinha após o atraso. Mouse já na zona ao
-   iniciar o show ⇒ barra nasce visível. Fim do show/loop NÃO a revela.
+   em ≤ ~300 ms; **ao sair o mouse da barra ela some imediatamente (Q12)**.
+   Mouse já na zona ao iniciar o show ⇒ barra nasce visível. Fim do show/loop
+   NÃO a revela.
 
 ### S4 — Scrubbing clique + arrasto (US2, SC-002)
 
@@ -112,7 +113,7 @@ viewport 1440×900, assertivas DOM como ground truth; cliques de hit-test via
 |---------|----------------------|-----------|
 | S1 pausa/resume (SC-001) | `Espaço` → tempo congela (leituras idênticas com pumps de frame entre elas, 0:00 estável) e glifo/título viram "Retomar (Espaço)" | ✓ congelamento; retomada coberta por testes unitários T004 (rAF headless não mantém wall-clock entre tool calls) |
 | S2 ±10 s com clamp | `→` 0:00→0:10; `←`×8 clamp em 0:00; total 0:30 | ✓ |
-| S3 revelação (SC-003) | pointermove na zona ≤96 px ⇒ visível; afastar ⇒ auto-hide após 1,2 s | ✓ ambos os sentidos |
+| S3 revelação (SC-003) | pointermove na zona ≤96 px ⇒ visível; afastar ⇒ auto-hide após 1,2 s | ✓ ambos os sentidos (Q12 pós-entrega: agora some IMEDIATAMENTE ao sair o ponteiro da barra — ver ajuste posterior) |
 | S4 scrubbing (SC-002) | clique real a 75% da linha ⇒ tempo 0:22/0:30 + fill 75%; arrasto contínuo (`mousePressed`+`buttons=1`) ⇒ classe `playshow-bar-scrubbing` ativa durante, tempo segue o cursor (0:24/fill 80%), classe removida no release | ✓ |
 | S5 volume/mudo (Q8) | ↓/↑ em passos de 5 (100→95→100; ↓×4→80%); megafone (clique real com barra revelada) ⇒ ícone off e nível preservado (80%); ↑ partindo de mutado ⇒ desmuta (85%) | ✓ no Play Show; planejador: hover abre dropdown, arrasto no trilho grava 60%, exclusão mútua com popover MCP fecha o de volume |
 | S6 persistência (SC-004) | autosave: volume 60% + F5 ⇒ oferta "Restaurar última sessão" ⇒ dropdown mostra 60% após restauração | ✓ via caminho de autosave; round-trip `.fw` v11 coberto por fw-format.test.ts |

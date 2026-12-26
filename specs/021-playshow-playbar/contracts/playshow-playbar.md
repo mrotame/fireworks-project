@@ -14,18 +14,22 @@ Play Show. Implementação: `src/ui/PlayShowBar.ts` (novo), fiação em
   nem exibe telemetria; o duplo ESC (`DoubleEscGuard`) permanece intocado e a
   barra não intercepta ESC.
 
-## Revelação / ocultação (FR-003, SC-003)
+## Revelação / ocultação (FR-003, SC-003, Q12)
 
 - Zona de revelação: ponteiro a ≤ 96 px da borda inferior ⇒ barra visível com
   transição ≤ ~300 ms (opacidade + deslizamento vertical suave a partir da borda
   inferior, estilo Dock do Lucid).
-- Ocultação automática 1200 ms após o ponteiro sair da zona (sem cliques).
-- Enquanto o ponteiro estiver **sobre a barra** (`pointerenter`/`pointerleave`),
-  durante scrubbing/arrasto de volume ou com foco de teclado dentro dela, a barra
+- **Q12 — ocultação imediata**: quando o ponteiro sai da barra
+  (`pointerleave` na superfície), o dock some NA HORA (sem grace de
+  inatividade); a única guarda é arrasto em curso (scrub/volume segura a barra
+  até o release). O atraso de 1200 ms vale apenas como fallback de idle quando
+  o ponteiro não passou pela barra.
+- Enquanto o ponteiro estiver **sobre a barra** (`pointerenter`), ela
   permanece visível sem ocultar automaticamente.
+- Foco de teclado dentro dela continua revelando a barra (Q6) até o ponteiro
+  sair da superfície.
 - Se o ponteiro já estiver na zona quando o show inicia, a barra nasce
-  visível e só esconde após o atraso de inatividade (edge case "mouse parado
-  na borda inferior").
+  visível (edge case "mouse parado na borda inferior").
 - O show terminar/entrar em loop NÃO revela a barra sozinha.
 
 ## Elementos da barra
