@@ -74,13 +74,19 @@ src/
 ├── ui/
 │   ├── PlayShowBar.ts       # NOVO — barra flutuante do Play Show (revelação, progresso, transporte, volume)
 │   └── TopBar.ts            # Dropdown vertical de volume no botão de áudio (hover)
+├── mcp/
+│   ├── createMcpServer.ts   # Schema volumePct opcional em create_show/update_show_settings (contagem 20)
+│   └── ShowSession.ts       # Validação estrita de volumePct e inspect_show efetivo (undefined ⇒ 100)
 ├── main.ts                  # Fiação: keydown play-show, scrubbing, dirty/undo, sync de volume nos 3 consumidores
 └── style.css                # Estilos da PlayShowBar + dropdown da TopBar
 
 tests/unit/
+├── show-store.test.ts       # Propagação/strict-equality/clone de ShowSettings.volumePct
 ├── show-playback.test.ts    # Transporte play-show + duração total determinística
 ├── fw-format.test.ts        # Round-trip v11 + writer bump toBe(10)→toBe(11) ×14 + matriz legada
 └── mcp-server-tools.test.ts # Paridade volumePct em create/update/inspect (contagem 20 inalterada)
+
+AGENTS.md                    # Atualização de 1 linha da feature 021 e checagem de drift (.fw v11, 20 tools)
 ```
 
 **Structure Decision**: Estrutura single-project existente. Lógica de transporte e duração total na camada pura `src/show/ShowPlayback.ts` (reaproveitando `resolveCueTiming`/fórmula de `visualEnd`); componente de barra novo em `src/ui/PlayShowBar.ts` seguindo a convenção de overlays (`ToastOverlay`/`HeatmapOverlay`) — construído uma vez, visível apenas em `mode-play-show` via classe CSS; volume aplicado aos dois consumidores de áudio existentes (`FireworkAudio`, `MusicPlayer`) sem novo nó degain global.

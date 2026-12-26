@@ -32,7 +32,9 @@ totalSec = max(
 ```
 
 - **Validação**: monotônica em adições de cues; clamp de seek sempre em
-  `[0, totalSec]`; nunca tempo negativo.
+  `[0, totalSec]`; nunca tempo negativo; fração da barra de progresso usa
+  guarda `totalSec > 0 ? clamp(t / totalSec, 0, 1) : 0` (evita divisão por zero
+  em show vazio sem cues visíveis e `durationSec === 0`).
 - **Não entra**: `LOOP_CLEAR_DELAY_SEC` (espera pós-fim não é tempo de show).
 
 ## 3. Estado de reprodução pausada (efêmero, dentro do `ShowPlayback`)
@@ -42,8 +44,9 @@ waiting-loop-delay | finished-dark | stopped`. Novos guards:
 
 | Operação | Pré-condição (nova) | Efeito |
 | :--- | :--- | :--- |
-| `pause()` | `mode === 'play-show' && state === 'playing'` (ou `waiting-*`/`finished-dark` conforme fiação) | congela tempo/cues/loop-wait; fiação silencia áudio |
-| `resume()` | `mode === 'play-show' && state === 'paused'` | retoma do instante; re-ancora wall clock; fiação restaura áudio |
+| `pause()` | `mode === 'play-show'` e `state` em `playing \| waiting-clear \| waiting-loop-delay` | salva `pausedFromState = state` (efêmero), congela tempo/cues/loop-wait e entra em `paused`; fiação silencia áudio |
+| `resume()` | `mode === 'play-show' && state === 'paused'` | restaura `pausedFromState ?? 'playing'` do instante congelado; re-ancora wall clock; fiação restaura áudio e blocos ativos |
+| `restartFromStart()` / Play em `finished-dark` | `mode === 'play-show' && state === 'finished-dark'` | reinicia em `0.0s` (`playing`), reconstruindo `nextCueIndex` e reiniciando o áudio; fiação limpa o céu via `seekShowToTime(0)` |
 | `seekShow(t)` (novo, mode-aware) | qualquer estado de transporte | clamp em `[0, totalSec]`; reconstrói `nextCueIndex`; para blocos de áudio; sky rebuild via `engine.seekShowToTime` na fiação |
 
 - **Invariantes**: pause congela simulação + áudio + contagem de loop no MESMO

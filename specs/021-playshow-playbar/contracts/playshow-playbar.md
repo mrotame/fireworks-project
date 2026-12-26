@@ -44,7 +44,11 @@ Play Show. Implementação: `src/ui/PlayShowBar.ts` (novo), fiação em
   cursor via `engine.seekShowToTime` (caminho determinístico silencioso) e o
   texto/tempo junto.
 - Ao soltar (`pointerup`/`pointercancel`): sair do modo scrub restaurando o
-  estado ANTERIOR de reprodução (tocando ou pausado) e o ganho de áudio.
+  estado ANTERIOR de reprodução (tocando ou pausado) e o ganho de áudio; se o
+  estado anterior era `'playing'`, re-sincronizar os blocos de música na nova
+  posição via `activeAudioPlanAt` (mantendo `stopAllBlocks()` se `t` estiver
+  além de todos os blocos de áudio).
+- Cálculo de posição na barra usa guarda `totalSec > 0 ? clamp(t / totalSec, 0, 1) : 0`.
 
 ## Teclado no Play Show (FR-001, FR-002, FR-005)
 
@@ -52,10 +56,10 @@ Handler existente com early-return em play-show (`main.ts:3356-3363`):
 
 | Tecla | Ação | Clamp |
 | :--- | :--- | :--- |
-| `Space` | toggle pause/resume (simulação + áudio + loop congelados no mesmo instante) | — |
+| `Space` | toggle pause/resume (`playing`/`waiting-*` ↔ `paused` preservando `pausedFromState`); em `finished-dark`, reinicia do início (`0.0s`) | — |
 | `ArrowLeft` | retroceder 10 s | mínimo 0 |
 | `ArrowRight` | avançar 10 s | máximo = duração total |
-| `ArrowUp` | volume +5 | máximo 100; acima de 0 partindo de mutado ⇒ unmute automático (Q8) |
+| `ArrowUp` | volume +5 | máximo 100; se `nextPct > prevPct && nextPct > 0` partindo de mutado ⇒ unmute automático (Q8) |
 | `ArrowDown` | volume −5 | mínimo 0; mantém estado de mudo |
 | `Escape` | INALTERADO — duplo ESC continua sendo a única saída | — |
 
@@ -63,16 +67,19 @@ Handler existente com early-return em play-show (`main.ts:3356-3363`):
 
 Ao atingir a duração total com Loop desativado: permanecer em tela cheia no
 céu escuro com o show pausado no final (`finished-dark`); sair via duplo ESC
-ou revelar a barra para retroceder/reproduzir novamente. Com Loop ativo, a
-regra existente (céu limpo + 3 s) vale; pausar durante `waiting-clear` congela
-a espera também (edge case da spec).
+ou revelar a barra para retroceder/reproduzir novamente (clicar Play ou
+pressionar `Space` em `finished-dark` reinicia de `0.0s`). Com Loop ativo, a
+regra existente (céu limpo + 3 s) vale; pausar durante `waiting-clear` ou
+`waiting-loop-delay` congela a espera e `resume()` retoma o mesmo estado
+(`pausedFromState`).
 
 ## Volume — regras de estado (FR-005, Q8, edge cases)
 
 - Mudo não sobrescreve o nível salvo: desmutar restaura o último `volumePct`.
 - Arrastar o volume para 0 NÃO ativa mudo.
-- Aumentar acima de 0 (teclado ou arrasto) partindo de mutado ⇒ unmute
-  automático na mesma alteração.
+- Aumentar acima de 0 (teclado ou arrasto, com `nextPct > prevPct && nextPct > 0`)
+  partindo de mutado ⇒ unmute automático na mesma alteração; já em 100% mutado,
+  pressionar `↑` não altera o volume e mantém o mudo.
 - Toda alteração de volume/mudo marca o projeto como dirty (Q6), via
   `store.updateSettings` com colapso de gesto em uma entrada de undo.
 
