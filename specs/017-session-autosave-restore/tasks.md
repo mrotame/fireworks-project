@@ -136,3 +136,9 @@ T005..T011 ─> T012 ─> T013 ─> T014
 1. **MVP = US1** (P1): gravação + restauração completas; entrega valor sozinho.
 2. Incrementar com US2 (oferta explícita) e US3 (limpeza/não-ruído).
 3. Polish: gates finais + validação quickstart completa.
+
+## Phase 7: Convergence
+
+- [ ] T015 Capturar o snapshot de `authorialRevision` ANTES do encode/`writeSessionCache()` em `runAutosaveWrite()` (`src/main.ts`) e só limpar `pendingSave` via `markWritten()` quando a revisão não tiver avançado durante a escrita em voo — edições feitas no meio da escrita nunca devem ser silenciosamente descartadas do cache (mantendo `pendingSave === true`, o debounce já agendado regrava). US1/AC3, FR-001, SC-001 (parcial)
+- [ ] T016 Agendar uma gravação de autosave em `handleUndoAiUpdate()` (`src/main.ts`) após o restore da ponte MCP: hoje `store.loadProject()` + `cancelPendingAutosave()` alinham o baseline e, como `loadProject` não avança a revisão, o cache continua guardando o estado da IA caso já tenha sido gravado. Marcar `pendingSave` e reagenda gravação do estado restaurado. FR-001, FR-005 (parcial)
+- [ ] T017 Alinhar a redação de `contracts/session-cache-storage.md` com a superfície real de `src/ui/SessionCacheStore.ts`: o adaptador exporta `readSessionCache()`/`writeSessionCache()`/`clearSessionCache()` e o apertura idempotente é interno (`openDb()` via `dbPromise`) — o contrato lista `open()` como operação conceitual; documentar explicitamente que `open()` é o opener interno idempotente e que a superfície pública usa nomes namespaced. Sem mudança de código (opção "alinhar redação" da task). Plano: storage adapter contract (parcial)
