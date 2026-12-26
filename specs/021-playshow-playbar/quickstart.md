@@ -96,3 +96,33 @@ python3 scripts/mcp-stdio-smoke.py --expect-tools 20
 
 Esperado: `update_show_settings(volumePct: 150)` recusa com erro acionável;
 `inspect_show` nunca omite o campo (efetivo 100 quando ausente).
+
+## Registro de validação
+
+Data: 2026-12-26. Gates automatizados em lote na branch `021-playshow-playbar`
+(commit T014): `npm test` 553/553 (42 arquivos); `npm run build` ✓;
+`npm run typecheck:mcp && npm run build:mcp` ✓;
+`python3 scripts/mcp-stdio-smoke.py --expect-tools 20` → SMOKE OK.
+
+Gate de navegador (sessão nomeada `pyrolab-021`, dev server localhost:5199,
+viewport 1440×900, assertivas DOM como ground truth; cliques de hit-test via
+`Input.dispatchMouseEvent` real):
+
+| Cenário | Mecanismo verificado | Resultado |
+|---------|----------------------|-----------|
+| S1 pausa/resume (SC-001) | `Espaço` → tempo congela (leituras idênticas com pumps de frame entre elas, 0:00 estável) e glifo/título viram "Retomar (Espaço)" | ✓ congelamento; retomada coberta por testes unitários T004 (rAF headless não mantém wall-clock entre tool calls) |
+| S2 ±10 s com clamp | `→` 0:00→0:10; `←`×8 clamp em 0:00; total 0:30 | ✓ |
+| S3 revelação (SC-003) | pointermove na zona ≤96 px ⇒ visível; afastar ⇒ auto-hide após 1,2 s | ✓ ambos os sentidos |
+| S4 scrubbing (SC-002) | clique real a 75% da linha ⇒ tempo 0:22/0:30 + fill 75%; arrasto contínuo (`mousePressed`+`buttons=1`) ⇒ classe `playshow-bar-scrubbing` ativa durante, tempo segue o cursor (0:24/fill 80%), classe removida no release | ✓ |
+| S5 volume/mudo (Q8) | ↓/↑ em passos de 5 (100→95→100; ↓×4→80%); megafone (clique real com barra revelada) ⇒ ícone off e nível preservado (80%); ↑ partindo de mutado ⇒ desmuta (85%) | ✓ no Play Show; planejador: hover abre dropdown, arrasto no trilho grava 60%, exclusão mútua com popover MCP fecha o de volume |
+| S6 persistência (SC-004) | autosave: volume 60% + F5 ⇒ oferta "Restaurar última sessão" ⇒ dropdown mostra 60% após restauração | ✓ via caminho de autosave; round-trip `.fw` v11 coberto por fw-format.test.ts |
+| S7 isolamento (SC-005) | duplo `ESC` retorna a `mode-builder`; nenhuma `.playshow-bar` no DOM do planejador/Modo Teste; cues preservados | ✓ |
+
+Pendências honestas: avanço contínuo do tempo e o avanço pós-retomada não são
+observáveis em headless (rAF suspenso entre tool calls — o relógio de parede
+salta além do fim do show); ambos cobertos por testes unitários (T004: resume
+retoma do instante congelado; transporte determinístico). Áudio audível e a
+"percepção" de explosões atrasadas não verificáveis headless. Screenshot de
+referência: `/home/otame/.hermes/cache/scratch/t011b-playshow-dock-tooltip.png`
+(dock redesenhado com tooltip) e `/home/otame/.hermes/cache/scratch/t014-builder-after-restore.png`
+(planejador pós-restauração, sem controles novos).
