@@ -1,5 +1,6 @@
 import { ACOUSTIC_MAX_DELAY, FireworkAudio } from './audio/FireworkAudio';
 import { MusicPlayer } from './audio/MusicPlayer';
+import { PlayShowBar } from './ui/PlayShowBar';
 import { FIXED_SIM_DT, FireworkEngine } from './engine/FireworkEngine';
 import { computeBurstHeatmap, HEATMAP_GRID_H, HEATMAP_GRID_W } from './show/BurstHeatmap';
 import type { HeatmapScope } from './show/BurstHeatmap';
@@ -28,7 +29,11 @@ import {
   decodeFwFileWithBlobs,
   encodeFwFile,
 } from './show/FwFormat';
-import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
+import {
+  ShowPlayback,
+  computeTotalShowDurationSec,
+  getVisibleShowCues,
+} from './show/ShowPlayback';
 import { UndoHistory, buildUndoRestorePatch } from './show/UndoHistory';
 import {
   parseClipboardText,
@@ -121,6 +126,37 @@ const store = new ShowStore();
 const undoHistory = new UndoHistory();
 const toast = new ToastOverlay();
 const escGuard = new DoubleEscGuard();
+
+// Feature 021 / T006: the Play Show transport bar (lazy singleton, mounted on
+// first entry to play-show and disposed on exit — zero builder-side footprint).
+let playShowBar: PlayShowBar | null = null;
+
+function ensurePlayShowBar(): void {
+  if (playShowBar) return;
+  playShowBar = new PlayShowBar({
+    togglePause: () => handlePlayShowTogglePause(),
+    seekBy: (deltaSec: number) => handlePlayShowSeekBy(deltaSec),
+  });
+  playShowBar.mount(document.body);
+}
+
+function disposePlayShowBar(): void {
+  if (!playShowBar) return;
+  playShowBar.dispose();
+  playShowBar = null;
+}
+
+// Edge-zone reveal (Q6): hovering the bottom edge shows the bar; leaving the
+// zone (or idle 3s) hides it again. Keyboard focus inside the bar keeps it shown.
+window.addEventListener('pointermove', (e) => {
+  if (appMode !== 'play-show' || !playShowBar) return;
+  playShowBar.handlePointerMove(e.clientY, window.innerHeight);
+});
+document.addEventListener('focusin', (e) => {
+  if (!playShowBar) return;
+  const target = e.target as Node | null;
+  if (target && playShowBar.containsNode(target)) playShowBar.handleFocusIn();
+});
 
 // ---------------------------------------------------------------------------
 // Feature 012 / T013 — Global undo capture wiring (FR-007..FR-009, R2).
@@ -644,6 +680,21 @@ const playback = new ShowPlayback({
   onStateChange: (state) => {
     if (appMode === 'builder') {
       topBar.syncPlaybackState(state);
+    }
+    // Feature 021 / T005 (R3): pause congela áudio no MESMO instante — ganho
+    // zero temporário nos dois consumidores + blocos de música parados (o
+    // próprio playback.stopAllAudioBlocks já dispara onAudioBlockStop). O mudo
+    // do PROJETO é restaurado ao sair de 'paused' (gate ortogonal, Q8).
+    if (appMode === 'play-show') {
+      if (state === 'paused') {
+        audio.setMuted(true);
+        musicPlayer.setMuted(true);
+        simAccumulator = 0;
+      } else {
+        const projectMuted = store.getProject().settings.muted;
+        audio.setMuted(projectMuted);
+        musicPlayer.setMuted(projectMuted);
+      }
     }
     mcpBridge.notifyStatusChange();
   },
@@ -1909,6 +1960,7 @@ function startPlayShow(): void {
   audio.unlock();
   toast.setEscConfirmationVisible(false);
   escGuard.activate();
+  ensurePlayShowBar(); // Feature 021 / T006: transport bar revealed on entry.
   setAppMode('play-show');
 
   if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
@@ -1926,6 +1978,7 @@ function exitPlayShow(): void {
   toast.setEscConfirmationVisible(false);
   playback.stop();
   engine.reset();
+  disposePlayShowBar(); // Feature 021 / T006: bar is play-show-only.
   setAppMode('builder');
 
   if (document.fullscreenElement && document.exitFullscreen) {
@@ -1956,6 +2009,42 @@ function handlePlayShowEscape(): void {
   } else if (action === 'exit') {
     exitPlayShow();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Feature 021 / T005 — Play Show transport commands (Space/←/→ + bar buttons).
+// Seek rebuilds the sky deterministically via engine.seekShowToTime (silent,
+// < 100 ms) and clamps to computeTotalShowDurationSec (R2). Pause/resume audio
+// freeze lives in onStateChange (R3); finished-dark restart clears the sky.
+// ---------------------------------------------------------------------------
+
+/** Toggle pause/resume; from finished-dark, Space/Play restarts at 0.0s (T008). */
+function handlePlayShowTogglePause(): void {
+  if (appMode !== 'play-show') return;
+  const state = playback.getState();
+  if (state === 'finished-dark') {
+    playback.restartFromStart();
+    simAccumulator = 0;
+    engine.reset();
+    audio.unlock();
+    return;
+  }
+  if (state === 'paused') {
+    playback.resume(store.getProject());
+    return;
+  }
+  playback.pause();
+}
+
+/** Seeks ±delta seconds clamped to [0, total]; rebuilds the sky silently. */
+function handlePlayShowSeekBy(deltaSec: number): void {
+  if (appMode !== 'play-show') return;
+  const project = store.getProject();
+  const totalSec = computeTotalShowDurationSec(project);
+  const target = Math.max(0, Math.min(playback.getCurrentTime() + deltaSec, totalSec));
+  playback.seekShow(target);
+  simAccumulator = 0;
+  engine.seekShowToTime(getVisibleShowCues(project), target, false);
 }
 
 function triggerBrowserDownload(buffer: ArrayBuffer, filename: string): void {
@@ -3354,11 +3443,30 @@ function runBatchSelectionOperation(
 }
 
 window.addEventListener('keydown', (e) => {
-  // Play Show mode locks out all editor shortcuts; only double-ESC exits
+  // Play Show mode locks out all editor shortcuts; only double-ESC exits.
+  // Feature 021 / T005: Space toggles pause and ←/→ seek ±10s (clamped);
+  // ESC remains untouched — double-ESC is still the only exit.
   if (appMode === 'play-show') {
     if (e.key === 'Escape') {
       e.preventDefault();
       handlePlayShowEscape();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === ' ') {
+      e.preventDefault();
+      handlePlayShowTogglePause();
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      handlePlayShowSeekBy(-10);
+      return;
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      handlePlayShowSeekBy(10);
+      return;
     }
     return;
   }
@@ -3747,6 +3855,17 @@ function animate(now: number): void {
   if (appMode === 'sandbox') {
     engine.update(dt);
   } else if (appMode === 'play-show') {
+    // Feature 021 / T005 (FR-001/SC-001): pause congela a SIMULAÇÃO no MESMO
+    // instante do transporte — nenhum passo de engine roda enquanto o estado
+    // é 'paused' (o playback já ignora steps pausados; aqui congelamos as
+    // faíscas/rastros/fumaça).
+    if (playback.getState() === 'paused') {
+      playShowBar?.syncState('paused');
+      cameraController.update(dt);
+      sceneRenderer.updateScenario(dt, engine.getStats().emaDtMs);
+      sceneRenderer.render();
+      return;
+    }
     // Master clock: the timeline derives from the REAL monotonic clock (same
     // domain as the audio hardware clock), so frame drops never desync visual
     // from music. The fixed-step accumulator only catches the SIMULATION up —
@@ -3768,6 +3887,9 @@ function animate(now: number): void {
     if (stepped) {
       engine.commitToRenderer();
     }
+    // Feature 021 / T006: keep the transport bar's timecode + progress in sync.
+    playShowBar?.syncTime(playback.getCurrentTime(), store.getProject());
+    playShowBar?.syncState(playback.getState());
   } else {
     // Builder mode: advance simulation ONLY while Play Preview is actively playing.
     // When paused or stopped (editing), engine & uTime stay completely frozen!

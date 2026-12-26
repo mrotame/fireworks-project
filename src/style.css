@@ -5327,3 +5327,84 @@ body.audio-asset-dragging * {
 .ltb-kind-menu {
   min-width: 168px;
 }
+
+/* =========================================================================
+   Feature 021 — Play Show transport bar (PlayShowBar): minimal dark glass
+   pinned to the bottom edge, revealed by hover near the edge / keyboard focus,
+   auto-hides after 3s idle. Mounted on <body>, never inside #app (the HUD
+   hide rules are scoped to #app descendants).
+   ========================================================================= */
+
+.playshow-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 320px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 8px 14px 10px;
+  border-radius: var(--radius-control, 10px);
+  background: var(--surface-glass-heavy, rgba(14, 16, 22, 0.78));
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.12));
+  box-shadow: var(--shadow-popover, 0 8px 28px rgba(0, 0, 0, 0.45));
+  backdrop-filter: var(--glass-blur-heavy, blur(16px) saturate(140%));
+  -webkit-backdrop-filter: var(--glass-blur-heavy, blur(16px) saturate(140%));
+  color: var(--text-primary, #eef0f4);
+  opacity: 1;
+  transition: opacity 0.25s ease;
+}
+
+.playshow-bar-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.playshow-bar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.playshow-bar-btn {
+  min-width: 42px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary, #eef0f4);
+  font-size: 12px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.playshow-bar-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.playshow-bar-time {
+  margin-left: auto;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary, rgba(238, 240, 244, 0.72));
+  white-space: nowrap;
+}
+
+.playshow-bar-sep {
+  opacity: 0.55;
+}
+
+/* Thin progress rail under the controls (R2/Q9 zero-duration guard keeps it 0). */
+.playshow-bar-progress-fill {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent-amber, #f0a429);
+  width: 0%;
+  transition: width 0.12s linear;
+}
