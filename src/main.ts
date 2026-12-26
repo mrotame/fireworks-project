@@ -37,6 +37,14 @@ import {
 } from './show/ShowClipboard';
 import { ShowStore, snapTime } from './show/ShowStore';
 import {
+  CACHE_SCHEMA_VERSION,
+  createSessionAutosaveState,
+  markQuotaWarned,
+  markWritten,
+  observeRevision,
+} from './show/SessionAutosavePolicy';
+import { writeSessionCache } from './ui/SessionCacheStore';
+import {
   SaveFormat,
   SAVE_FORMAT_EXTENSIONS,
   buildSaveFilename,
@@ -2882,6 +2890,84 @@ store.subscribe((project, isDirty) => {
   if (appMode === 'builder' && playback.getState() !== 'playing') {
     syncBuilderSkyToPlayhead(false);
   }
+});
+
+// =========================================================================
+// Feature 017 — Autosave de sessão (scheduler invisível + flush)
+// =========================================================================
+// Gate autoral por `authorialRevision` (research D3): emits puramente visuais
+// (updateView markDirty=false, toggleLayerCollapsed) nunca avançam a revisão,
+// logo nunca agendam gravação — mesmo com dirty === true. `markSaved()` é
+// imune: só uma escrita bem-sucedida limpa `pendingSave`.
+const sessionAutosave = createSessionAutosaveState(store.getAuthorialRevision());
+let autosaveDebounceTimer: number | null = null;
+let inFlightAutosaveWrite: Promise<void> | null = null;
+
+function isQuotaExceededError(err: unknown): boolean {
+  return (
+    err instanceof DOMException &&
+    (err.name === 'QuotaExceededError' || err.code === 22)
+  );
+}
+
+/** Encoda o payload .fw v9 COM bytes reais de áudio e grava o record único. */
+function runAutosaveWrite(): Promise<void> {
+  const write = (async () => {
+    try {
+      const fw = encodeFwFile(store.getProject(), store.getAudioBlobs());
+      await writeSessionCache({
+        schemaVersion: CACHE_SCHEMA_VERSION,
+        savedAt: new Date().toISOString(),
+        fw,
+      });
+      markWritten(sessionAutosave);
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        // FR-008: mantém o record anterior intacto; aviso único por sessão.
+        if (markQuotaWarned(sessionAutosave)) {
+          toast.showToast(
+            'Sem espaço local para guardar a sessão automaticamente — use "Salvar" (.fw/.fwc) para preservar tudo.',
+            'warning',
+            6000
+          );
+        }
+      } else {
+        // Infra do IndexedDB indisponível (ex.: modo anônimo): degradação
+        // graciosa — edição segue funcionando, log discreto sem UI.
+        console.warn('[pyrolab] autosave de sessão indisponível:', err);
+      }
+    }
+  })();
+  inFlightAutosaveWrite = write;
+  void write.finally(() => {
+    if (inFlightAutosaveWrite === write) inFlightAutosaveWrite = null;
+  });
+  return write;
+}
+
+function scheduleAutosaveWrite(): void {
+  if (autosaveDebounceTimer !== null) window.clearTimeout(autosaveDebounceTimer);
+  autosaveDebounceTimer = window.setTimeout(() => {
+    autosaveDebounceTimer = null;
+    if (!sessionAutosave.pendingSave) return;
+    void runAutosaveWrite();
+  }, 1000);
+}
+
+/** Flush em melhor esforço ao escondido/fechar (sem garantia de transação grande). */
+function bestEffortAutosaveFlush(): void {
+  if (sessionAutosave.pendingSave) void runAutosaveWrite();
+}
+
+store.subscribe(() => {
+  if (observeRevision(sessionAutosave, store.getAuthorialRevision())) {
+    scheduleAutosaveWrite();
+  }
+});
+
+window.addEventListener('pagehide', bestEffortAutosaveFlush);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') bestEffortAutosaveFlush();
 });
 
 // Discreet ?debug=1 telemetry overlay (hidden during Play Show)
