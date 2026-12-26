@@ -1634,11 +1634,25 @@ function syncAudioStashMode(project: ShowProject): void {
   }
 }
 
+/**
+ * Feature 019 (T008/R6): applies the project ascent-presentation settings to the engine.
+ * The gates are read per launch/frame, so this is effective immediately on the next launches
+ * in ANY mode (including sandbox/Test Mode — FR-006/FR-007), without restarting playback.
+ */
+function syncAscentPresentationToEngine(): void {
+  const settings = store.getProject().settings;
+  engine.setAscentPresentation({
+    hideVisuals: settings.hideAscentVisuals === true,
+    muteAudio: settings.muteLaunchAudio === true,
+  });
+}
+
 function syncEngineAndSidebarFromProject(): void {
   const { settings, view } = store.getProject();
   sceneRenderer.setScenario(settings.scenario);
   sceneRenderer.setWaterEnabled(settings.waterEnabled);
   sidebar.setWaterEnabled(settings.waterEnabled);
+  syncAscentPresentationToEngine();
   sidebar.setScenarioWaterOverride(
     getScenarioDefinition(settings.scenario).includesWaterSurface
   );
@@ -1669,6 +1683,7 @@ function resyncSettingsSurfaceAfterUndo(): void {
   const { settings } = store.getProject();
   sceneRenderer.setWaterEnabled(settings.waterEnabled);
   sidebar.setWaterEnabled(settings.waterEnabled);
+  syncAscentPresentationToEngine();
   audio.setMuted(settings.muted);
   sidebar.setMuted(settings.muted);
   topBar.setMuted(settings.muted);
@@ -1697,6 +1712,8 @@ function setAppMode(next: AppMode): void {
   // authentic acoustic lag. Distance attenuation is unaffected either way.
   audio.setAcousticDelayCap(next === 'play-show' ? ACOUSTIC_MAX_DELAY : null);
   engine.setDeterministicMode(next !== 'sandbox');
+  // Feature 019 (T008): reapply ascent gates on every mode switch (sandbox included — FR-006).
+  syncAscentPresentationToEngine();
   appEl.classList.remove('mode-builder', 'mode-sandbox', 'mode-play-show');
   appEl.classList.add(`mode-${next}`);
   sidebar.setMode(next);
@@ -2744,6 +2761,8 @@ activeColor = sidebar.getSelectedColor();
 
 store.subscribe((project, isDirty) => {
   sceneRenderer.setScenario(project.settings.scenario);
+  // Feature 019 (T008): settings changes via store/bridge reach the engine immediately.
+  syncAscentPresentationToEngine();
   sidebar.setScenarioWaterOverride(
     getScenarioDefinition(project.settings.scenario).includesWaterSurface
   );
