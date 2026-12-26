@@ -86,6 +86,10 @@ export interface UpdateSettingsPatch {
   launchDepthCm?: number | null;
   /** Pass burst (detonation) depth in cm (1:10 scale, 250..100000) to override project burst depth, or null for automatic (= effective launch plane) — feature 015 */
   burstDepthCm?: number | null;
+  /** Toggle ascent visual suppression (undefined = leave unchanged) — feature 019 */
+  hideAscentVisuals?: boolean;
+  /** Toggle ascent/mortar audio muting (undefined = leave unchanged) — feature 019 */
+  muteLaunchAudio?: boolean;
 }
 
 export type ShowStoreListener = (project: ShowProject, isDirty: boolean) => void;
@@ -353,6 +357,13 @@ export function cloneShowProject(project: ShowProject): ShowProject {
       ...(project.settings.burstDepthCm !== undefined &&
       Number.isFinite(project.settings.burstDepthCm)
         ? { burstDepthCm: sanitizeLaunchDepthCm(project.settings.burstDepthCm) }
+        : {}),
+      // Feature 019: ascent presentation flags travel with the structural snapshot (undo/clone).
+      ...(typeof project.settings.hideAscentVisuals === 'boolean'
+        ? { hideAscentVisuals: project.settings.hideAscentVisuals }
+        : {}),
+      ...(typeof project.settings.muteLaunchAudio === 'boolean'
+        ? { muteLaunchAudio: project.settings.muteLaunchAudio }
         : {}),
     },
     layers: project.layers.map((l) => ({
@@ -812,6 +823,21 @@ export class ShowStore {
           changed = true;
         }
       }
+    }
+    // Feature 019: ascent presentation options — strict equality, independent per field.
+    if (
+      patch.hideAscentVisuals !== undefined &&
+      patch.hideAscentVisuals !== this.project.settings.hideAscentVisuals
+    ) {
+      this.project.settings.hideAscentVisuals = patch.hideAscentVisuals;
+      changed = true;
+    }
+    if (
+      patch.muteLaunchAudio !== undefined &&
+      patch.muteLaunchAudio !== this.project.settings.muteLaunchAudio
+    ) {
+      this.project.settings.muteLaunchAudio = patch.muteLaunchAudio;
+      changed = true;
     }
     if (!changed) return;
     this.touch();

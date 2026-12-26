@@ -36,8 +36,8 @@
 
 **⚠️ CRÍTICO**: nenhuma story começa antes desta fase.
 
-- [ ] T002 Adicionar os campos opcionais `hideAscentVisuals?: boolean` e `muteLaunchAudio?: boolean` em `ShowSettings` e no tipo de patch `UpdateSettingsPatch` em `src/show/ShowTypes.ts`, com JSDoc no padrão dos campos existentes (`launchDepthCm`). Cite `data-model.md` §1 (entidade `ShowSettings`: ambos ausentes/`false` = clássico; independência total entre os campos; sem transições entre eles). Gate: `npm run build` verde.
-- [ ] T003 Aplicar os dois campos no `updateSettings` e na clonagem/snapshot estrutural de `src/show/ShowStore.ts` (igualdade estrita, `changed = true`, dirty flag — padrão idêntico ao de `waterEnabled`), citando `data-model.md` §2 (`UpdateSettingsPatch.hideAscentVisuals`, `UpdateSettingsPatch.muteLaunchAudio`), e cobrir em `tests/unit/show-store.test.ts`: patch isolado de cada campo, invariância da outra, restauração via snapshot de undo (FR-010). Capturar escalares antes do mutador (mutação in-place — skill). Gate: suíte `show-store.test.ts` + `npm run build`.
+- [X] T002 Adicionar os campos opcionais `hideAscentVisuals?: boolean` e `muteLaunchAudio?: boolean` em `ShowSettings` e no tipo de patch `UpdateSettingsPatch` em `src/show/ShowTypes.ts`, com JSDoc no padrão dos campos existentes (`launchDepthCm`). Cite `data-model.md` §1 (entidade `ShowSettings`: ambos ausentes/`false` = clássico; independência total entre os campos; sem transições entre eles). Gate: `npm run build` verde.
+- [X] T003 Aplicar os dois campos no `updateSettings` e na clonagem/snapshot estrutural de `src/show/ShowStore.ts` (igualdade estrita, `changed = true`, dirty flag — padrão idêntico ao de `waterEnabled`), citando `data-model.md` §2 (`UpdateSettingsPatch.hideAscentVisuals`, `UpdateSettingsPatch.muteLaunchAudio`), e cobrir em `tests/unit/show-store.test.ts`: patch isolado de cada campo, invariância da outra, restauração via snapshot de undo (FR-010). Capturar escalares antes do mutador (mutação in-place — skill). Gate: suíte `show-store.test.ts` + `npm run build`.
 
 **Checkpoint**: domínio pronto; stories podem começar.
 

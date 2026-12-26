@@ -2018,3 +2018,65 @@ describe('ShowStore 016 — FR-017: loadProject preserva blobs do registro vivo 
     expect(new Uint8Array(reencode)).toEqual(new Uint8Array(arquivo));
   });
 });
+
+
+describe('ShowStore ascent presentation options (feature 019 — T003 / FR-010)', () => {
+  it('applies each patch field in isolation and preserves the other (strict equality)', () => {
+    const store = new ShowStore();
+
+    // Defaults: ambos ausentes (clássico)
+    expect(store.getProject().settings.hideAscentVisuals).toBeUndefined();
+    expect(store.getProject().settings.muteLaunchAudio).toBeUndefined();
+
+    store.updateSettings({ hideAscentVisuals: true });
+    expect(store.getProject().settings.hideAscentVisuals).toBe(true);
+    expect(store.getProject().settings.muteLaunchAudio).toBeUndefined();
+    expect(store.isDirty()).toBe(true);
+
+    store.updateSettings({ muteLaunchAudio: true });
+    expect(store.getProject().settings.hideAscentVisuals).toBe(true); // invariância
+    expect(store.getProject().settings.muteLaunchAudio).toBe(true);
+
+    // Valor igual => no-op (sem novo emit/entrada de undo)
+    let events = 0;
+    store.subscribe(() => {
+      events += 1;
+    });
+    store.updateSettings({ muteLaunchAudio: true });
+    expect(events).toBe(0);
+
+    // Desligar cada campo isoladamente
+    store.updateSettings({ hideAscentVisuals: false });
+    expect(store.getProject().settings.hideAscentVisuals).toBe(false);
+    expect(store.getProject().settings.muteLaunchAudio).toBe(true);
+  });
+
+  it('restores both fields via structural undo snapshot (FR-010)', () => {
+    const store = new ShowStore();
+    // Captura estrutural ANTES da mutação (fluxo de undo do main.ts)
+    const history = new UndoHistory();
+    history.capture(store.getProject(), 'ativar opções de ascensão');
+
+    store.updateSettings({ hideAscentVisuals: true, muteLaunchAudio: true });
+    expect(store.getProject().settings.hideAscentVisuals).toBe(true);
+
+    store.applyStructuralPatch(buildUndoRestorePatch(history.undo()!));
+    const settings = store.getProject().settings;
+    expect(settings.hideAscentVisuals).toBeUndefined(); // voltou ao clássico
+    expect(settings.muteLaunchAudio).toBeUndefined();
+  });
+
+  it('cloneShowProject preserves the optional flags only when boolean', () => {
+    const p = createDefaultShowProject();
+    p.settings.hideAscentVisuals = true;
+    p.settings.muteLaunchAudio = false;
+    const cloned = cloneShowProject(p);
+    expect(cloned.settings.hideAscentVisuals).toBe(true);
+    expect(cloned.settings.muteLaunchAudio).toBe(false);
+
+    const clean = createDefaultShowProject();
+    const cleanClone = cloneShowProject(clean);
+    expect(cleanClone.settings.hideAscentVisuals).toBeUndefined();
+    expect(cleanClone.settings.muteLaunchAudio).toBeUndefined();
+  });
+});

@@ -53,6 +53,10 @@ export interface ShowSettings {
   launchDepthCm?: number;
   /** Optional default project burst (detonation) depth in cm (1:10 scale, 250..100000); undefined = automatic (burst on the effective launch plane) — feature 015 */
   burstDepthCm?: number;
+  /** When true, playback suppresses ALL ascent presentation effects (rocket body/trail sparks, launch smoke, surface launch flash, ascending rocket dynamic light); simulation and detonation stay intact — feature 019 */
+  hideAscentVisuals?: boolean;
+  /** When true, launches emit no mortar/whistle ascent audio (`audio.onLaunch`); bursts and the Mine continuous jet remain untouched — feature 019 */
+  muteLaunchAudio?: boolean;
 }
 
 export interface ShowLayer {
