@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { LOOP_CLEAR_DELAY_SEC, ShowPlayback } from '../../src/show/ShowPlayback';
+import {
+  LOOP_CLEAR_DELAY_SEC,
+  ShowPlayback,
+  computeTotalShowDurationSec,
+} from '../../src/show/ShowPlayback';
 import { createDefaultShowProject } from '../../src/show/ShowStore';
 import { ShowCue, ShowProject } from '../../src/show/ShowTypes';
 
@@ -296,5 +300,183 @@ describe('ShowPlayback', () => {
       pb.syncToWallTime(8000);
       expect(pb.getCurrentTime()).toBeCloseTo(anchoredAt + 1.0, 6);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Feature 021 (T004) — transporte do Play Show: pause/resume mode-aware com
+// pausedFromState, seekShow com clamp na duração total e reinício de finished-dark.
+// Contract: specs/021-playshow-playbar/contracts/playshow-playbar.md
+// ---------------------------------------------------------------------------
+
+describe('ShowPlayback play-show transport (feature 021 / T004)', () => {
+  it('pause() works in play-show and freezes time, cues and wall clock', () => {
+    const project = buildProjectWithCues(false);
+    const fired: string[] = [];
+    const pb = new ShowPlayback({ onFireCue: (c) => fired.push(c.id) });
+
+    expect(pb.startPlayShow(project)).toBe(true);
+    pb.syncToWallTime(1000);
+    pb.syncToWallTime(1500); // t = 0.5s
+    const frozenAt = pb.getCurrentTime();
+
+    pb.pause();
+    expect(pb.getState()).toBe('paused');
+    // Wall keeps running; step and sync must both be ignored while paused.
+    pb.syncToWallTime(9000);
+    pb.step(0.1, () => true);
+    expect(pb.getCurrentTime()).toBe(frozenAt);
+
+    pb.resume();
+    expect(pb.getState()).toBe('playing');
+    // Wall clock was released by resume(): stepping advances from the frozen instant.
+    const frozen = pb.getCurrentTime();
+    pb.step(0.1, () => true);
+    expect(pb.getCurrentTime()).toBeCloseTo(frozen + 0.1, 6);
+    // Cues due after resume still fire exactly once.
+    for (let i = 0; i < 200; i++) pb.step(0.05, () => true);
+    expect(fired).toEqual(['c0', 'c1', 'c2', 'c3']);
+  });
+
+  it('pause during waiting-loop-delay freezes the countdown and resume restores the same phase (pausedFromState)', () => {
+    const project = buildProjectWithCues(true);
+    let loops = 0;
+    const pb = new ShowPlayback({
+      onFireCue: () => {},
+      onLoopRestart: () => {
+        loops++;
+      },
+    });
+
+    pb.startPlayShow(project);
+    // Advance to waiting-clear (engine busy), then idle => waiting-loop-delay.
+    for (let i = 0; i < 60; i++) pb.step(0.05, () => false);
+    expect(pb.getState()).toBe('waiting-clear');
+    pb.step(0.05, () => true);
+    expect(pb.getState()).toBe('waiting-loop-delay');
+
+    pb.pause(); // congela a espera (pausedFromState = 'waiting-loop-delay')
+    expect(pb.getState()).toBe('paused');
+    pb.step(0.05, () => true);
+    pb.step(0.05, () => true);
+
+    pb.resume();
+    expect(pb.getState()).toBe('waiting-loop-delay');
+    // countdown congelado: só os últimos ~3s do delay disparam o loop
+    for (let i = 0; i < 10; i++) pb.step(0.05, () => true);
+    expect(loops).toBe(0);
+    const remainingSteps = Math.ceil((LOOP_CLEAR_DELAY_SEC - 0.5) / 0.05);
+    for (let i = 0; i < remainingSteps; i++) pb.step(0.05, () => true);
+    expect(loops).toBe(1);
+  });
+
+  it('pause during waiting-clear preserves the phase and resumes waiting for engine idle', () => {
+    const project = buildProjectWithCues(true);
+    const pb = new ShowPlayback({ onFireCue: () => {} });
+    pb.startPlayShow(project);
+    for (let i = 0; i < 60; i++) pb.step(0.05, () => false);
+    expect(pb.getState()).toBe('waiting-clear');
+
+    pb.pause();
+    expect(pb.getState()).toBe('paused');
+    pb.resume();
+    expect(pb.getState()).toBe('waiting-clear');
+    // Ainda com engine ocupado não sai do waiting-clear.
+    for (let i = 0; i < 10; i++) pb.step(0.05, () => false);
+    expect(pb.getState()).toBe('waiting-clear');
+  });
+
+  it('seekShow clamps to [0, computeTotalShowDurationSec] and rebuilds nextCueIndex', () => {
+    const project = buildProjectWithCues(false);
+    const fired: string[] = [];
+    const pb = new ShowPlayback({ onFireCue: (c) => fired.push(c.id) });
+    pb.startPlayShow(project);
+    const total = computeTotalShowDurationSec(project);
+
+    pb.seekShow(-5);
+    expect(pb.getCurrentTime()).toBe(0);
+    pb.seekShow(total + 100);
+    expect(pb.getCurrentTime()).toBe(total);
+
+    // Seek para 2.0s: cues c0..c2 (<= 2.0s) são consumidos silenciosamente;
+    // o próximo cue due é c3 (2.5s). c0 já disparou no start — limpa a lista.
+    fired.splice(0, fired.length);
+    pb.seekShow(2.0);
+    expect(fired).toEqual([]);
+    // step() limita dt a 0.1s por chamada — avança 1s em passos pequenos até c3 (2.5s).
+    for (let i = 0; i < 12; i++) pb.step(0.05, () => true);
+    expect(fired).toEqual(['c3']);
+  });
+
+  it('play from finished-dark restarts at 0.0s (restartFromStart)', () => {
+    const project = buildProjectWithCues(false);
+    const fired: string[] = [];
+    const pb = new ShowPlayback({ onFireCue: (c) => fired.push(c.id) });
+    pb.startPlayShow(project);
+    for (let i = 0; i < 60; i++) pb.step(0.05, () => true);
+    expect(pb.getState()).toBe('finished-dark');
+
+    pb.restartFromStart();
+    expect(pb.getState()).toBe('playing');
+    expect(pb.getCurrentTime()).toBe(0);
+    expect(fired.slice(-1)).toEqual(['c0']); // reinício re-dispara a timeline
+  });
+
+  it('computeTotalShowDurationSec: timeline, audio blocks e cauda visual (R2), nunca negativa', () => {
+    // Só timeline
+    const plain = createDefaultShowProject();
+    plain.durationSec = 30;
+    expect(computeTotalShowDurationSec(plain)).toBe(30);
+
+    // Bloco de áudio estende a duração
+    const withAudio: ShowProject = JSON.parse(JSON.stringify(plain));
+    withAudio.layers.push({
+      id: 'layer-audio',
+      name: 'Áudio',
+      kind: 'audio',
+      collapsed: false,
+      visible: true,
+    });
+    withAudio.tracks.push({ id: 'track-a1', layerId: 'layer-audio', name: 'Faixa 1' });
+    withAudio.audioCues = [
+      {
+        id: 'acue-1',
+        trackId: 'track-a1',
+        assetId: 'audio-1',
+        startTime: 20,
+        trimStartSec: 0,
+        trimEndSec: 25,
+      },
+    ];
+    expect(computeTotalShowDurationSec(withAudio)).toBe(45);
+
+    // Cauda visual de um fogo próximo do fim da timeline (fórmula canônica)
+    const withCue: ShowProject = JSON.parse(JSON.stringify(plain));
+    withCue.cues = [
+      {
+        id: 'late-cue',
+        trackId: 'track-1',
+        type: 'peony',
+        colorPalette: 'gold',
+        seed: 1,
+        startTime: 28,
+        x: 0.5,
+        y: 0.3,
+      },
+    ];
+    const resolvedTiming = computeTotalShowDurationSec(withCue);
+    expect(resolvedTiming).toBeGreaterThan(28 + 2.0); // totalDurationSec + 2.0 mínimo
+    expect(resolvedTiming).toBeGreaterThanOrEqual(28);
+
+    // Show vazio sem cues visíveis e duração 0 => 0 (nunca negativo, sem NaN)
+    const empty = createDefaultShowProject();
+    empty.durationSec = 0;
+    empty.cues = [];
+    expect(computeTotalShowDurationSec(empty)).toBe(0);
+
+    // Camada oculta não entra na cauda
+    const hidden: ShowProject = JSON.parse(JSON.stringify(withCue));
+    hidden.layers[0].visible = false;
+    expect(computeTotalShowDurationSec(hidden)).toBe(30);
   });
 });
