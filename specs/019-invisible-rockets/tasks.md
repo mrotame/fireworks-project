@@ -26,7 +26,7 @@
 
 **Purpose**: preparar a branch e congelar os artefatos da feature.
 
-- [ ] T001 Cortar a branch `019-invisible-rockets` a partir de `main` (`git fetch origin && git checkout -b 019-invisible-rockets origin/main`) e commitar TODOS os artefatos untracked de `specs/019-invisible-rockets/` (spec.md, plan.md, research.md, data-model.md, contracts/, quickstart.md, checklists/) com mensagem `Plano 019: Phase 0/1 — decisões R1..R6 e contrato v10/MCP`. NÃO stagear `specs/017-session-autosave-restore/` (artefato de outra feature). Verificar antes com `git branch --show-current`.
+- [X] T001 Cortar a branch `019-invisible-rockets` a partir de `main` (`git fetch origin && git checkout -b 019-invisible-rockets origin/main`) e commitar TODOS os artefatos untracked de `specs/019-invisible-rockets/` (spec.md, plan.md, research.md, data-model.md, contracts/, quickstart.md, checklists/) com mensagem `Plano 019: Phase 0/1 — decisões R1..R6 e contrato v10/MCP`. NÃO stagear `specs/017-session-autosave-restore/` (artefato de outra feature). Verificar antes com `git branch --show-current`.
 
 ---
 
