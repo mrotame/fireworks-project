@@ -57,6 +57,8 @@ export interface ShowSettings {
   hideAscentVisuals?: boolean;
   /** When true, launches emit no mortar/whistle ascent audio (`audio.onLaunch`); bursts and the Mine continuous jet remain untouched — feature 019 */
   muteLaunchAudio?: boolean;
+  /** Master volume level in integer percent [0, 100]; undefined = 100 (classic behavior). Muted remains an orthogonal gate — feature 021 */
+  volumePct?: number;
 }
 
 export interface ShowLayer {
@@ -276,4 +278,24 @@ export const SHOW_LIMITS = {
   MAX_EXPLOSION_SCALE_PCT: 400,
   /** Default/restore explosion scale factor in percent (one-click restore / double-click) */
   DEFAULT_EXPLOSION_SCALE_PCT: 100,
+  /** Minimum master volume level in percent (feature 021) */
+  MIN_VOLUME_PCT: 0,
+  /** Maximum master volume level in percent (feature 021) */
+  MAX_VOLUME_PCT: 100,
+  /** Default master volume level when `ShowSettings.volumePct` is absent (classic behavior) */
+  DEFAULT_VOLUME_PCT: 100,
 } as const;
+
+/**
+ * Clamp a raw volume level to an integer in [MIN_VOLUME_PCT, MAX_VOLUME_PCT];
+ * non-finite values fall back to the default (100). Feature 021 / FR-007.
+ */
+export function sanitizeVolumePct(value: number): number {
+  if (!Number.isFinite(value)) return SHOW_LIMITS.DEFAULT_VOLUME_PCT;
+  return Math.round(
+    Math.min(
+      SHOW_LIMITS.MAX_VOLUME_PCT,
+      Math.max(SHOW_LIMITS.MIN_VOLUME_PCT, value)
+    )
+  );
+}

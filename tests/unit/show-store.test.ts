@@ -2080,3 +2080,63 @@ describe('ShowStore ascent presentation options (feature 019 — T003 / FR-010)'
     expect(cleanClone.settings.muteLaunchAudio).toBeUndefined();
   });
 });
+
+describe('ShowStore volumePct (feature 021 — T001 / FR-007)', () => {
+  it('defaults to undefined (runtime default 100) and applies via updateSettings', () => {
+    const store = new ShowStore();
+    expect(store.getProject().settings.volumePct).toBeUndefined();
+    expect(store.isDirty()).toBe(false);
+
+    store.updateSettings({ volumePct: 60 });
+    expect(store.getProject().settings.volumePct).toBe(60);
+    expect(store.isDirty()).toBe(true);
+  });
+
+  it('clamps to integer 0..100 at the store edge', () => {
+    const store = new ShowStore();
+    store.updateSettings({ volumePct: 140 });
+    expect(store.getProject().settings.volumePct).toBe(100);
+    store.updateSettings({ volumePct: -20 });
+    expect(store.getProject().settings.volumePct).toBe(0);
+    store.updateSettings({ volumePct: 62.7 });
+    expect(store.getProject().settings.volumePct).toBe(63);
+  });
+
+  it('strict equality: same value is a no-op (no emit)', () => {
+    const store = new ShowStore();
+    store.updateSettings({ volumePct: 50 });
+    let events = 0;
+    store.subscribe(() => {
+      events += 1;
+    });
+    store.updateSettings({ volumePct: 50 });
+    expect(events).toBe(0);
+    // undefined = "não alterar" (patch parcial)
+    store.updateSettings({});
+    expect(events).toBe(0);
+    expect(store.getProject().settings.volumePct).toBe(50);
+  });
+
+  it('cloneShowProject propagates volumePct only when defined', () => {
+    const p = createDefaultShowProject();
+    p.settings.volumePct = 42;
+    const cloned = cloneShowProject(p);
+    expect(cloned.settings.volumePct).toBe(42);
+
+    const clean = createDefaultShowProject();
+    expect(cloneShowProject(clean).settings.volumePct).toBeUndefined();
+  });
+
+  it('restores volumePct via structural undo snapshot (FR-007)', () => {
+    const store = new ShowStore();
+    // Captura estrutural ANTES da mutação (snapshot de escalares, convenção do repo)
+    const history = new UndoHistory();
+    history.capture(store.getProject(), 'mudar volume');
+
+    store.updateSettings({ volumePct: 30 });
+    expect(store.getProject().settings.volumePct).toBe(30);
+
+    store.applyStructuralPatch(buildUndoRestorePatch(history.undo()!));
+    expect(store.getProject().settings.volumePct).toBeUndefined(); // voltou ao clássico
+  });
+});
