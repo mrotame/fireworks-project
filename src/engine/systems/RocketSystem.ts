@@ -405,7 +405,9 @@ export class RocketSystem {
       trailColor,
     });
 
-    if (!silent) {
+    // Feature 019 (T007/R3): muteLaunchAudio suppresses ONLY the mortar/whistle ascent event;
+    // bursts, the Mine continuous jet and the silent-per-cue flag stay orthogonal.
+    if (!silent && !this.muteLaunchAudio) {
       audio?.onLaunch(
         pan,
         preset.ascentStyle,
