@@ -57,3 +57,19 @@ Esperado: tudo verde; contagem de tools 20; matriz legada `.fw` v1–v9 intocada
 1. Entrar no Modo Teste e na Apresentação com o toggle ligado antes → overlay suprimido nesses modos; ao voltar ao Planejador o estado local (toggle/vista/escopo) é preservado.
 2. Ativar modo Câmera 3D e girar/mover a câmera (ou drag da barra tracejada de profundidade): controle e overlay recolhidos com a HUD; restaurados ao sair.
 3. Antes de recolher ou via inspeção da vista frontal após redefinir/girar câmera, confirmar que o mapa frontal permanece fixo no plano canônico 2D de referência (Q8).
+
+## Registro de validação (2026-12-26)
+
+Mapeamento critério → mecanismo, executado na sessão de navegador nomeada `pyrolab-020` (Vite em http://localhost:5199/, viewport 1440×900):
+
+- **§1 Gates automatizados**: `burst-heatmap.test.ts` 15/15; suíte completa 516/516 (inclui `mcp-server-tools` 25/25 com tool #20 e paridade bit a bit vs. módulo puro); `npm run build` ✓; `typecheck:mcp` + `build:mcp` ✓; `scripts/mcp-stdio-smoke.py --expect-tools 20` SMOKE OK.
+- **§2 Mapa global**: toggle liga/desliga (aria-pressed, painel visível/oculto); frontal pintado (7128 px alfa > 8 com fixture de 7 cues); vista topo = minimapa "Mapa de calor — Topo" rotulado com grade (60 px) e céu visível atrás (vision_analyze confirmou layout); show vazio ⇒ `Sem dados` visível + canvas 0 px; 20 ciclos de toggle ⇒ display alternado sem resíduo (0 px ao desligar); cue isolado ⇒ frio (maxBlue 250 > maxRed 104, Q6).
+- **§3 Seleção temporal**: 1 cue = 7125 px, shift+click 2 cues = 10066 px, ESC limpa seleção = 28026 px (global) — precedência e retorno automáticos verificados. Marquee arrastado multi-clip não reproduzido via eventos sintéticos (gestura do TimelineView requer pointer real); coberto semanticamente pela precedência `selectedCueIds` testada em `burst-heatmap.test.ts`.
+- **§4 Paridade MCP**: teste automatizado compara `get_heatmap` vs. `computeBurstHeatmap` bit a bit (cells/maxHeat/normMax) + erros acionáveis (`cueIds: []`, id desconhecido, janela invertida, view inválida). Verificação manual via devtools não executada (opcional por design).
+- **§5 Modos e HUD**: Modo Teste com toggle ligado ⇒ overlay `display:none`; volta ao builder ⇒ restaurado (`display:''`, pressed=true). Câmera 3D ativa ⇒ overlay `visibility:hidden; opacity:0` (recolhimento FR-011); desativada ⇒ restaurado. Q8: o canvas frontal é um overlay de espaço de tela (`position:fixed`) — imune por construção ao giro da câmera.
+- **Screenshots**: `/home/otame/.hermes/cache/scratch/020-frontal-global.png`, `020-topo-global.png`, `020-toggle-off.png`.
+
+Pendências honestas (não automatizáveis nesta sessão):
+- SC-004 (teste de usabilidade com 5 usuários) — requer pessoas.
+- Play Show com toggle ligado: o pré-check de show vazio recusou a entrada na sessão headless (comportamento existente do app); a supressão em `play-show` passa pelo mesmo gate `setAppMode(next !== 'builder')` já provado no sandbox — verificação manual pendente.
+- SC-005 "FPS inalterado": medido qualitativamente (recálculo sob demanda via store.subscribe, sem entrada no loop RAF); medição formal de EMA em play não executada.

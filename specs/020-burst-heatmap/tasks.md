@@ -95,7 +95,7 @@
 ## Phase 6: Polish & Cross-Cutting Concerns
 
 - [X] T010 [P] Correção de drift de contagem de tools: grep `"19 ferramentas"|"19 tools"|tools: 19` repo-wide (`AGENTS.md` L14/L97, `README-MCP.md`, descrições em `src/mcp/createMcpServer.ts`, docs) e atualizar para 20 no mesmo batch; regenerar bundle se código mudou.
-- [ ] T011 Executar a validação completa do quickstart.md (gates automatizados §1 + cenários de navegador §2–§5 numa sessão nomeada, screenshots com caminhos reportados ao usuário) e anexar `## Registro de validação` datado em quickstart.md mapeando cada SC/cenário ao mecanismo que o verificou, listando pendências honestas de cenários não exercitados — só então marcar os checkboxes dos critérios.
+- [X] T011 Executar a validação completa do quickstart.md (gates automatizados §1 + cenários de navegador §2–§5 numa sessão nomeada, screenshots com caminhos reportados ao usuário) e anexar `## Registro de validação` datado em quickstart.md mapeando cada SC/cenário ao mecanismo que o verificou, listando pendências honestas de cenários não exercitados — só então marcar os checkboxes dos critérios.
 
 ---
 
