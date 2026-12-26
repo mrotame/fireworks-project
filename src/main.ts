@@ -1,5 +1,6 @@
 import { ACOUSTIC_MAX_DELAY, FireworkAudio } from './audio/FireworkAudio';
 import { MusicPlayer } from './audio/MusicPlayer';
+import { PlayShowBar } from './ui/PlayShowBar';
 import { FIXED_SIM_DT, FireworkEngine } from './engine/FireworkEngine';
 import { computeBurstHeatmap, HEATMAP_GRID_H, HEATMAP_GRID_W } from './show/BurstHeatmap';
 import type { HeatmapScope } from './show/BurstHeatmap';
@@ -28,7 +29,11 @@ import {
   decodeFwFileWithBlobs,
   encodeFwFile,
 } from './show/FwFormat';
-import { ShowPlayback, getVisibleShowCues } from './show/ShowPlayback';
+import {
+  ShowPlayback,
+  computeTotalShowDurationSec,
+  getVisibleShowCues,
+} from './show/ShowPlayback';
 import { UndoHistory, buildUndoRestorePatch } from './show/UndoHistory';
 import {
   parseClipboardText,
@@ -121,6 +126,42 @@ const store = new ShowStore();
 const undoHistory = new UndoHistory();
 const toast = new ToastOverlay();
 const escGuard = new DoubleEscGuard();
+
+// Feature 021 / T006: the Play Show transport bar (lazy singleton, mounted on
+// first entry to play-show and disposed on exit — zero builder-side footprint).
+let playShowBar: PlayShowBar | null = null;
+
+function ensurePlayShowBar(): void {
+  if (playShowBar) return;
+  playShowBar = new PlayShowBar({
+    togglePause: () => handlePlayShowTogglePause(),
+    seekBy: (deltaSec: number) => handlePlayShowSeekBy(deltaSec),
+    scrubStart: () => handlePlayShowScrubStart(),
+    scrubMove: (timeSec: number) => handlePlayShowScrubMove(timeSec),
+    scrubEnd: () => handlePlayShowScrubEnd(),
+    toggleMute: () => handlePlayShowToggleMute(),
+    setVolumePct: (pct: number, commit: boolean) => applyPlayShowVolume(pct, commit),
+  });
+  playShowBar.mount(document.body);
+}
+
+function disposePlayShowBar(): void {
+  if (!playShowBar) return;
+  playShowBar.dispose();
+  playShowBar = null;
+}
+
+// Edge-zone reveal (Q6): hovering the bottom edge shows the bar; leaving the
+// zone (or idle 3s) hides it again. Keyboard focus inside the bar keeps it shown.
+window.addEventListener('pointermove', (e) => {
+  if (appMode !== 'play-show' || !playShowBar) return;
+  playShowBar.handlePointerMove(e.clientY, window.innerHeight);
+});
+document.addEventListener('focusin', (e) => {
+  if (!playShowBar) return;
+  const target = e.target as Node | null;
+  if (target && playShowBar.containsNode(target)) playShowBar.handleFocusIn();
+});
 
 // ---------------------------------------------------------------------------
 // Feature 012 / T013 — Global undo capture wiring (FR-007..FR-009, R2).
@@ -644,6 +685,21 @@ const playback = new ShowPlayback({
   onStateChange: (state) => {
     if (appMode === 'builder') {
       topBar.syncPlaybackState(state);
+    }
+    // Feature 021 / T005 (R3): pause congela áudio no MESMO instante — ganho
+    // zero temporário nos dois consumidores + blocos de música parados (o
+    // próprio playback.stopAllAudioBlocks já dispara onAudioBlockStop). O mudo
+    // do PROJETO é restaurado ao sair de 'paused' (gate ortogonal, Q8).
+    if (appMode === 'play-show') {
+      if (state === 'paused') {
+        audio.setMuted(true);
+        musicPlayer.setMuted(true);
+        simAccumulator = 0;
+      } else {
+        const projectMuted = store.getProject().settings.muted;
+        audio.setMuted(projectMuted);
+        musicPlayer.setMuted(projectMuted);
+      }
     }
     mcpBridge.notifyStatusChange();
   },
@@ -1729,6 +1785,8 @@ function syncEngineAndSidebarFromProject(): void {
     cameraController.isCustomPose()
   );
   audio.setMuted(settings.muted);
+  audio.setVolume(settings.volumePct ?? 100); // Feature 021 / T009
+  musicPlayer.setVolume(settings.volumePct ?? 100);
   sidebar.setMuted(settings.muted);
   topBar.setMuted(settings.muted);
   currentTimelineHeightPx = timeline.applyTimelineHeight(view.timelineHeightPx);
@@ -1748,6 +1806,8 @@ function resyncSettingsSurfaceAfterUndo(): void {
   sidebar.setWaterEnabled(settings.waterEnabled);
   syncAscentPresentationToEngine();
   audio.setMuted(settings.muted);
+  audio.setVolume(settings.volumePct ?? 100); // Feature 021 / T009 (undo restaura o volume)
+  musicPlayer.setVolume(settings.volumePct ?? 100);
   sidebar.setMuted(settings.muted);
   topBar.setMuted(settings.muted);
   if (!cameraController.isActive()) {
@@ -1909,6 +1969,7 @@ function startPlayShow(): void {
   audio.unlock();
   toast.setEscConfirmationVisible(false);
   escGuard.activate();
+  ensurePlayShowBar(); // Feature 021 / T006: transport bar revealed on entry.
   setAppMode('play-show');
 
   if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
@@ -1926,6 +1987,7 @@ function exitPlayShow(): void {
   toast.setEscConfirmationVisible(false);
   playback.stop();
   engine.reset();
+  disposePlayShowBar(); // Feature 021 / T006: bar is play-show-only.
   setAppMode('builder');
 
   if (document.fullscreenElement && document.exitFullscreen) {
@@ -1956,6 +2018,138 @@ function handlePlayShowEscape(): void {
   } else if (action === 'exit') {
     exitPlayShow();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Feature 021 / T005 — Play Show transport commands (Space/←/→ + bar buttons).
+// Seek rebuilds the sky deterministically via engine.seekShowToTime (silent,
+// < 100 ms) and clamps to computeTotalShowDurationSec (R2). Pause/resume audio
+// freeze lives in onStateChange (R3); finished-dark restart clears the sky.
+// ---------------------------------------------------------------------------
+
+/** Toggle pause/resume; from finished-dark, Space/Play restarts at 0.0s (T008). */
+function handlePlayShowTogglePause(): void {
+  if (appMode !== 'play-show') return;
+  const state = playback.getState();
+  if (state === 'finished-dark') {
+    playback.restartFromStart();
+    simAccumulator = 0;
+    engine.reset();
+    audio.unlock();
+    return;
+  }
+  if (state === 'paused') {
+    playback.resume(store.getProject());
+    return;
+  }
+  playback.pause();
+}
+
+/** Seeks ±delta seconds clamped to [0, total]; rebuilds the sky silently. */
+function handlePlayShowSeekBy(deltaSec: number): void {
+  if (appMode !== 'play-show') return;
+  const project = store.getProject();
+  const totalSec = computeTotalShowDurationSec(project);
+  const target = Math.max(0, Math.min(playback.getCurrentTime() + deltaSec, totalSec));
+  playback.seekShow(target);
+  simAccumulator = 0;
+  engine.seekShowToTime(getVisibleShowCues(project), target, false);
+}
+
+/** Live preview de volume durante arrastos (dock do Play Show E dropdown da
+ * TopBar): alcança os DOIS consumidores diretamente (Web Audio), SEM store —
+ * nada de timeline.render / autosave / bridge MCP por pointermove (o drag roda
+ * liso na taxa do evento). O commit final passa pelo store como sempre. */
+function previewLiveVolume(pct: number): void {
+  const settings = store.getProject().settings;
+  // Q8 ao vivo: subir acima de 0 partindo de mutado dá preview desmutado.
+  const unmutingPreview = settings.muted && pct > 0 && pct > (settings.volumePct ?? 100);
+  audio.setVolume(pct);
+  musicPlayer.setVolume(pct);
+  audio.setMuted(settings.muted && !unmutingPreview);
+  musicPlayer.setMuted(settings.muted && !unmutingPreview);
+}
+
+// ---------------------------------------------------------------------------
+// Feature 021 / T007 — scrubbing na barra (Q7/R3): durante o arrasto o áudio
+// silencia e o avanço automático pausa (playback.pause quando ativo); a cada
+// movimento o céu é reconstruído via engine.seekShowToTime. No release o estado
+// anterior é restaurado: resume() devolve pausedFromState e re-sincroniza os
+// blocos de música na nova posição (stopAllBlocks se t passou do fim do áudio).
+// ---------------------------------------------------------------------------
+const playShowScrub = { active: false, wasPlaying: false };
+
+function handlePlayShowScrubStart(): void {
+  if (appMode !== 'play-show' || playShowScrub.active) return;
+  const state = playback.getState();
+  playShowScrub.wasPlaying =
+    state === 'playing' || state === 'waiting-clear' || state === 'waiting-loop-delay';
+  if (playShowScrub.wasPlaying) playback.pause(); // congela o avanço automático
+  playShowScrub.active = true;
+  audio.setMuted(true);
+  musicPlayer.setMuted(true);
+  playShowBar?.setScrubbing(true);
+}
+
+function handlePlayShowScrubMove(timeSec: number): void {
+  if (!playShowScrub.active) return;
+  const project = store.getProject();
+  playback.seekShow(timeSec); // clamp + consumo silencioso de cues passados
+  simAccumulator = 0;
+  engine.seekShowToTime(getVisibleShowCues(project), timeSec, false);
+  playShowBar?.syncTime(playback.getCurrentTime(), project);
+}
+
+function handlePlayShowScrubEnd(): void {
+  if (!playShowScrub.active) return;
+  playShowScrub.active = false;
+  const projectMuted = store.getProject().settings.muted;
+  audio.setMuted(projectMuted);
+  musicPlayer.setMuted(projectMuted);
+  playShowBar?.setScrubbing(false);
+  if (playShowScrub.wasPlaying) {
+    playback.resume(store.getProject()); // retoma a fase + re-sync de blocos
+  }
+  simAccumulator = 0;
+}
+
+// ---------------------------------------------------------------------------
+// Feature 021 / T011 — volume no Play Show (FR-005, Q8): setas ↑/↓ (passo 5)
+// e arrasto da barra. Subir acima de 0 partindo de mutado DESMUTA na mesma
+// alteração; já em 100% mutado, ↑ mantém o mudo; ↓/arrasto até 0 também
+// mantém. O mudo nunca sobrescreve o nível salvo (volumePct).
+// ---------------------------------------------------------------------------
+
+function applyPlayShowVolume(nextPct: number, commit = true): void {
+  const settings = store.getProject().settings;
+  const prevPct = settings.volumePct ?? 100;
+  const clamped = Math.min(100, Math.max(0, Math.round(nextPct)));
+  if (!commit) {
+    // Arrasto em curso: preview ao vivo direto nos consumidores de Web Audio
+    // (sem store — timeline.render/autosave/bridge não rodam por pointermove).
+    previewLiveVolume(clamped);
+    return;
+  }
+  // Q8: nextPct > prevPct && nextPct > 0 partindo de mutado ⇒ unmute na
+  // mesma alteração; ↑ já em 100% mutado, ↓/arrasto até 0 e demais casos
+  // mantém o estado de mudo atual (o mudo nunca sobrescreve volumePct).
+  const shouldUnmute = settings.muted && clamped > prevPct && clamped > 0;
+  if (clamped === prevPct && !shouldUnmute) return;
+  captureGestureEdit('ajustar volume');
+  store.updateSettings(shouldUnmute ? { volumePct: clamped, muted: false } : { volumePct: clamped });
+}
+
+function handlePlayShowVolumeDelta(delta: number): void {
+  if (appMode !== 'play-show') return;
+  const prevPct = store.getProject().settings.volumePct ?? 100;
+  applyPlayShowVolume(prevPct + delta); // teclado = commit imediato
+}
+
+function handlePlayShowToggleMute(): void {
+  if (appMode !== 'play-show') return;
+  const muted = !store.getProject().settings.muted;
+  captureGestureEdit(muted ? 'ativar mudo' : 'desativar mudo');
+  store.updateSettings({ muted });
 }
 
 function triggerBrowserDownload(buffer: ArrayBuffer, filename: string): void {
@@ -2799,6 +2993,20 @@ const topBar = new TopBar({
     sidebar.setMuted(muted);
     return muted;
   },
+  // Feature 021 / T010 (Q6/R6): arrasto do dropdown = preview ao vivo durante
+  // o movimento (só os consumidores de áudio, SEM store) + UMA entrada de undo
+  // no commit final (captureGestureEdit colapsa o gesto) + dirty automático.
+  onVolumeChange: (pct, commit) => {
+    const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+    if (!commit) {
+      previewLiveVolume(clamped);
+      return;
+    }
+    const prev = store.getProject().settings.volumePct ?? 100;
+    if (clamped === prev) return;
+    captureGestureEdit('ajustar volume');
+    store.updateSettings({ volumePct: clamped });
+  },
   onSelectScenario: (scenario) => {
     if (scenario === store.getProject().settings.scenario) return;
     captureGestureEdit('trocar cenário');
@@ -2918,6 +3126,10 @@ store.subscribe((project, isDirty) => {
   topBar.syncProject(project, isDirty);
   // Feature 014 — music mute mirrors the global setting (R5/FR-015).
   musicPlayer.setMuted(project.settings.muted);
+  // Feature 021 / T009 — volume do projeto alcança os dois consumidores.
+  audio.setVolume(project.settings.volumePct ?? 100);
+  musicPlayer.setVolume(project.settings.volumePct ?? 100);
+  topBar.setVolume(project.settings.volumePct ?? 100);
   topBar.syncCameraControls(
     cameraController.isActive(),
     cameraController.isCustomPose()
@@ -2980,7 +3192,7 @@ function isQuotaExceededError(err: unknown): boolean {
   );
 }
 
-/** Encoda o payload .fw v9 COM bytes reais de áudio e grava o record único. */
+/** Encoda o payload .fw v11 COM bytes reais de áudio e grava o record único. */
 function runAutosaveWrite(): Promise<void> {
   const write = (async () => {
     try {
@@ -3354,11 +3566,41 @@ function runBatchSelectionOperation(
 }
 
 window.addEventListener('keydown', (e) => {
-  // Play Show mode locks out all editor shortcuts; only double-ESC exits
+  // Play Show mode locks out all editor shortcuts; only double-ESC exits.
+  // Feature 021 / T005: Space toggles pause and ←/→ seek ±10s (clamped);
+  // ESC remains untouched — double-ESC is still the only exit.
   if (appMode === 'play-show') {
     if (e.key === 'Escape') {
       e.preventDefault();
       handlePlayShowEscape();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === ' ') {
+      e.preventDefault();
+      handlePlayShowTogglePause();
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      handlePlayShowSeekBy(-10);
+      return;
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      handlePlayShowSeekBy(10);
+      return;
+    }
+    // Feature 021 / T011: ↑/↓ ajustam o volume em passos de 5 (regras Q8).
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      handlePlayShowVolumeDelta(5);
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      handlePlayShowVolumeDelta(-5);
+      return;
     }
     return;
   }
@@ -3747,6 +3989,17 @@ function animate(now: number): void {
   if (appMode === 'sandbox') {
     engine.update(dt);
   } else if (appMode === 'play-show') {
+    // Feature 021 / T005 (FR-001/SC-001): pause congela a SIMULAÇÃO no MESMO
+    // instante do transporte — nenhum passo de engine roda enquanto o estado
+    // é 'paused' (o playback já ignora steps pausados; aqui congelamos as
+    // faíscas/rastros/fumaça).
+    if (playback.getState() === 'paused') {
+      playShowBar?.syncState('paused');
+      cameraController.update(dt);
+      sceneRenderer.updateScenario(dt, engine.getStats().emaDtMs);
+      sceneRenderer.render();
+      return;
+    }
     // Master clock: the timeline derives from the REAL monotonic clock (same
     // domain as the audio hardware clock), so frame drops never desync visual
     // from music. The fixed-step accumulator only catches the SIMULATION up —
@@ -3768,6 +4021,11 @@ function animate(now: number): void {
     if (stepped) {
       engine.commitToRenderer();
     }
+    // Feature 021 / T006: keep the transport bar's timecode + progress in sync.
+    playShowBar?.syncTime(playback.getCurrentTime(), store.getProject());
+    playShowBar?.syncState(playback.getState());
+    const barSettings = store.getProject().settings;
+    playShowBar?.syncVolume(barSettings.volumePct, barSettings.muted);
   } else {
     // Builder mode: advance simulation ONLY while Play Preview is actively playing.
     // When paused or stopped (editing), engine & uTime stay completely frozen!

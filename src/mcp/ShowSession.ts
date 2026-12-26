@@ -89,6 +89,8 @@ export interface CreateShowInput {
     hideAscentVisuals?: boolean;
     /** Feature 019 — mute ONLY the mortar/whistle launch audio. */
     muteLaunchAudio?: boolean;
+    /** Feature 021 — persistent volume level (strict integer 0..100); absent = 100. */
+    volumePct?: number;
   };
   initialLayers?: string[];
 }
@@ -108,6 +110,8 @@ export interface UpdateShowSettingsInput {
   hideAscentVisuals?: boolean;
   /** Feature 019 — mute ONLY the mortar/whistle launch audio; booleans only, no null. */
   muteLaunchAudio?: boolean;
+  /** Feature 021 — persistent volume level (strict integer 0..100); absent = unchanged. */
+  volumePct?: number;
 }
 
 /**
@@ -484,6 +488,26 @@ export function validateBurstDepthCmOrThrow(value: number): number {
 }
 
 /**
+ * Feature 021 (T012) — volume level validator. The MCP edge REFUSES non-integer
+ * and out-of-range values with an actionable error citing the range (no silent
+ * coercion, mirroring `validateExplosionScalePctOrThrow`).
+ */
+export function validateVolumePctOrThrow(value: number): number {
+  if (
+    !Number.isInteger(value) ||
+    value < SHOW_LIMITS.MIN_VOLUME_PCT ||
+    value > SHOW_LIMITS.MAX_VOLUME_PCT
+  ) {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `volumePct inválido (${JSON.stringify(value)}).`,
+      `Informe volumePct inteiro entre ${SHOW_LIMITS.MIN_VOLUME_PCT}% e ${SHOW_LIMITS.MAX_VOLUME_PCT}% (padrão 100%).`
+    );
+  }
+  return value;
+}
+
+/**
  * Feature 015 — explosion scale validator. The MCP edge REFUSES out-of-range
  * values with an actionable error citing the catalog range; clamping is a UI
  * drag behavior, never an API one. In-range values are rounded to integer.
@@ -733,6 +757,11 @@ export class McpShowSession {
         'muteLaunchAudio'
       );
     }
+    // Feature 021 — persistent volume level (strict integer 0..100).
+    const validatedVolumePct =
+      input.settings?.volumePct !== undefined
+        ? validateVolumePctOrThrow(input.settings.volumePct)
+        : undefined;
     if (input.settings?.scenario !== undefined) {
       validatedScenario = validateScenarioOrThrow(input.settings.scenario);
     }
@@ -793,6 +822,10 @@ export class McpShowSession {
       }
       if (validatedMuteLaunchAudio !== undefined) {
         settingsPatch.muteLaunchAudio = validatedMuteLaunchAudio;
+      }
+      // Feature 021 — volume level rides the same settings patch.
+      if (validatedVolumePct !== undefined) {
+        settingsPatch.volumePct = validatedVolumePct;
       }
       if (Object.keys(settingsPatch).length > 0) {
         this.store.updateSettings(settingsPatch);
@@ -899,6 +932,10 @@ export class McpShowSession {
         input.muteLaunchAudio,
         'muteLaunchAudio'
       );
+    }
+    // Feature 021 — volume level (strict integer 0..100; absent = unchanged).
+    if (input.volumePct !== undefined) {
+      settingsPatch.volumePct = validateVolumePctOrThrow(input.volumePct);
     }
 
     if (Object.keys(settingsPatch).length > 0) {

@@ -30,6 +30,8 @@ export class MusicPlayer {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private muted = false;
+  /** Master volume level in percent [0..100]; scales the master target (muted stays an orthogonal gate) — feature 021 */
+  private volumePct = 100;
   /** Decoded buffers keyed by asset id — derived cache, dropped with the project. */
   private readonly bufferCache = new Map<string, AudioBuffer>();
 
@@ -48,7 +50,7 @@ export class MusicPlayer {
 
       this.ctx = new AudioCtx();
       const masterGain = this.ctx.createGain();
-      masterGain.gain.value = this.muted ? 0 : 1;
+      masterGain.gain.value = this.masterTarget();
       masterGain.connect(this.ctx.destination);
       this.masterGain = masterGain;
     }
@@ -64,10 +66,28 @@ export class MusicPlayer {
   /** Global mute mirrors ShowSettings.muted — silences music together with fireworks (R5). */
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    this.applyMasterGain();
+  }
+
+  /** Master volume in percent [0..100]; scales the master target (classic 1.0 at 100%) — feature 021 / R5 */
+  public setVolume(pct: number): void {
+    const clamped = Number.isFinite(pct)
+      ? Math.min(100, Math.max(0, Math.round(pct)))
+      : 100;
+    if (clamped === this.volumePct) return;
+    this.volumePct = clamped;
+    this.applyMasterGain();
+  }
+
+  private masterTarget(): number {
+    return this.muted ? 0 : this.volumePct / 100;
+  }
+
+  private applyMasterGain(): void {
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 1, now, 0.025);
+      this.masterGain.gain.setTargetAtTime(this.masterTarget(), now, 0.025);
     }
   }
 

@@ -40,6 +40,7 @@ const FORMAT_VERSION_V7 = 7;
 const FORMAT_VERSION_V8 = 8;
 const FORMAT_VERSION_V9 = 9;
 const FORMAT_VERSION_V10 = 10;
+const FORMAT_VERSION_V11 = 11;
 // v10 (feature 019 / T011): presentation flags appendix byte — bits 0x01/0x02,
 // reserved bits must be 0 on encode and are tolerated on decode.
 const PRESENTATION_FLAG_HIDE_ASCENT_VISUALS = 0x01;
@@ -678,6 +679,19 @@ export function encodeFwFile(
   }
   payload.writeUint8(presentationFlags);
 
+  // 9. Volume appendix (v11 appended — contracts/fw-format-v11.md): a single
+  // uint8 written AFTER the presentation flags byte, ALWAYS present in v11+
+  // (the version gate decides presence). Classic default (absent) is encoded
+  // as 100; out-of-range values are refused atomically at this edge.
+  const rawVolumePct = project.settings.volumePct;
+  assertData(
+    rawVolumePct === undefined ||
+      (Number.isInteger(rawVolumePct) &&
+        rawVolumePct >= SHOW_LIMITS.MIN_VOLUME_PCT &&
+        rawVolumePct <= SHOW_LIMITS.MAX_VOLUME_PCT)
+  );
+  payload.writeUint8(rawVolumePct ?? SHOW_LIMITS.DEFAULT_VOLUME_PCT);
+
   const payloadBytes = payload.toUint8Array();
   const totalBytes = HEADER_SIZE + payloadBytes.length + SENTINEL_SIZE;
   const out = new Uint8Array(totalBytes);
@@ -689,8 +703,8 @@ export function encodeFwFile(
   out[2] = MAGIC[2];
   out[3] = MAGIC[3];
 
-  // Header metadata bytes 4..11 — the writer always emits v10 (feature 019).
-  headerView.setUint16(4, FORMAT_VERSION_V10, true);
+  // Header metadata bytes 4..11 — the writer always emits v11 (feature 021).
+  headerView.setUint16(4, FORMAT_VERSION_V11, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -849,7 +863,8 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V7
     | typeof FORMAT_VERSION_V8
     | typeof FORMAT_VERSION_V9
-    | typeof FORMAT_VERSION_V10,
+    | typeof FORMAT_VERSION_V10
+    | typeof FORMAT_VERSION_V11,
   audioBlobsOut: Map<string, Uint8Array>
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
@@ -860,6 +875,7 @@ function decodePayloadV2OrHigher(
   const hasV8Fields = version >= FORMAT_VERSION_V8;
   const hasV9Fields = version >= FORMAT_VERSION_V9;
   const hasV10Fields = version >= FORMAT_VERSION_V10;
+  const hasV11Fields = version >= FORMAT_VERSION_V11;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -1263,6 +1279,15 @@ function decodePayloadV2OrHigher(
     muteLaunchAudio = (presentationFlags & PRESENTATION_FLAG_MUTE_LAUNCH_AUDIO) !== 0;
   }
 
+  // 9. Volume appendix (v11 — contracts/fw-format-v11.md): read the trailing
+  // uint8 only for v11+; values > 100 (corrupt/manual file) clamp defensively
+  // to 100 without a structural failure. A truncated byte fails via requireBytes.
+  let volumePct: number | undefined;
+  if (hasV11Fields) {
+    const rawVolume = reader.readUint8();
+    volumePct = Math.min(rawVolume, SHOW_LIMITS.MAX_VOLUME_PCT);
+  }
+
   // Must consume payload completely with zero trailing junk bytes
   assertData(reader.remaining() === 0);
 
@@ -1313,6 +1338,12 @@ function decodePayloadV2OrHigher(
         : {}),
       ...(hasV10Fields && muteLaunchAudio === true
         ? { muteLaunchAudio: true }
+        : {}),
+      // Feature 021 (v11): master volume — absent on legacy files; wire 100 is
+      // semantically identical to absent (classic default), so the field is only
+      // re-emitted for values below 100 (byte-stable round-trip).
+      ...(hasV11Fields && volumePct !== undefined && volumePct < SHOW_LIMITS.MAX_VOLUME_PCT
+        ? { volumePct }
         : {}),
     },
     layers,
@@ -1371,7 +1402,8 @@ export function decodeFwFileWithBlobs(buffer: ArrayBuffer): {
     version !== FORMAT_VERSION_V7 &&
     version !== FORMAT_VERSION_V8 &&
     version !== FORMAT_VERSION_V9 &&
-    version !== FORMAT_VERSION_V10
+    version !== FORMAT_VERSION_V10 &&
+    version !== FORMAT_VERSION_V11
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',

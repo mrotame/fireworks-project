@@ -1,4 +1,5 @@
 import { AudioCue, PlaybackState, ShowCue, ShowProject } from './ShowTypes';
+import { resolveCueTiming } from './FireworkTiming';
 
 export type PlaybackMode = 'preview' | 'play-show';
 
@@ -105,9 +106,44 @@ export function computeEffectiveEndSec(project: ShowProject): number {
   return end;
 }
 
+/**
+ * Visual tail of a single firework cue (feature 021 / R2): the same formula
+ * the engine uses in `seekShowToTime` to decide which cues overlap an instant
+ * (`FireworkEngine.ts:1008`) — `startTime + max(totalDurationSec + 2.0,
+ * ascentSec + 7.2)`. Keeps bar, scrub clamp and deterministic rebuild in sync.
+ */
+export function computeCueVisualEndSec(cue: ShowCue): number {
+  const resolved = resolveCueTiming(cue);
+  return (
+    cue.startTime +
+    Math.max(resolved.totalDurationSec + 2.0, resolved.ascentSec + 7.2)
+  );
+}
+
+/**
+ * Total displayed show duration (feature 021 / R2, Q9): max of the project
+ * timeline, the end of the last visible audio block and the visual tail of
+ * every visible firework cue. `LOOP_CLEAR_DELAY_SEC` NEVER enters (post-end
+ * waiting is not show time). Never negative.
+ */
+export function computeTotalShowDurationSec(project: ShowProject): number {
+  let total = Math.max(0, project.durationSec);
+  for (const cue of getVisibleAudioCues(project)) {
+    const cueEnd = audioCueEndSec(cue);
+    if (cueEnd > total) total = cueEnd;
+  }
+  for (const cue of getVisibleShowCues(project)) {
+    const visualEnd = computeCueVisualEndSec(cue);
+    if (visualEnd > total) total = visualEnd;
+  }
+  return total;
+}
+
 export class ShowPlayback {
   private state: PlaybackState = 'stopped';
   private mode: PlaybackMode | null = null;
+  /** Ephemeral transport memory (feature 021): phase frozen by pause(), restored by resume(). */
+  private pausedFromState: PlaybackState | null = null;
   private sortedCues: ShowCue[] = [];
   private sortedAudioCues: AudioCue[] = [];
   private activeAudioIds = new Set<string>();
@@ -230,6 +266,7 @@ export class ShowPlayback {
     this.previewOriginSec = effectiveStart;
     this.currentTimeSec = effectiveStart;
     this.clearDelaySec = 0;
+    this.pausedFromState = null;
     this.sortedCues = activeCues;
     this.sortedAudioCues = activeAudio;
     this.effectiveEndSec = this.computeEffectiveEndFromState();
@@ -261,6 +298,7 @@ export class ShowPlayback {
     this.previewOriginSec = 0;
     this.currentTimeSec = 0;
     this.clearDelaySec = 0;
+    this.pausedFromState = null;
     this.sortedCues = activeCues;
     this.sortedAudioCues = activeAudio;
     this.effectiveEndSec = this.computeEffectiveEndFromState();
@@ -276,13 +314,30 @@ export class ShowPlayback {
   }
 
   public pause(): void {
-    if (this.mode !== 'preview' || this.state !== 'playing') return;
-    this.stopAllAudioBlocks();
-    this.setState('paused');
+    if (this.state === 'paused') return;
+    if (this.mode === 'preview') {
+      if (this.state !== 'playing') return;
+      this.pausedFromState = 'playing';
+      this.stopAllAudioBlocks();
+      this.setState('paused');
+      return;
+    }
+    // Feature 021 / R1: play-show pause is mode-aware — it may freeze the
+    // countdown of waiting-clear / waiting-loop-delay too (pausedFromState).
+    if (
+      this.mode === 'play-show' &&
+      (this.state === 'playing' ||
+        this.state === 'waiting-clear' ||
+        this.state === 'waiting-loop-delay')
+    ) {
+      this.pausedFromState = this.state;
+      this.stopAllAudioBlocks();
+      this.setState('paused');
+    }
   }
 
   public resume(project?: ShowProject): void {
-    if (this.mode !== 'preview' || this.state !== 'paused') return;
+    if (this.state !== 'paused') return;
     if (project) {
       this.durationSec = project.durationSec;
       this.sortedCues = this.prepareSortedCues(project);
@@ -297,8 +352,78 @@ export class ShowPlayback {
       }
     }
     this.releaseWallClock();
+    if (this.mode === 'play-show') {
+      // Feature 021: restore the exact frozen phase (playing | waiting-*).
+      const restore = this.pausedFromState ?? 'playing';
+      this.pausedFromState = null;
+      this.setState(restore);
+      if (restore === 'playing') {
+        this.syncAudioBlocks(this.currentTimeSec);
+      }
+      return;
+    }
     this.setState('playing');
     this.syncAudioBlocks(this.currentTimeSec);
+  }
+
+  /**
+   * Mode-aware seek for Play Show transport (feature 021 / T004b): clamps to
+   * [0, computeTotalShowDurationSec], rebuilds nextCueIndex SILENTLY (cues
+   * before the target are consumed without firing — the sky rebuild happens in
+   * the wiring via engine.seekShowToTime) and stops audio blocks.
+   */
+  public seekShow(timeSec: number): void {
+    if (this.mode !== 'play-show') return;
+    const total = this.totalDurationFromState();
+    const clamped = Math.max(0, Math.min(Number.isFinite(timeSec) ? timeSec : 0, total));
+    this.currentTimeSec = clamped;
+    this.nextCueIndex = 0;
+    while (
+      this.nextCueIndex < this.sortedCues.length &&
+      this.sortedCues[this.nextCueIndex].startTime <= clamped + 1e-6
+    ) {
+      this.nextCueIndex++;
+    }
+    this.releaseWallClock();
+    this.stopAllAudioBlocks();
+    if (this.state === 'playing') {
+      this.syncAudioBlocks(clamped);
+    }
+    this.callbacks.onTimeUpdate?.(clamped);
+  }
+
+  /**
+   * Restart from 0.0s when Play/Space is pressed in finished-dark
+   * (feature 021 / T008, contract §Fim do show sem loop): rebuilds
+   * nextCueIndex and re-fires the timeline from the start; the wiring clears
+   * the sky via engine.seekShowToTime(0).
+   */
+  public restartFromStart(): void {
+    if (this.mode !== 'play-show' || this.state !== 'finished-dark') return;
+    this.pausedFromState = null;
+    this.currentTimeSec = 0;
+    this.nextCueIndex = 0;
+    this.clearDelaySec = 0;
+    this.activeAudioIds.clear();
+    this.releaseWallClock();
+    this.setState('playing');
+    this.fireDueCues();
+    this.syncAudioBlocks(0);
+    this.callbacks.onTimeUpdate?.(0);
+  }
+
+  /** Total displayed duration derived from the current playback state (R2). */
+  private totalDurationFromState(): number {
+    let total = Math.max(0, this.durationSec);
+    for (const cue of this.sortedAudioCues) {
+      const cueEnd = audioCueEndSec(cue);
+      if (cueEnd > total) total = cueEnd;
+    }
+    for (const cue of this.sortedCues) {
+      const visualEnd = computeCueVisualEndSec(cue);
+      if (visualEnd > total) total = visualEnd;
+    }
+    return total;
   }
 
   public seekPreview(timeSec: number, project?: ShowProject): void {
@@ -333,6 +458,7 @@ export class ShowPlayback {
     this.sortedAudioCues = [];
     this.nextCueIndex = 0;
     this.clearDelaySec = 0;
+    this.pausedFromState = null;
     this.mode = null;
     this.currentTimeSec = returnTime;
     this.setState('stopped');

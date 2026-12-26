@@ -61,6 +61,7 @@ import {
   ShowProject,
   ShowTrack,
   TimelineViewState,
+  sanitizeVolumePct,
 } from './ShowTypes';
 import {
   clampTrimSegment,
@@ -90,6 +91,8 @@ export interface UpdateSettingsPatch {
   hideAscentVisuals?: boolean;
   /** Toggle ascent/mortar audio muting (undefined = leave unchanged) — feature 019 */
   muteLaunchAudio?: boolean;
+  /** Master volume in integer percent [0, 100] (undefined = leave unchanged) — feature 021 */
+  volumePct?: number;
 }
 
 export type ShowStoreListener = (project: ShowProject, isDirty: boolean) => void;
@@ -364,6 +367,11 @@ export function cloneShowProject(project: ShowProject): ShowProject {
         : {}),
       ...(typeof project.settings.muteLaunchAudio === 'boolean'
         ? { muteLaunchAudio: project.settings.muteLaunchAudio }
+        : {}),
+      // Feature 021: master volume travels with the structural snapshot (undo/clone).
+      ...(project.settings.volumePct !== undefined &&
+      Number.isFinite(project.settings.volumePct)
+        ? { volumePct: sanitizeVolumePct(project.settings.volumePct) }
         : {}),
     },
     layers: project.layers.map((l) => ({
@@ -641,6 +649,15 @@ export class ShowStore {
         delete cloned.settings.burstDepthCm;
       }
     }
+    if (cloned.settings.volumePct !== undefined) {
+      if (Number.isFinite(cloned.settings.volumePct)) {
+        cloned.settings.volumePct = sanitizeVolumePct(
+          cloned.settings.volumePct
+        );
+      } else {
+        delete cloned.settings.volumePct;
+      }
+    }
     cloned.layers.forEach((layer) => {
       if (layer.launchDepthCm !== undefined) {
         if (Number.isFinite(layer.launchDepthCm)) {
@@ -849,6 +866,14 @@ export class ShowStore {
     ) {
       this.project.settings.muteLaunchAudio = patch.muteLaunchAudio;
       changed = true;
+    }
+    // Feature 021: master volume — integer clamp [0, 100] + strict equality.
+    if (patch.volumePct !== undefined && Number.isFinite(patch.volumePct)) {
+      const nextVolume = sanitizeVolumePct(patch.volumePct);
+      if (this.project.settings.volumePct !== nextVolume) {
+        this.project.settings.volumePct = nextVolume;
+        changed = true;
+      }
     }
     if (!changed) return;
     this.touch();

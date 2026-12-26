@@ -54,6 +54,8 @@ export class FireworkAudio implements FireworkAudioEvents {
   private readonly panSlots: PanSlot[] = [];
 
   private muted = false;
+  /** Master volume level in percent [0..100]; scales the master target (muted stays an orthogonal gate) — feature 021 */
+  private volumePct = 100;
   private lastCrossetteTime = 0;
   private lastCrackleTime = 0;
   // Music-sync cap (see clampAcousticDelay). null = authentic speed-of-sound delay.
@@ -78,10 +80,28 @@ export class FireworkAudio implements FireworkAudioEvents {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    this.applyMasterGain();
+  }
+
+  /** Master volume in percent [0..100]; scales the master target (classic 0.85 at 100%) — feature 021 / R5 */
+  public setVolume(pct: number): void {
+    const clamped = Number.isFinite(pct)
+      ? Math.min(100, Math.max(0, Math.round(pct)))
+      : 100;
+    if (clamped === this.volumePct) return;
+    this.volumePct = clamped;
+    this.applyMasterGain();
+  }
+
+  private masterTarget(): number {
+    return this.muted ? 0 : (0.85 * this.volumePct) / 100;
+  }
+
+  private applyMasterGain(): void {
     if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.85, now, 0.025);
+      this.masterGain.gain.setTargetAtTime(this.masterTarget(), now, 0.025);
     }
   }
 
@@ -116,7 +136,7 @@ export class FireworkAudio implements FireworkAudioEvents {
     compressor.release.value = 0.18;
 
     const masterGain = ctx.createGain();
-    masterGain.gain.value = this.muted ? 0 : 0.85;
+    masterGain.gain.value = this.masterTarget();
 
     const dryBus = ctx.createGain();
     dryBus.gain.value = 0.82;

@@ -13,6 +13,10 @@ export interface TopBarCallbacks {
   onPlayShow(): void;
   onToggleLoop(enabled: boolean): void;
   onToggleMute(): boolean;
+  /** Feature 021 / T010 — dropdown de volume (arrasto 0..100%).
+   * Durante o arrasto: preview ao vivo (`commit=false`, sem store). No
+   * pointerdown/release: commit (UMA entrada de undo + dirty no store). */
+  onVolumeChange(pct: number, commit: boolean): void;
   onSelectScenario(scenario: ScenarioId): void;
   onToggleCameraMode(active: boolean): void;
   onResetCamera(): void;
@@ -62,6 +66,15 @@ export class TopBar {
   private playShowBtn!: HTMLButtonElement;
   private loopBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
+  // Feature 021 / T010 — volume dropdown on the mute button (hover reveal).
+  private volumeWrap!: HTMLDivElement;
+  private volumePopover!: HTMLDivElement;
+  private volumePopValue!: HTMLSpanElement;
+  private volumePopTrack!: HTMLDivElement;
+  private volumePopFill!: HTMLDivElement;
+  private volumePopThumb!: HTMLDivElement;
+  private volumePopoverOpen = false;
+  private volumeHideTimer = 0;
   private fileInput!: HTMLInputElement;
 
   private scenarioBtn!: HTMLButtonElement;
@@ -205,25 +218,35 @@ export class TopBar {
             <span id="tb-time-tot" class="tb-time-tot">00:30.0</span>
           </span>
 
-          <button
-            id="tb-mute-btn"
-            class="tb-icon-flat"
-            type="button"
-            title="Alternar áudio (M)"
-            aria-label="Alternar áudio"
-            aria-pressed="false"
-          >
-            <svg class="tb-ico icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
-              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
-              <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
-            </svg>
-            <svg class="tb-ico icon-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
-              <line x1="23" y1="9" x2="17" y2="15"/>
-              <line x1="17" y1="9" x2="23" y2="15"/>
-            </svg>
-          </button>
+          <div class="tb-mute-wrap" id="tb-mute-wrap">
+            <button
+              id="tb-mute-btn"
+              class="tb-icon-flat"
+              type="button"
+              title="Alternar áudio (M) — passe o mouse para ajustar o volume"
+              aria-label="Alternar áudio"
+              aria-pressed="false"
+              aria-haspopup="slider"
+            >
+              <svg class="tb-ico icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+              </svg>
+              <svg class="tb-ico icon-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                <line x1="23" y1="9" x2="17" y2="15"/>
+                <line x1="17" y1="9" x2="23" y2="15"/>
+              </svg>
+            </button>
+            <div id="volume-popover" class="volume-popover" role="slider" aria-label="Volume do show" aria-orientation="vertical" aria-valuemin="0" aria-valuemax="100" hidden>
+              <span id="volume-pop-value" class="volume-pop-value">100%</span>
+              <div id="volume-pop-track" class="volume-pop-track">
+                <div id="volume-pop-fill" class="volume-pop-fill"></div>
+                <div id="volume-pop-thumb" class="volume-pop-thumb"></div>
+              </div>
+            </div>
+          </div>
         </div>
 
         <span class="tb-sep" aria-hidden="true"></span>
@@ -517,6 +540,12 @@ export class TopBar {
     this.playShowBtn = document.getElementById('tb-playshow-btn') as HTMLButtonElement;
     this.loopBtn = document.getElementById('tb-loop-btn') as HTMLButtonElement;
     this.muteBtn = document.getElementById('tb-mute-btn') as HTMLButtonElement;
+    this.volumeWrap = document.getElementById('tb-mute-wrap') as HTMLDivElement;
+    this.volumePopover = document.getElementById('volume-popover') as HTMLDivElement;
+    this.volumePopValue = document.getElementById('volume-pop-value') as HTMLSpanElement;
+    this.volumePopTrack = document.getElementById('volume-pop-track') as HTMLDivElement;
+    this.volumePopFill = document.getElementById('volume-pop-fill') as HTMLDivElement;
+    this.volumePopThumb = document.getElementById('volume-pop-thumb') as HTMLDivElement;
     this.fileInput = document.getElementById('tb-file-input') as HTMLInputElement;
 
     this.scenarioBtn = document.getElementById('tb-scenario-btn') as HTMLButtonElement;
@@ -600,6 +629,79 @@ export class TopBar {
       const muted = this.callbacks.onToggleMute();
       this.setMuted(muted);
     });
+
+    // Feature 021 / T010 (Q2): hover no botão abre o dropdown de volume com
+    // grace period; o CLIQUE do botão continua sendo o toggle de mudo.
+    this.volumeWrap.addEventListener('mouseenter', () => {
+      window.clearTimeout(this.volumeHideTimer);
+      this.setVolumePopoverOpen(true);
+    });
+    this.volumeWrap.addEventListener('mouseleave', () => {
+      window.clearTimeout(this.volumeHideTimer);
+      this.volumeHideTimer = window.setTimeout(
+        () => this.setVolumePopoverOpen(false),
+        220
+      );
+    });
+    this.volumePopover.addEventListener('mouseenter', () => {
+      window.clearTimeout(this.volumeHideTimer);
+    });
+    this.volumePopover.addEventListener('mouseleave', () => {
+      this.volumeHideTimer = window.setTimeout(
+        () => this.setVolumePopoverOpen(false),
+        220
+      );
+    });
+
+    // Arrasto vertical no trilho: 0% embaixo, 100% em cima. Preview ao vivo
+    // durante o movimento (pinta local + consumidores de áudio sem store);
+    // commit único no pointerdown/release.
+    const applyVolumeFromPointer = (clientY: number, commit: boolean): void => {
+      const rect = this.volumePopTrack.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const ratio = 1 - Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+      const pct = Math.round(ratio * 100);
+      this.setVolume(pct); // espelho local imediato (lisura do drag)
+      this.callbacks.onVolumeChange(pct, commit);
+    };
+    let volumeDragging = false;
+    let lastDragPct = -1;
+    this.volumePopTrack.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      volumeDragging = true;
+      this.volumePopTrack.setPointerCapture(e.pointerId);
+      applyVolumeFromPointer(e.clientY, false);
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    this.volumePopTrack.addEventListener('pointermove', (e) => {
+      if (!volumeDragging) return;
+      const rect = this.volumePopTrack.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const ratio = 1 - Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+      lastDragPct = Math.round(ratio * 100);
+      this.setVolume(lastDragPct);
+      this.callbacks.onVolumeChange(lastDragPct, false);
+      e.stopPropagation();
+    });
+    const endVolumeDrag = (e: PointerEvent): void => {
+      if (!volumeDragging) return;
+      volumeDragging = false;
+      if (this.volumePopTrack.hasPointerCapture(e.pointerId)) {
+        this.volumePopTrack.releasePointerCapture(e.pointerId);
+      }
+      // Commit final do gesto (clique simples = down+up no mesmo ponto).
+      const rect = this.volumePopTrack.getBoundingClientRect();
+      if (rect.height > 0) {
+        const ratio = 1 - Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+        this.callbacks.onVolumeChange(Math.round(ratio * 100), true);
+      } else if (lastDragPct >= 0) {
+        this.callbacks.onVolumeChange(lastDragPct, true);
+      }
+      lastDragPct = -1;
+    };
+    this.volumePopTrack.addEventListener('pointerup', endVolumeDrag);
+    this.volumePopTrack.addEventListener('pointercancel', endVolumeDrag);
 
     this.scenarioBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -884,6 +986,33 @@ export class TopBar {
     if (this.scenarioMenuOpen) this.setScenarioMenuOpen(false);
     if (this.popoverOpen) this.setMcpPopoverOpen(false);
     if (this.heatmapPanelOpen) this.setHeatmapPanelOpen(false);
+    this.setVolumePopoverOpen(false);
+  }
+
+  /** Feature 021 / T010 — exclusão mútua com os demais popovers. */
+  public setVolumePopoverOpen(open: boolean): void {
+    if (open) {
+      if (this.popoverOpen) this.setMcpPopoverOpen(false);
+      if (this.scenarioMenuOpen) this.setScenarioMenuOpen(false);
+      if (this.fileMenuOpen) this.setFileMenuOpen(false);
+      if (this.heatmapPanelOpen) this.setHeatmapPanelOpen(false);
+    }
+    this.volumePopoverOpen = open;
+    this.volumePopover.hidden = !open;
+    this.muteBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  public isVolumePopoverOpen(): boolean {
+    return this.volumePopoverOpen;
+  }
+
+  /** Espelha settings.volumePct no dropdown (Q6: nunca sobrescreve o nível salvo). */
+  public setVolume(pct: number): void {
+    const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+    this.volumePopValue.textContent = `${clamped}%`;
+    this.volumePopFill.style.height = `${clamped}%`;
+    this.volumePopThumb.style.bottom = `calc(${clamped}% - 5px)`;
+    this.volumePopover.setAttribute('aria-valuenow', String(clamped));
   }
 
   private focusScenarioOptionByIndex(idx: number): void {

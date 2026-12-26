@@ -5327,3 +5327,372 @@ body.audio-asset-dragging * {
 .ltb-kind-menu {
   min-width: 168px;
 }
+
+/* =========================================================================
+   Feature 021 — Play Show transport dock (PlayShowBar, T006/T011b): generous
+   floating Obsidian Smoked Glass surface pinned to the bottom edge; revealed by
+   hover near the edge / keyboard focus with a soft slide-up reveal, stays
+   visible while hovered or dragging. Progress rail ABOVE the controls; 3-zone
+   layout [time] [−10 · ▶/❚❚ · +10] [volume/status]; crisp SVG icons only.
+   Mounted on <body>, never inside #app (HUD hide rules are #app-scoped).
+   ========================================================================= */
+
+.playshow-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(860px, calc(100vw - 48px));
+  padding: 14px 22px 16px;
+  border-radius: 20px;
+  background: rgba(13, 15, 21, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-top-color: rgba(255, 255, 255, 0.18); /* rim light superior */
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.55),
+    0 2px 10px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  color: var(--text-primary, #eef0f4);
+  opacity: 1;
+  transition:
+    opacity 0.28s ease,
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.playshow-bar-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(18px); /* deslizamento da borda (Lucid dock) */
+}
+
+/* ---- Zona de controles: grid 3 zonas [tempo] [transporte] [volume/status] ---- */
+.playshow-bar-controls {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+}
+
+.playshow-bar-transport {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+/* Botões circulares; o principal (Play/Pause) em âmbar dourado. */
+.playshow-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary, #eef0f4);
+  cursor: pointer;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    transform 0.1s ease;
+}
+
+.playshow-bar-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.playshow-bar-btn:active {
+  transform: scale(0.94);
+}
+
+.playshow-bar-btn:focus-visible {
+  outline: 2px solid #f0a429;
+  outline-offset: 2px;
+}
+
+.playshow-bar-side-btn {
+  width: 40px;
+  height: 40px;
+}
+
+.playshow-bar-main-btn {
+  width: 52px;
+  height: 52px;
+  background: #f0a429;
+  border-color: rgba(240, 164, 41, 0.6);
+  color: #16120a;
+  box-shadow: 0 4px 16px rgba(240, 164, 41, 0.35);
+}
+
+.playshow-bar-main-btn:hover {
+  background: #f7b545;
+}
+
+.psb-ico {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.playshow-bar-main-btn .psb-ico {
+  width: 24px;
+  height: 24px;
+  fill: currentColor;
+  stroke: none;
+}
+
+/* ---- Tempo (algarismos tabulares; decorrido em destaque) ---- */
+.playshow-bar-time {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.playshow-bar-time-cur {
+  color: var(--text-primary, #eef0f4);
+  font-weight: 600;
+}
+
+.playshow-bar-time-total {
+  color: var(--text-secondary, rgba(238, 240, 244, 0.6));
+}
+
+.playshow-bar-sep {
+  opacity: 0.5;
+}
+
+.playshow-bar-status {
+  font-size: 11px;
+  color: var(--text-secondary, rgba(238, 240, 244, 0.6));
+  white-space: nowrap;
+}
+
+/* ---- Zona de volume: megafone SVG + barra arrastável 0..100% ----
+   Hit area alta (~22px) com trilho visual fino centralizado — mesmo padrão
+   do .playshow-bar-rail, para o alvo de clique/ponteiro ser preciso. */
+.playshow-bar-volume {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.playshow-bar-vol-track {
+  position: relative;
+  width: 132px;
+  height: 22px; /* alvo de ponteiro generoso */
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.playshow-bar-vol-rail {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+  transition: height 0.12s ease;
+}
+
+.playshow-bar-vol-track:hover .playshow-bar-vol-rail {
+  height: 7px;
+}
+
+.playshow-bar-vol-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 100%;
+  border-radius: inherit;
+  background: #f0a429;
+}
+
+/* ---- Linha de progresso ACIMA dos controles (rail espessa no hover/scrub) ---- */
+.playshow-bar-rail {
+  position: relative;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.playshow-bar-rail::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+  transition: height 0.12s ease;
+}
+
+.playshow-bar-rail:hover::before,
+.playshow-bar-rail-scrubbing.playshow-bar-rail::before {
+  height: 7px;
+}
+
+.playshow-bar-progress-fill {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: #f0a429;
+  width: 0%;
+  transition: width 0.12s linear;
+}
+
+.playshow-bar-rail:hover .playshow-bar-progress-fill,
+.playshow-bar-rail-scrubbing .playshow-bar-progress-fill {
+  height: 7px;
+}
+
+.playshow-bar.playshow-bar-scrubbing .playshow-bar-progress-fill {
+  transition: none;
+}
+
+/* Thumb circular com halo âmbar. */
+.playshow-bar-thumb {
+  position: absolute;
+  top: 50%;
+  left: 0%;
+  width: 12px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #f6f7f9;
+  border: 2px solid #f0a429;
+  box-shadow: 0 0 8px rgba(240, 164, 41, 0.55);
+  pointer-events: none;
+}
+
+/* Prévia de hover + tooltip flutuante M:SS acompanhando o cursor. */
+.playshow-bar-hover-preview {
+  position: absolute;
+  top: 50%;
+  width: 3px;
+  height: 12px;
+  transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+}
+
+.playshow-bar-tooltip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(13, 15, 21, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-primary, #eef0f4);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Adaptação responsiva para viewports estreitos (FR-010). */
+@media (max-width: 640px) {
+  .playshow-bar {
+    width: calc(100vw - 24px);
+    bottom: 12px;
+    padding: 10px 14px 12px;
+    gap: 8px;
+    border-radius: 16px;
+  }
+
+  .playshow-bar-controls {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    gap: 8px;
+  }
+
+  .playshow-bar-volume {
+    justify-content: center;
+  }
+}
+
+/* =========================================================================
+   Feature 021 / T010 — volume dropdown no botão mudo da TopBar (Planejador):
+   abre por hover com grace, controlador vertical arrastável 0–100%.
+   ========================================================================= */
+
+.tb-mute-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.volume-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-control, 10px);
+  background: var(--surface-glass-heavy, rgba(14, 16, 22, 0.78));
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.12));
+  box-shadow: var(--shadow-popover, 0 8px 28px rgba(0, 0, 0, 0.45));
+  backdrop-filter: var(--glass-blur-heavy, blur(16px) saturate(140%));
+  -webkit-backdrop-filter: var(--glass-blur-heavy, blur(16px) saturate(140%));
+}
+
+.volume-pop-value {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary, rgba(238, 240, 244, 0.72));
+}
+
+.volume-pop-track {
+  position: relative;
+  width: 6px;
+  height: 132px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.volume-pop-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-amber, #f0a429);
+}
+
+.volume-pop-thumb {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - 5px);
+  width: 12px;
+  height: 12px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: var(--text-primary, #eef0f4);
+  border: 2px solid var(--accent-amber, #f0a429);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}

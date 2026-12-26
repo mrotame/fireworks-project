@@ -330,6 +330,9 @@ export function inspectShow(
       // Feature 019 (T013/R5) — inspect reports EFFECTIVE states (undefined ⇒ false).
       hideAscentVisuals: project.settings.hideAscentVisuals === true,
       muteLaunchAudio: project.settings.muteLaunchAudio === true,
+      // Feature 021 / T012 — volumePct is ALWAYS reported (undefined ⇒ 100).
+      volumePct:
+        project.settings.volumePct ?? SHOW_LIMITS.DEFAULT_VOLUME_PCT,
     },
     cameraView: resolveCameraView(
       project.settings.camera,
