@@ -259,7 +259,7 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
     vec3 mistCol = coastalSeaMist(dir, elev);
     col += mistCol;
 
-    if (elev > 0.036) return col;
+    if (elev > 0.072) return col;
 
     float az = atan(dir.x, -dir.z);
     float landH = evalCoastlineElevation(az);
@@ -299,10 +299,11 @@ export const BEACH_SKY_FRAGMENT_SHADER = /* glsl */ `
 
     // 2. Slow-sweeping coastal lighthouse perched on the rocky tip of the left headland
     float dLh = length(vec2(az - LH_AZ, elev - 0.0138));
-    if (dLh < 0.028) {
+    if (dLh < 0.055) {
       float lhP = lighthousePulse(uScenarioTime);
       float core = smoothstep(0.00175, 0.0003, dLh);
-      float halo = exp(-dLh * 135.0) * (0.018 + 0.14 * lhP);
+      float haloFade = smoothstep(0.055, 0.030, dLh);
+      float halo = exp(-dLh * 135.0) * haloFade * (0.018 + 0.14 * lhP);
       vec3 lhTint = vec3(0.95, 0.88, 0.70);
       col += lhTint * (core * (0.08 + 0.56 * lhP) + halo);
     }
