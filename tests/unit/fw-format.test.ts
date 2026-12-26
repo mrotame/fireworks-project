@@ -168,7 +168,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     const headerView = new DataView(buf);
 
     expect(String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3])).toBe('PYFW');
-    expect(headerView.getUint16(4, true)).toBe(9);
+    expect(headerView.getUint16(4, true)).toBe(10);
     const n = bytes.length;
     expect(
       String.fromCharCode(bytes[n - 4], bytes[n - 3], bytes[n - 2], bytes[n - 1])
@@ -220,7 +220,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
 
     // Re-saving upgrades cleanly to v8
     const reEncoded = encodeFwFile(decoded);
-    expect(new DataView(reEncoded).getUint16(4, true)).toBe(9);
+    expect(new DataView(reEncoded).getUint16(4, true)).toBe(10);
     expect(decodeFwFile(reEncoded)).toEqual(decoded);
   });
 
@@ -308,7 +308,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     p.cues[3].swayIntensity = 1;
 
     const encoded = encodeFwFile(p);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(10);
     const decoded = decodeFwFile(encoded);
 
     expect(decoded.cues[2].launchX).toBe(0.22);
@@ -351,7 +351,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     };
 
     const encodedBeach = encodeFwFile(beachShow);
-    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(9);
+    expect(new DataView(encodedBeach).getUint16(4, true)).toBe(10);
     const decodedBeach = decodeFwFile(encodedBeach);
     expect(decodedBeach).toEqual(beachShow);
     expect(decodedBeach.settings.scenario).toBe('night-beach');
@@ -508,7 +508,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     delete show.layers[1].launchDepthCm;
 
     const encoded = encodeFwFile(show);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(10);
     const decoded = decodeFwFile(encoded);
     expect(decoded).toEqual(show);
     expect(decoded.settings.launchDepthCm).toBe(1850.5);
@@ -610,7 +610,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     expect(decodedV5.settings.scenario).toBe('night-beach');
     expect(decodedV5.settings.launchDepthCm).toBeUndefined();
     expect(decodedV5.layers[0].launchDepthCm).toBeUndefined();
-    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(9);
+    expect(new DataView(encodeFwFile(decodedV5)).getUint16(4, true)).toBe(10);
 
     // v5 with reserved settings bit 0x20 rejected as INVALID_DATA
     try {
@@ -780,8 +780,8 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
       // '' selection decodes to an empty list (no selection).
       expect(noSel.view.selectedCueIds).toEqual([]);
 
-      // Re-saving upgrades the legacy file cleanly to v8.
-      expect(new DataView(encodeFwFile(withSel)).getUint16(4, true)).toBe(9);
+      // Re-saving upgrades the legacy file cleanly to v10.
+      expect(new DataView(encodeFwFile(withSel)).getUint16(4, true)).toBe(10);
       expect(decodeFwFile(encodeFwFile(withSel))).toEqual(withSel);
     }
   });
@@ -793,7 +793,7 @@ describe('FwFormat (.fw binary v2 + v1 backwards compatibility)', () => {
     show.view.selectedCueIds = ['cue-3', 'cue-1'];
 
     const buf = encodeFwFile(show);
-    expect(new DataView(buf).getUint16(4, true)).toBe(9);
+    expect(new DataView(buf).getUint16(4, true)).toBe(10);
     const decoded = decodeFwFile(buf);
     expect(decoded.view.activeLayerId).toBe('layer-2');
     expect(decoded.view.selectedCueIds).toEqual(['cue-3', 'cue-1']);
@@ -877,7 +877,7 @@ describe('FwFormat v8 — audio layers, assets and blocks (feature 014 / T024)',
     const blobs = new Map<string, Uint8Array>([['blob-1', rawBytes]]);
 
     const encoded = encodeFwFile(project, blobs);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(10);
 
     const { project: decoded, audioBlobs } = decodeFwFileWithBlobs(encoded);
     const decodedAudioLayer = decoded.layers.find((l) => l.id === 'layer-audio');
@@ -1051,7 +1051,7 @@ describe('FwFormat v9 — profundidade de explosão e escala (feature 015 / T021
     // cue-3 intentionally keeps the field absent (=> 100%)
 
     const encoded = encodeFwFile(show);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(10);
     const decoded = decodeFwFile(encoded);
     expect(decoded).toEqual(show);
     expect(decoded.settings.burstDepthCm).toBe(1850.5);
@@ -1078,7 +1078,7 @@ describe('FwFormat v9 — profundidade de explosão e escala (feature 015 / T021
     for (const c of clean.cues) delete c.explosionScalePct;
 
     const encoded = encodeFwFile(clean);
-    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(10);
     const decoded = decodeFwFile(encoded);
     expect(decoded.settings.burstDepthCm).toBeUndefined();
     expect(decoded.layers.every((l) => l.burstDepthCm === undefined)).toBe(true);
@@ -1255,7 +1255,7 @@ describe('FwFormat 016 — contêiner leve (.fw) e completo (.fwc) (T004)', () =
   it('round-trip LEVE: encode sem blobs grava metadados intactos com byteLength = 0 por item', () => {
     const project = makeAudioProject();
     const encoded = encodeFwFile(project); // SEM o mapa de blobs ⇒ .fw leve
-    expect(new DataView(encoded).getUint16(4, true)).toBe(9);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(10);
 
     const { project: decoded, audioBlobs } = decodeFwFileWithBlobs(encoded);
     // Tabela de assets preservada integralmente (id/name/format/durationSec).
@@ -1315,5 +1315,146 @@ describe('FwFormat 016 — contêiner leve (.fw) e completo (.fwc) (T004)', () =
     );
     expect(audioBlobs.get(decoded.audioAssets![0].blobId)).toEqual(rawA);
     expect(audioBlobs.get(decoded.audioAssets![1].blobId)!.byteLength).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Feature 019 (T010) — .fw v10: byte de apresentação de subida (apêndice pós-Audio Cues)
+// Contract: specs/019-invisible-rockets/contracts/fw-format-v10.md §2–§5
+// ---------------------------------------------------------------------------
+
+describe('FwFormat v10 — apresentação de ascensão (feature 019 / T010)', () => {
+  /**
+   * Handcrafts a minimal valid payload for versions 2..10 following the existing
+   * builders' field order; `presentationByte !== null` appends the v10 appendix
+   * byte AFTER the empty audio tables (contract §2).
+   */
+  function buildAscentBuffer(
+    version: number,
+    presentationByte: number | null
+  ): ArrayBuffer {
+    const enc = new TextEncoder();
+    const chunks: number[] = [];
+    const u8 = (v: number) => chunks.push(v & 0xff);
+    const u16 = (v: number) => chunks.push(v & 0xff, (v >>> 8) & 0xff);
+    const u32 = (v: number) =>
+      chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+    const f64 = (v: number) => {
+      const tmp = new ArrayBuffer(8);
+      new DataView(tmp).setFloat64(0, v, true);
+      chunks.push(...new Uint8Array(tmp));
+    };
+    const str = (s: string) => {
+      const b = enc.encode(s);
+      u16(b.length);
+      chunks.push(...b);
+    };
+
+    // 1. Metadata
+    str(`Show v${version}`);
+    str('2026-12-26T00:00:00.000Z');
+    str('2026-12-26T00:00:00.000Z');
+    f64(30);
+    // 2. Settings & view (v7+ layout; scenario byte from v5)
+    u8(0x08); // snap
+    f64(0);
+    f64(64);
+    u16(256);
+    if (version >= 7) {
+      str('layer-1'); // activeLayerId
+      u16(0); // selectedCount
+    } else {
+      str(''); // legacy single selection slot
+    }
+    if (version >= 5) u8(0); // scenarioCode = black
+    // 3. Layers
+    u16(1);
+    str('layer-1');
+    str('Camada 1');
+    u8(0x02); // visible
+    // 4. Tracks
+    u16(1);
+    str('track-1');
+    u16(0);
+    str('Faixa 1');
+    // 5. Cues: none
+    u32(0);
+    // 6/7. Empty audio tables (v8+)
+    if (version >= 8) {
+      u32(0);
+      u32(0);
+    }
+    // v10 appendix (§2): presentation flags byte
+    if (version >= 10 && presentationByte !== null) u8(presentationByte);
+
+    const payload = new Uint8Array(chunks);
+    const out = new Uint8Array(16 + payload.length + 4);
+    out.set([0x50, 0x59, 0x46, 0x57], 0);
+    const hv = new DataView(out.buffer);
+    hv.setUint16(4, version, true);
+    hv.setUint16(6, 0, true);
+    hv.setUint32(8, payload.length, true);
+    out.set(payload, 16);
+    hv.setUint32(
+      12,
+      computeCrc32([out.subarray(4, 12), out.subarray(16, 16 + payload.length)]),
+      true
+    );
+    out.set([0x46, 0x57, 0x45, 0x4e], 16 + payload.length);
+    return out.buffer;
+  }
+
+  it('round-trips v10 presentation flags independently for each combination', () => {
+    const combos: Array<[boolean | undefined, boolean | undefined]> = [
+      [true, undefined],
+      [undefined, true],
+      [true, true],
+    ];
+    for (const [hide, mute] of combos) {
+      const show = makeRichV2Project();
+      if (hide !== undefined) show.settings.hideAscentVisuals = hide;
+      if (mute !== undefined) show.settings.muteLaunchAudio = mute;
+      const encoded = encodeFwFile(show);
+      expect(new DataView(encoded).getUint16(4, true)).toBe(10);
+      const decoded = decodeFwFile(encoded);
+      expect(decoded.settings.hideAscentVisuals).toBe(hide === true ? true : undefined);
+      expect(decoded.settings.muteLaunchAudio).toBe(mute === true ? true : undefined);
+    }
+  });
+
+  it('classic show on v10 encodes/decodes with both options absent', () => {
+    const show = makeRichV2Project();
+    delete show.settings.hideAscentVisuals;
+    delete show.settings.muteLaunchAudio;
+    const encoded = encodeFwFile(show);
+    expect(new DataView(encoded).getUint16(4, true)).toBe(10);
+    const decoded = decodeFwFile(encoded);
+    expect(decoded.settings.hideAscentVisuals).toBeUndefined();
+    expect(decoded.settings.muteLaunchAudio).toBeUndefined();
+    expect(decoded).toEqual(show);
+  });
+
+  it('legacy synthetic v2–v9 buffers decode cleanly with both options undefined (matrix intact)', () => {
+    for (const version of [2, 3, 4, 5, 6, 7, 8, 9]) {
+      const decoded = decodeFwFile(buildAscentBuffer(version, null));
+      expect(decoded.settings.hideAscentVisuals).toBeUndefined();
+      expect(decoded.settings.muteLaunchAudio).toBeUndefined();
+    }
+    // And the legacy v1 buffer keeps decoding cleanly (existing matrix untouched).
+    const v1 = decodeFwFile(buildLegacyV1Buffer());
+    expect(v1.settings.hideAscentVisuals).toBeUndefined();
+    expect(v1.settings.muteLaunchAudio).toBeUndefined();
+  });
+
+  it('v10 with truncated presentation byte fails structurally', () => {
+    // Version 10 declared WITHOUT the appendix byte: the reader must fail on a
+    // structural error (never a silent fallback).
+    expect(() => decodeFwFile(buildAscentBuffer(10, null))).toThrow(FwFileError);
+  });
+
+  it('v10 with both bits set restores the flags; reserved unknown bits tolerated', () => {
+    const decoded = decodeFwFile(buildAscentBuffer(10, 0x01 | 0x02 | 0x80));
+    expect(decoded.settings.hideAscentVisuals).toBe(true);
+    expect(decoded.settings.muteLaunchAudio).toBe(true);
   });
 });

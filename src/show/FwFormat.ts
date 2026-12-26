@@ -39,6 +39,11 @@ const FORMAT_VERSION_V6 = 6;
 const FORMAT_VERSION_V7 = 7;
 const FORMAT_VERSION_V8 = 8;
 const FORMAT_VERSION_V9 = 9;
+const FORMAT_VERSION_V10 = 10;
+// v10 (feature 019 / T011): presentation flags appendix byte — bits 0x01/0x02,
+// reserved bits must be 0 on encode and are tolerated on decode.
+const PRESENTATION_FLAG_HIDE_ASCENT_VISUALS = 0x01;
+const PRESENTATION_FLAG_MUTE_LAUNCH_AUDIO = 0x02;
 const AUDIO_FORMAT_ORDER: readonly AudioFormatId[] = ['mp3', 'wav', 'ogg', 'm4a', 'flac'];
 const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
@@ -661,6 +666,18 @@ export function encodeFwFile(
     payload.writeFloat64(acue.trimEndSec);
   }
 
+  // 8. Presentation flags appendix (v10 appended — contracts/fw-format-v10.md §2):
+  // a single uint8 written AFTER the Audio Cues table; non-boolean values are
+  // sanitized to false at the domain edge, reserved bits stay 0.
+  let presentationFlags = 0;
+  if (project.settings.hideAscentVisuals === true) {
+    presentationFlags |= PRESENTATION_FLAG_HIDE_ASCENT_VISUALS;
+  }
+  if (project.settings.muteLaunchAudio === true) {
+    presentationFlags |= PRESENTATION_FLAG_MUTE_LAUNCH_AUDIO;
+  }
+  payload.writeUint8(presentationFlags);
+
   const payloadBytes = payload.toUint8Array();
   const totalBytes = HEADER_SIZE + payloadBytes.length + SENTINEL_SIZE;
   const out = new Uint8Array(totalBytes);
@@ -672,8 +689,8 @@ export function encodeFwFile(
   out[2] = MAGIC[2];
   out[3] = MAGIC[3];
 
-  // Header metadata bytes 4..11 — the writer always emits v9 (feature 015).
-  headerView.setUint16(4, FORMAT_VERSION_V9, true);
+  // Header metadata bytes 4..11 — the writer always emits v10 (feature 019).
+  headerView.setUint16(4, FORMAT_VERSION_V10, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -831,7 +848,8 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V6
     | typeof FORMAT_VERSION_V7
     | typeof FORMAT_VERSION_V8
-    | typeof FORMAT_VERSION_V9,
+    | typeof FORMAT_VERSION_V9
+    | typeof FORMAT_VERSION_V10,
   audioBlobsOut: Map<string, Uint8Array>
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
@@ -841,6 +859,7 @@ function decodePayloadV2OrHigher(
   const hasV7Fields = version >= FORMAT_VERSION_V7;
   const hasV8Fields = version >= FORMAT_VERSION_V8;
   const hasV9Fields = version >= FORMAT_VERSION_V9;
+  const hasV10Fields = version >= FORMAT_VERSION_V10;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -1233,6 +1252,17 @@ function decodePayloadV2OrHigher(
     if (decodedAudioCues.length > 0) audioCues = decodedAudioCues;
   }
 
+  // 8. Presentation flags appendix (v10 — contracts/fw-format-v10.md §3): read
+  // the trailing uint8 only for v10+; reserved bits (3..7) are tolerated on
+  // decode per contract. A truncated byte fails structurally via requireBytes.
+  let hideAscentVisuals: boolean | undefined;
+  let muteLaunchAudio: boolean | undefined;
+  if (hasV10Fields) {
+    const presentationFlags = reader.readUint8();
+    hideAscentVisuals = (presentationFlags & PRESENTATION_FLAG_HIDE_ASCENT_VISUALS) !== 0;
+    muteLaunchAudio = (presentationFlags & PRESENTATION_FLAG_MUTE_LAUNCH_AUDIO) !== 0;
+  }
+
   // Must consume payload completely with zero trailing junk bytes
   assertData(reader.remaining() === 0);
 
@@ -1276,6 +1306,13 @@ function decodePayloadV2OrHigher(
         : {}),
       ...(projectBurstDepthCm !== undefined
         ? { burstDepthCm: projectBurstDepthCm }
+        : {}),
+      // Feature 019 (v10): ascent presentation flags — absent on legacy files.
+      ...(hasV10Fields && hideAscentVisuals === true
+        ? { hideAscentVisuals: true }
+        : {}),
+      ...(hasV10Fields && muteLaunchAudio === true
+        ? { muteLaunchAudio: true }
         : {}),
     },
     layers,
@@ -1333,7 +1370,8 @@ export function decodeFwFileWithBlobs(buffer: ArrayBuffer): {
     version !== FORMAT_VERSION_V6 &&
     version !== FORMAT_VERSION_V7 &&
     version !== FORMAT_VERSION_V8 &&
-    version !== FORMAT_VERSION_V9
+    version !== FORMAT_VERSION_V9 &&
+    version !== FORMAT_VERSION_V10
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',

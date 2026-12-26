@@ -66,8 +66,8 @@
 
 **Independent Test**: quickstart §6 — ativar ambas, salvar `.fw`, reabrir: ambas ativas e independentes; `.fw` legado abre com opções desativadas.
 
-- [ ] T010 [P] [US2] RED — estender `tests/unit/fw-format.test.ts` conforme `contracts/fw-format-v10.md` §5: round-trip v10 para `{true,false}`, `{false,true}`, `{true,true}`; show clássico em v10 ⇒ ambas ausentes no decode; buffers legados sintéticos v1–v9 (builders existentes do arquivo) ⇒ sem erro, ambas `undefined`; byte de apresentação truncado v10 ⇒ erro estrutural. A matriz legada existente deve permanecer verde SEM edições.
-- [ ] T011 [US2] Implementar em `src/show/FwFormat.ts`: `FORMAT_VERSION_V10`, constante do byte de apresentação (`presentationFlags` — bit `0x01 = hideAscentVisuals`, `0x02 = muteLaunchAudio`, reserva 0) gravada ao FIM do payload (após a tabela de Audio Cues, seção 7) somente quando versão ≥ 10, e leitura com gate `hasV10Fields` — cite `data-model.md` §3. CRC-32/sentinela intocados; nenhum offset legado deslocado. Gates: `fw-format.test.ts` verde (RED→GREEN) + matriz legada intacta + `npm run build`.
+- [X] T010 [P] [US2] RED — estender `tests/unit/fw-format.test.ts` conforme `contracts/fw-format-v10.md` §5: round-trip v10 para `{true,false}`, `{false,true}`, `{true,true}`; show clássico em v10 ⇒ ambas ausentes no decode; buffers legados sintéticos v1–v9 (builders existentes do arquivo) ⇒ sem erro, ambas `undefined`; byte de apresentação truncado v10 ⇒ erro estrutural. A matriz legada existente deve permanecer verde SEM edições.
+- [X] T011 [US2] Implementar em `src/show/FwFormat.ts`: `FORMAT_VERSION_V10`, constante do byte de apresentação (`presentationFlags` — bit `0x01 = hideAscentVisuals`, `0x02 = muteLaunchAudio`, reserva 0) gravada ao FIM do payload (após a tabela de Audio Cues, seção 7) somente quando versão ≥ 10, e leitura com gate `hasV10Fields` — cite `data-model.md` §3. CRC-32/sentinela intocados; nenhum offset legado deslocado. Gates: `fw-format.test.ts` verde (RED→GREEN) + matriz legada intacta + `npm run build`.
 
 **Checkpoint**: US1 + US2 independentes.
 
