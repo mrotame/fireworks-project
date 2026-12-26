@@ -149,3 +149,9 @@ Task T010: "Endurecer LightManager.mergeToCapacity (variância ponderada + 192 c
 2. `+ US1` → Elimina faixas/quadrados recortados (continuidade espacial C¹ para até 24 luzes de nuvem).
 3. `+ US2` → Elimina inversões bruscas de sombra sob fogos opostos e piscadas de fusão em finais 20+.
 4. `+ US3 + Polish` → Garante isolamento, Câmera 3D 360°, determinismo de scrubbing, integridade adaptativa e regressão 100% verde.
+
+## Phase 7: Convergence
+
+- [ ] T017 Update the 192-candidate test in `tests/unit/cloud-lighting-continuity.test.ts` to push `> 128` (up to `192`) candidates via `LightManager.pushCandidate` + `mergeToCapacity` (or `upload` with sustained candidates) instead of calling `LightManager.add` 160 times (which caps at `MAX_TRANSIENT_LIGHTS = 64`), and verify late candidates beyond 128 are consolidated without silent drops per T011 / FR-003 (partial)
+- [ ] T018 Fix the 24→25 merge-continuity test in `tests/unit/cloud-lighting-continuity.test.ts` so the faint partner (`wB < 0.01`, `r + g + b > 0.0005`) is genuinely positioned `50 m` from its host light (instead of `0.6 m`), asserting the 50 m separation and `< 2%` variation in `areaRadius` and `falloff` per T011 / FR-003 (partial)
+- [ ] T019 Fix the 360° free-camera test in `tests/unit/cloud-lighting-continuity.test.ts` to include out-of-frustum bursts (including behind the camera at `z > camPos.z`) and explicitly revisit the initial `step = 0` pose after the 360° orbit so the bit-identical revisit assertion executes against the matching pose per T013 / FR-008 (partial)
