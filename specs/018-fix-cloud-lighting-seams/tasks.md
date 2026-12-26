@@ -56,7 +56,7 @@ description: "Task list for 018-fix-cloud-lighting-seams — Correção Definiti
 
 ### Tests for User Story 1
 
-- [ ] T008 [P] [US1] Criar `tests/unit/cloud-lighting-continuity.test.ts` com testes de US1 verificando: (a) projeção uniforme para 12 e 24 luzes aéreas sem descarte nem teto de 8 slots; (b) continuidade espacial C¹ exata (`Δirradiance → 0`) ao cruzar `dot(rayDiff, rayDiff) * invR2 == 17.64` de uma luz distante enquanto 10+ luzes brilhantes locais estão ativas (cenário exato de roubo de slot que gerava faixas/quadrados); (c) ausência de salto ao separar sub-lobos além de `420 m` no plano das nuvens
+- [X] T008 [P] [US1] Criar `tests/unit/cloud-lighting-continuity.test.ts` com testes de US1 verificando: (a) projeção uniforme para 12 e 24 luzes aéreas sem descarte nem teto de 8 slots; (b) continuidade espacial C¹ exata (`Δirradiance → 0`) ao cruzar `dot(rayDiff, rayDiff) * invR2 == 17.64` de uma luz distante enquanto 10+ luzes brilhantes locais estão ativas (cenário exato de roubo de slot que gerava faixas/quadrados); (c) ausência de salto ao separar sub-lobos além de `420 m` no plano das nuvens
 
 **Checkpoint**: User Story 1 (MVP) funcional e verificável de forma independente — faixas e quadrados recortados eliminados por construção.
 

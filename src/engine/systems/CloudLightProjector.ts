@@ -49,10 +49,6 @@ export interface CloudLightSlot {
 }
 
 export interface CloudVoxelLightingInput {
-  /** Voxel position p on the cloud raymarch (world meters). */
-  readonly px: number;
-  readonly py: number;
-  readonly pz: number;
   /** Cloud density d at the voxel (calibrates the isotropic shadow fill). */
   readonly density: number;
   /** Optional directional self-shadow result from the shader light-march. */
