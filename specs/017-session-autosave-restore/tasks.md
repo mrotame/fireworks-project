@@ -108,7 +108,7 @@ description: "Task list for feature 017 — Autosave de Sessão e Restauração 
 
 - [X] T013 Gates finais: `npm test` completo + `npm run build` + `npm run typecheck:mcp` + `npm run build:mcp` (features tocaram `src/show/`) + smoke MCP via `python3 scripts/mcp-stdio-smoke.py --expect-tools 20` (contagem real de tools em `createMcpServer.ts`; bundle regenerado). Verificar drift de contagens/textos em docs se algum número mudou.
 
-- [ ] T014 Validação end-to-end do quickstart: executar C1–C4 e C7 (obrigatórios) via dev server + sessão de navegador nomeada (screenshots com caminhos absolutos reportados); C5/C6 podem ser cobertos por stubs em teste conforme quickstart §Critério de pronto; anexar `## Registro de validação` datado em `specs/017-session-autosave-restore/quickstart.md` mapeando cada critério/cenário ao mecanismo que o verificou, listar pendências manuais honestas e só então marcar os critérios.
+- [X] T014 Validação end-to-end do quickstart: executar C1–C4 e C7 (obrigatórios) via dev server + sessão de navegador nomeada (screenshots com caminhos absolutos reportados); C5/C6 podem ser cobertos por stubs em teste conforme quickstart §Critério de pronto; anexar `## Registro de validação` datado em `specs/017-session-autosave-restore/quickstart.md` mapeando cada critério/cenário ao mecanismo que o verificou, listar pendências manuais honestas e só então marcar os critérios.
 
 ---
 

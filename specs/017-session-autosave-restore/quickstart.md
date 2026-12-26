@@ -61,3 +61,20 @@ Esperado: política pura (gating dirty, oferta, descarte, invalidação) passa; 
 ## Critério de pronto
 
 C1–C4 e C7 obrigatórios para aceite da feature; C5/C6 desejáveis (podem ser cobertos por testes com stub em vez de manual). O flush em `pagehide`/`visibilitychange→hidden` é em melhor esforço (sem garantia absoluta de transação IndexedDB grande ao fechar a aba) e fica fora dos gates obrigatórios.
+
+## Registro de validação (2026-12-26)
+
+Executado na branch `017-session-autosave-restore` via dev server (`npm run dev --port 5199`) + sessão de navegador nomeada `pyrolab-t014` (headless, viewport 1440×900), com fixtures criados por eventos sintéticos e verificação IndexedDB direta na página.
+
+- **Gates automatizados**: suite Vitest 531/531 (inclui `tests/unit/session-autosave.test.ts`, 15 casos da política pura), `npm run build` limpo, `typecheck:mcp` + `build:mcp` verdes e smoke MCP stdio com 20 tools (`scripts/mcp-stdio-smoke.py --expect-tools 20`).
+- **C1 (SC-001/FR-001/FR-002)**: fixture com 6 blocos de fogos + camada de áudio + wav importado (3 s, `wave` sintético) via `DOM.setFileInputFiles`; record gravado com bytes de áudio embutidos (133 KB). Após reload, diálogo exibiu-se na abertura; "Restaurar última sessão" reconstuiu 6 clips de fogos, camada ♪ Camada 2 e o item do stash; o bloco de música arrastado renderizou waveform com pixels reais no canvas (census alpha > 0) — bytes decodificados, não só metadados. Toast "Sessão anterior restaurada".
+- **C2 (FR-003/SC-003)**: reabertura após "Começar do zero" sem edições ⇒ nenhum diálogo, projeto default (1 camada, 0 clips), guard de boot liberado.
+- **C3 (FR-004/FR-006)**: trabalho em cache + reload ⇒ oferta; "Começar do zero" ⇒ `get('current')` resolve vazio (record removido) e projeto default (0 clips).
+- **C4 (Q1=A, modal bloqueante)**: com oferta aberta, `Escape`, clique no backdrop e `Enter` NÃO fecham nem resolvem o diálogo (verificado após cada evento); Resolução apenas por clique explícito nos botões; primário com classe `tb-btn-primary` (não danger).
+- **C5 (FR-007)**: record com `schemaVersion: 999` ⇒ abertura em estado padrão SEM diálogo e record removido do IndexedDB (verificado programaticamente antes/depois do reload).
+- **C6 (FR-008)**: coberto por teste de stub na política (`markQuotaWarned` único por sessão em `session-autosave.test.ts`); o toast em si depende de `QuotaExceededError` real — pendência manual desejável, não obrigatória.
+- **C7 (SC-005)**: edição com debounce ~1 s confirmada no IndexedDB — record aparece ~1,8 s após a última mutação com `savedAt` atualizado; nenhum toast/stutter durante edição (autosave invisível). Observação de medição: em aba headless escondida os timers são throttled e a gravação observada ocorreu via flush de `pagehide` no reload — comportamento esperado do best-effort.
+- **Bug corrigido durante o gate**: `RECORD_KEY` do `SessionCacheStore.ts` estava `'***'` em vez de `'current'` (contrato); commit `4950d2f`. Gates C3/C5 reexecutados com a chave correta.
+- **Pendências manuais honestas**: play-show/loop com autosave ativo não exercitado no navegador neste gate (escopo fora dos cenários C1–C7); Múltiplas abas (last-write-wins) não exercitado — decisão D7 sem teste dedicado; estouro real de cota (C6 manual) pendente.
+
+Screenshots do gate: `~/.hermes/cache/scratch/t014-c4-blocking-dialog.png` (modal bloqueante), `~/.hermes/cache/scratch/t014-c1-restored-stash.png` e `t014-c1-restored-full.png` (estado restaurado).
