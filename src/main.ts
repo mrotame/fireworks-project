@@ -39,12 +39,18 @@ import { ShowStore, createDefaultShowProject, snapTime } from './show/ShowStore'
 import {
   CACHE_SCHEMA_VERSION,
   createSessionAutosaveState,
+  isValidCacheRecord,
   markQuotaWarned,
   markWritten,
   observeRevision,
   realignAfterProjectReplace,
+  shouldOfferRestore,
 } from './show/SessionAutosavePolicy';
-import { writeSessionCache } from './ui/SessionCacheStore';
+import {
+  clearSessionCache,
+  readSessionCache,
+  writeSessionCache,
+} from './ui/SessionCacheStore';
 import {
   SaveFormat,
   SAVE_FORMAT_EXTENSIONS,
@@ -3071,6 +3077,62 @@ skyOverlay.render(store.getProject());
 syncEngineAndSidebarFromProject();
 setAppMode('builder');
 topBar.syncMeasuredHeight();
+
+// =========================================================================
+// Feature 017 / T011 — boot restore check (FR-004/FR-006/FR-007)
+// =========================================================================
+// Bloqueia interação com um guard transparente enquanto lê o cache e faz o
+// decode ÚNICO do payload; só então oferece a escolha bloqueante. Cache
+// inválido/corrompido ou erro de infra ⇒ abre em estado padrão silenciosamente.
+{
+  const bootGuard = document.createElement('div');
+  bootGuard.id = 'session-boot-guard';
+  bootGuard.style.cssText = 'position:fixed;inset:0;z-index:9999;background:transparent;';
+  document.body.appendChild(bootGuard);
+  const releaseBootGuard = (): void => bootGuard.remove();
+  void (async () => {
+    try {
+      const record = await readSessionCache();
+      if (!isValidCacheRecord(record)) {
+        // schemaVersion desconhecido ⇒ invalidação (FR-007).
+        if (record !== null) void clearSessionCache().catch(() => undefined);
+        releaseBootGuard();
+        return;
+      }
+      let decoded: { project: ShowProject; audioBlobs: ReadonlyMap<string, Uint8Array> } | null = null;
+      try {
+        decoded = decodeFwFileWithBlobs(record.fw);
+      } catch {
+        // Payload corrompido ⇒ apagar record e abrir padrão, sem erro visível.
+        void clearSessionCache().catch(() => undefined);
+        releaseBootGuard();
+        return;
+      }
+      if (!shouldOfferRestore(record, decoded.project)) {
+        releaseBootGuard();
+        return;
+      }
+      sessionAutosave.offerPending = true;
+      const choice = await toast.chooseBlocking(
+        'Sessão anterior encontrada',
+        'Deseja restaurar a última sessão ou começar do zero?',
+        'Restaurar última sessão',
+        'Começar do zero'
+      );
+      sessionAutosave.offerPending = false;
+      releaseBootGuard();
+      if (choice === 'primary') {
+        restoreLastSession(decoded.project, decoded.audioBlobs);
+      } else {
+        // "Começar do zero": descarta o cache e mantém o projeto default.
+        void clearSessionCache().catch(() => undefined);
+      }
+    } catch {
+      // Erro de infra do IndexedDB: degradação graciosa, estado padrão direto.
+      releaseBootGuard();
+    }
+  })();
+}
 
 // If opened via AI pairing link (?mcpPort=...&mcpToken=...), prefill and open popover
 // without auto-connecting (user must explicitly click "Conectar" per FR-014)

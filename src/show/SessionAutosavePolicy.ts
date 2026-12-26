@@ -102,7 +102,9 @@ export function markQuotaWarned(state: SessionAutosaveState): boolean {
 // Boot offer decision (contracts/restore-offer-ui.md, research D5/D6)
 // ---------------------------------------------------------------------------
 
-export function isValidCacheRecord(record: CacheRecord | null): boolean {
+export function isValidCacheRecord(
+  record: CacheRecord | null
+): record is CacheRecord {
   return record !== null && record.schemaVersion === CACHE_SCHEMA_VERSION;
 }
 
