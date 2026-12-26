@@ -2401,8 +2401,11 @@ async function handleNewShow(): Promise<void> {
   engine.reset();
   const keptHeight = currentTimelineHeightPx;
   store.resetNew();
-  // Feature 017 / T007: novo show cancela qualquer gravação pendente.
+  // Feature 017 / T012 (FR-003/FR-006, edge case "Novo show em branco"): Novo
+  // confirmado tem MESMO efeito de "Começar do zero" — limpa o cache da sessão
+  // anterior e realinha o autosave (nenhum record residual até novas edições).
   cancelPendingAutosave();
+  void clearSessionCache().catch(() => undefined);
   musicPlayer.dropCachedBuffer(); // Fresh project ⇒ empty decoded cache.
   lastCachedAudioBytesByAssetId.clear();
   // T016 (FR-008): novo show reinicia o histórico de undo.

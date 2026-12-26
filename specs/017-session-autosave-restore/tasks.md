@@ -98,7 +98,7 @@ description: "Task list for feature 017 — Autosave de Sessão e Restauração 
 
 ### Implementation for User Story 3
 
-- [ ] T012 [US3] Em `src/main.ts`: `handleNewShow()` confirmado (`L2333+`) chama `sessionCacheStore.clear()` e realinha `lastSeenAuthorialRevision` (mesmo efeito de "Começar do zero" — spec edge case "Novo show em branco"); garantir que eventos não autorais (`loadProject`, `resetNew`, `updateView`, `toggleLayerCollapsed`) nunca agendam gravação e que, após "Começar do zero" sem novas edições, nenhum record residual existe (FR-003/FR-006). Estender `tests/unit/session-autosave.test.ts` se alguma regra de gating precisar de caso novo.
+- [X] T012 [US3] Em `src/main.ts`: `handleNewShow()` confirmado (`L2333+`) chama `sessionCacheStore.clear()` e realinha `lastSeenAuthorialRevision` (mesmo efeito de "Começar do zero" — spec edge case "Novo show em branco"); garantir que eventos não autorais (`loadProject`, `resetNew`, `updateView`, `toggleLayerCollapsed`) nunca agendam gravação e que, após "Começar do zero" sem novas edições, nenhum record residual existe (FR-003/FR-006). Estender `tests/unit/session-autosave.test.ts` se alguma regra de gating precisar de caso novo.
 
 **Checkpoint**: fluxo limpo validado — C2/C3 do quickstart
 
