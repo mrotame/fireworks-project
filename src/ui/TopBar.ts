@@ -16,8 +16,9 @@ export interface TopBarCallbacks {
   onSelectScenario(scenario: ScenarioId): void;
   onToggleCameraMode(active: boolean): void;
   onResetCamera(): void;
-  /** Feature 020 — burst heatmap overlay (builder only). */
-  onToggleHeatmap(active: boolean): void;
+  /** Feature 020 — burst heatmap overlay (builder only). The top-bar button
+   *  only opens/closes the panel; enabling lives INSIDE the panel (Q9). */
+  onHeatmapEnabledChange(active: boolean): void;
   onHeatmapViewChange(view: 'front' | 'top'): void;
   onHeatmapScopeChange(includeHiddenLayers: boolean): void;
   onEnterSandbox(): void;
@@ -77,9 +78,11 @@ export class TopBar {
 
   private heatmapBtn!: HTMLButtonElement;
   private heatmapPanel!: HTMLDivElement;
+  private heatmapEnableButtons: HTMLButtonElement[] = [];
   private heatmapViewButtons: HTMLButtonElement[] = [];
   private heatmapScopeButtons: HTMLButtonElement[] = [];
-  private heatmapActive = false;
+  private heatmapEnabled = false;
+  private heatmapPanelOpen = false;
 
   private fileMenuBtn!: HTMLButtonElement;
   private fileMenu!: HTMLDivElement;
@@ -311,7 +314,9 @@ export class TopBar {
             class="tb-btn tb-btn-secondary tb-btn-heatmap"
             type="button"
             aria-pressed="false"
-            title="Mapa de calor das explosões (Planejador)"
+            aria-expanded="false"
+            aria-controls="heatmap-panel"
+            title="Painel do mapa de calor das explosões (Planejador)"
           >
             <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="3" width="18" height="18" rx="2"/>
@@ -321,6 +326,13 @@ export class TopBar {
             <span>Mapa de calor</span>
           </button>
           <div id="heatmap-panel" class="heatmap-panel" hidden>
+            <div class="heatmap-panel-row">
+              <span class="heatmap-panel-label">Mapa</span>
+              <div class="heatmap-seg" role="group" aria-label="Ativar/desativar mapa de calor">
+                <button type="button" class="tb-seg-btn" data-heatmap-enabled="on" aria-pressed="false">Ativar</button>
+                <button type="button" class="tb-seg-btn active" data-heatmap-enabled="off" aria-pressed="true">Desativar</button>
+              </div>
+            </div>
             <div class="heatmap-panel-row">
               <span class="heatmap-panel-label">Vista</span>
               <div class="heatmap-seg" role="group" aria-label="Vista do mapa de calor">
@@ -523,6 +535,9 @@ export class TopBar {
 
     this.heatmapBtn = document.getElementById('tb-heatmap-btn') as HTMLButtonElement;
     this.heatmapPanel = document.getElementById('heatmap-panel') as HTMLDivElement;
+    this.heatmapEnableButtons = Array.from(
+      this.heatmapPanel.querySelectorAll<HTMLButtonElement>('[data-heatmap-enabled]')
+    );
     this.heatmapViewButtons = Array.from(
       this.heatmapPanel.querySelectorAll<HTMLButtonElement>('[data-heatmap-view]')
     );
@@ -644,11 +659,19 @@ export class TopBar {
       this.callbacks.onResetCamera();
     });
 
-    this.heatmapBtn.addEventListener('click', () => {
-      this.closeAllPopovers();
-      this.callbacks.onToggleHeatmap(!this.heatmapActive);
+    this.heatmapBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setHeatmapPanelOpen(!this.heatmapPanelOpen);
     });
 
+    for (const btn of this.heatmapEnableButtons) {
+      btn.addEventListener('click', () => {
+        const enabled = btn.dataset.heatmapEnabled === 'on';
+        if (enabled === this.heatmapEnabled) return;
+        this.syncHeatmapEnabled(enabled);
+        this.callbacks.onHeatmapEnabledChange(enabled);
+      });
+    }
     for (const btn of this.heatmapViewButtons) {
       btn.addEventListener('click', () => {
         const view = btn.dataset.heatmapView === 'top' ? 'top' : 'front';
@@ -860,6 +883,7 @@ export class TopBar {
     if (this.fileMenuOpen) this.setFileMenuOpen(false);
     if (this.scenarioMenuOpen) this.setScenarioMenuOpen(false);
     if (this.popoverOpen) this.setMcpPopoverOpen(false);
+    if (this.heatmapPanelOpen) this.setHeatmapPanelOpen(false);
   }
 
   private focusScenarioOptionByIndex(idx: number): void {
@@ -878,6 +902,7 @@ export class TopBar {
     if (open) {
       if (this.popoverOpen) this.setMcpPopoverOpen(false);
       if (this.fileMenuOpen) this.setFileMenuOpen(false);
+      if (this.heatmapPanelOpen) this.setHeatmapPanelOpen(false);
     }
     this.scenarioMenuOpen = open;
     this.scenarioMenu.hidden = !open;
@@ -912,11 +937,31 @@ export class TopBar {
   }
 
   /** Feature 020 — mirror the ephemeral heatmap state into the toggle + panel. */
-  public syncHeatmap(active: boolean): void {
-    this.heatmapActive = active;
-    this.heatmapBtn.classList.toggle('active', active);
-    this.heatmapBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    this.heatmapPanel.hidden = !active;
+  public syncHeatmapEnabled(enabled: boolean): void {
+    this.heatmapEnabled = enabled;
+    this.heatmapBtn.classList.toggle('active', enabled);
+    this.heatmapBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    for (const btn of this.heatmapEnableButtons) {
+      const selected = (btn.dataset.heatmapEnabled === 'on') === enabled;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    }
+  }
+
+  public setHeatmapPanelOpen(open: boolean): void {
+    if (open) {
+      if (this.popoverOpen) this.setMcpPopoverOpen(false);
+      if (this.fileMenuOpen) this.setFileMenuOpen(false);
+      if (this.scenarioMenuOpen) this.setScenarioMenuOpen(false);
+    }
+    this.heatmapPanelOpen = open;
+    this.heatmapPanel.hidden = !open;
+    this.heatmapBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    this.heatmapBtn.classList.toggle('open', open);
+  }
+
+  public isHeatmapPanelOpen(): boolean {
+    return this.heatmapPanelOpen;
   }
 
   public syncHeatmapView(view: 'front' | 'top'): void {
@@ -939,6 +984,7 @@ export class TopBar {
     if (open) {
       if (this.scenarioMenuOpen) this.setScenarioMenuOpen(false);
       if (this.fileMenuOpen) this.setFileMenuOpen(false);
+      if (this.heatmapPanelOpen) this.setHeatmapPanelOpen(false);
     }
     this.popoverOpen = open;
     this.mcpPopover.hidden = !open;

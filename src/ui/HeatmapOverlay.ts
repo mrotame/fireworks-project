@@ -22,11 +22,11 @@ interface RampStop {
 
 const RAMP: readonly RampStop[] = [
   { t: 0.0, r: 0, g: 0, b: 0, a: 0 },
-  { t: 0.1, r: 30, g: 90, b: 255, a: 0.34 }, // azul (frio)
-  { t: 0.3, r: 140, g: 40, b: 220, a: 0.5 }, // roxo
-  { t: 0.55, r: 255, g: 210, b: 40, a: 0.62 }, // amarelo
-  { t: 0.78, r: 255, g: 140, b: 20, a: 0.7 }, // laranja
-  { t: 1.0, r: 255, g: 40, b: 10, a: 0.8 }, // vermelho (mais quente)
+  { t: 0.08, r: 30, g: 90, b: 255, a: 0.4 }, // azul (frio)
+  { t: 0.22, r: 150, g: 40, b: 230, a: 0.55 }, // roxo
+  { t: 0.42, r: 255, g: 210, b: 40, a: 0.66 }, // amarelo
+  { t: 0.62, r: 255, g: 140, b: 20, a: 0.74 }, // laranja
+  { t: 0.85, r: 255, g: 40, b: 10, a: 0.85 }, // vermelho (mais quente)
 ];
 
 function rampColor(t: number): { r: number; g: number; b: number; a: number } {
@@ -46,6 +46,24 @@ function rampColor(t: number): { r: number; g: number; b: number; a: number } {
   }
   const last = RAMP[RAMP.length - 1];
   return { r: last.r, g: last.g, b: last.b, a: last.a };
+}
+
+/**
+ * UI-only sensitivity curve (user feedback 2026-12-26): under the normMax
+ * floor most cells cluster near t=0.25, painting everything cold. This curve
+ * keeps the Q6 invariant EXACTLY (t <= 0.25 stays untouched => isolated
+ * bursts remain blue/purple) and steepens everything above it, so real
+ * clusters/concentrations reach yellow/orange/red. Grid data and the MCP
+ * payload are untouched — only rendering uses this.
+ */
+const RAMP_COLD_T = 0.25;
+const RAMP_BOOST = 1.9;
+
+function rampIntensity(heat: number, normMax: number): number {
+  const t = heat / Math.max(1e-6, normMax);
+  if (t <= 0) return 0;
+  if (t <= RAMP_COLD_T) return t;
+  return Math.min(1, RAMP_COLD_T + (t - RAMP_COLD_T) * RAMP_BOOST);
 }
 
 const GRID_SCALE = 2; // minimap panel draws grid cells at 2x for crispness
@@ -158,7 +176,7 @@ export class HeatmapOverlay {
     if (result === null || result.cueCount === 0) return;
     const normMax = Math.max(1e-6, result.normMax);
     for (const [x, y, heat] of result.cells) {
-      const { r, g, b, a } = rampColor(heat / normMax);
+      const { r, g, b, a } = rampColor(rampIntensity(heat, normMax));
       if (a <= 0) continue;
       ctx.fillStyle = `rgba(${r},${g},${b},${a})`;
       ctx.fillRect(x, y, 1, 1);
@@ -178,7 +196,7 @@ export class HeatmapOverlay {
     if (result === null || result.cueCount === 0) return;
     const normMax = Math.max(1e-6, result.normMax);
     for (const [x, y, heat] of result.cells) {
-      const { r, g, b, a } = rampColor(heat / normMax);
+      const { r, g, b, a } = rampColor(rampIntensity(heat, normMax));
       if (a <= 0) continue;
       ctx.fillStyle = `rgba(${r},${g},${b},${a})`;
       ctx.fillRect(x * GRID_SCALE, y * GRID_SCALE, GRID_SCALE, GRID_SCALE);

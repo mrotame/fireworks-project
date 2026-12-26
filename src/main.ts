@@ -2745,9 +2745,10 @@ const topBar = new TopBar({
     cameraController.resetToDefault();
   },
   // Feature 020 — burst heatmap (builder only; ephemeral UI state, no undo/.fw).
-  onToggleHeatmap: (active) => {
+  // The top-bar button opens/closes the panel; enabling happens via the panel's
+  // Ativar/Desativar row (TopBar already mirrors its own button state).
+  onHeatmapEnabledChange: (active) => {
     heatmapState.enabled = active;
-    topBar.syncHeatmap(active);
     if (active) {
       heatmapOverlay.setView(heatmapState.view);
       heatmapOverlay.setVisible(true);

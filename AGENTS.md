@@ -106,7 +106,7 @@ fireworks-project/
         ├── TimelineView.ts     # Timeline da camada ativa (abas), régua/scrubbing, seleção múltipla/marquee, alças de pico/estiramento, scroll sincronizado e inspetor
         ├── LayerTabsBar.ts     # Barra de abas de camadas no Planejador (ordem canônica, reordenação DnD com undo, menu contextual, botões ‹ › e +)
         ├── SkyStageOverlay.ts  # Marcadores 2D normalizados exibidos apenas sob o cursor de tempo em camadas ativas
-        ├── HeatmapOverlay.ts   # Overlay do mapa de calor (feature 020): canvas frontal no plano canônico 2D (Q8) + minimapa de topo rotulado (Q7), rampa frio→quente com piso normMax (Q6)
+        ├── HeatmapOverlay.ts   # Overlay do mapa de calor (feature 020): canvas frontal no plano canônico 2D (Q8) + minimapa de topo rotulado (Q7), rampa frio→quente com piso normMax (Q6) e curva de sensibilidade só-na-renderização (Q9)
         ├── FileDropOverlay.ts  # Drag-and-drop offline de arquivos .fw sobre a janela do planejador
         ├── McpBridgeClient.ts  # Cliente opcional da ponte local 127.0.0.1 (OFF por padrão, 0 rede, debounce 150ms, pilha Desfazer)
         └── ToastOverlay.ts     # Toasts discretos (com ação inline opcional ex. "Desfazer"), aviso de duplo ESC e diálogos de confirmação

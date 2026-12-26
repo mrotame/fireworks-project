@@ -20,6 +20,8 @@
 - Q6 (FR-003): Quando todas as explosões visíveis estão isoladas, qual cor o centro de cada explosão deve mostrar? → A: Escala relativa ao máximo atual com piso mínimo — explosões isoladas ficam sempre frias (azul/roxo); só concentrações/sobreposições chegam a amarelo/laranja/vermelho.
 - Q7 (FR-004): Como a vista de topo (largura × profundidade) deve ser exibida na tela do Planejador? → A: Painel/minimapa compacto translúcido sobre um canto do palco, com eixos rotulados (largura × profundidade), mantendo o céu visível atrás.
 - Q8 (FR-004): Se o usuário girar ou mover a Câmera 3D no Planejador, como o mapa frontal deve se comportar? → A: Fixo no plano canônico de referência do palco (2D largura × altura), independente do giro da Câmera 3D — mantendo paridade exata com os dados do MCP.
+- Q9 (FR-003): Rampa "muito fria" — áreas que deveriam ser quentes aparecem azuis (feedback do usuário 2026-12-26)? → A: Curva de sensibilidade SÓ na renderização (`rampIntensity` em `HeatmapOverlay.ts`): t ≤ 0.25 intacto (Q6 preservado — cue isolado segue frio) e acima dela amplificada 1,9×; stops da rampa re-tunados (amarelo desde ~0,42). Dados da grade e payload MCP inalterados (SC-002 intacto).
+- Q10 (FR-007): O botão do dropdown desligar o mapa ao fechar? → A: Não — o botão apenas abre/fecha o painel; a ativação é uma linha própria "Mapa: Ativar / Desativar" DENTRO do painel, permitindo fechar o dropdown com o mapa ligado (mutua exclusão com os demais popovers mantida).
 
 ## User Scenarios & Testing *(mandatory)*
 
