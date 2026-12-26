@@ -4140,6 +4140,23 @@ select:focus-visible,
   color: var(--text-secondary);
 }
 
+/* Feature 019 (T009): project ascent presentation checkboxes */
+.settings-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.settings-check-row input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent-amber);
+  cursor: pointer;
+}
+
 .settings-help code,
 .depth-visual-hint code {
   padding: 1px 4px;

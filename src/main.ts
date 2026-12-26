@@ -1269,6 +1269,24 @@ const settingsModal = new SettingsModal({
       plane: 'burst',
     });
   },
+  // Feature 019 (T009): project ascent presentation checkboxes — one undo entry
+  // each via captureGestureEdit; the store subscriber re-syncs the engine.
+  onChangeHideAscentVisuals: (enabled) => {
+    const current = store.getProject().settings.hideAscentVisuals ?? false;
+    if (current === enabled) return; // Sem mudança real → no-op.
+    captureGestureEdit(
+      enabled ? 'ocultar foguetes na subida' : 'exibir foguetes na subida'
+    );
+    store.updateSettings({ hideAscentVisuals: enabled });
+  },
+  onChangeMuteLaunchAudio: (enabled) => {
+    const current = store.getProject().settings.muteLaunchAudio ?? false;
+    if (current === enabled) return; // Sem mudança real → no-op.
+    captureGestureEdit(
+      enabled ? 'silenciar áudio de subida' : 'reativar áudio de subida'
+    );
+    store.updateSettings({ muteLaunchAudio: enabled });
+  },
 });
 
 // Feature 012 / T013 (FR-008/R2): a visual depth session counts as ONE undo

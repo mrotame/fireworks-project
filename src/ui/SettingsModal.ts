@@ -42,6 +42,10 @@ export interface SettingsModalCallbacks {
   onChangeLayerBurstDepth(layerId: string, depthCm: number | null): void;
   /** Starts visual drag session targeting { kind:'layer', plane:'burst' }. */
   onStartVisualLayerBurstDrag(layerId: string): void;
+  /** Feature 019 (T009): toggle the project ascent-visual suppression option. */
+  onChangeHideAscentVisuals?(enabled: boolean): void;
+  /** Feature 019 (T009): toggle the project ascent-audio muting option. */
+  onChangeMuteLaunchAudio?(enabled: boolean): void;
   onClose?(): void;
 }
 
@@ -377,6 +381,45 @@ export class SettingsModal {
         </div>
       </div>
     `;
+
+    // Feature 019 (T009): project-level ascent presentation options — ONLY in the
+    // project block (they are ShowSettings fields, never per-layer).
+    if (!isLayer) {
+      const hideVisuals = project.settings.hideAscentVisuals === true;
+      const muteLaunch = project.settings.muteLaunchAudio === true;
+      const section = document.createElement('section');
+      section.className = 'settings-section';
+      section.innerHTML = `
+        <div class="settings-section-head">
+          <span class="settings-section-title">Apresentação da subida</span>
+        </div>
+        <p class="settings-help">Opções do projeto para toda a reprodução (pré-visualização, apresentação e Modo Teste). A simulação e as explosões permanecem intactas.</p>
+        <label class="settings-check-row">
+          <input id="settings-hide-ascent-visuals" type="checkbox" ${hideVisuals ? 'checked' : ''} />
+          <span>Ocultar foguetes na subida</span>
+        </label>
+        <label class="settings-check-row">
+          <input id="settings-mute-launch-audio" type="checkbox" ${muteLaunch ? 'checked' : ''} />
+          <span>Silenciar áudio de subida</span>
+        </label>
+      `;
+      const footer = this.root.querySelector<HTMLElement>('.settings-footer')!;
+      this.root.querySelector('.settings-card')!.insertBefore(section, footer);
+      section
+        .querySelector<HTMLInputElement>('#settings-hide-ascent-visuals')!
+        .addEventListener('change', (e) => {
+          this.callbacks.onChangeHideAscentVisuals?.(
+            (e.target as HTMLInputElement).checked
+          );
+        });
+      section
+        .querySelector<HTMLInputElement>('#settings-mute-launch-audio')!
+        .addEventListener('change', (e) => {
+          this.callbacks.onChangeMuteLaunchAudio?.(
+            (e.target as HTMLInputElement).checked
+          );
+        });
+    }
 
     const backdrop = this.root.querySelector<HTMLElement>('.settings-backdrop')!;
     const closeBtn = this.root.querySelector<HTMLButtonElement>('#settings-close-btn')!;
