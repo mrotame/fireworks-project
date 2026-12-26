@@ -217,9 +217,21 @@ export function createPyroLabMcpServer(
               .describe(
                 'Profundidade padrão de explosão do projeto em cm na escala 1:10 (250..100000); omitir = automático (explosão no plano de partida efetivo)'
               ),
+            hideAscentVisuals: z
+              .boolean()
+              .optional()
+              .describe(
+                'Suprime TODOS os efeitos visuais da subida dos foguetes (corpo/rastro, fumaça, clarão de disparo e luz dinâmica); a simulação e as explosões permanecem intactas; omitir = false (comportamento clássico)'
+              ),
+            muteLaunchAudio: z
+              .boolean()
+              .optional()
+              .describe(
+                'Silencia APENAS o áudio de subida/morteiro dos lançamentos (explosões e jato contínuo do Mine intactos); omitir = false (comportamento clássico)'
+              ),
           })
           .optional()
-          .describe('Configurações de apresentação (cenário, câmera 3D, profundidade de disparo/explosão, água/reflexo, loop, mudo)'),
+          .describe('Configurações de apresentação (cenário, câmera 3D, profundidade de disparo/explosão, água/reflexo, loop, mudo, apresentação da subida)'),
         initialLayers: z
           .array(z.string())
           .optional()
@@ -360,6 +372,18 @@ export function createPyroLabMcpServer(
           .optional()
           .describe(
             'Profundidade padrão de explosão do projeto em cm na escala 1:10 (250..100000); informe null para voltar ao automático (explosão no plano de partida efetivo)'
+          ),
+        hideAscentVisuals: z
+          .boolean()
+          .optional()
+          .describe(
+            'Suprime TODOS os efeitos visuais da subida dos foguetes (corpo/rastro, fumaça, clarão de disparo e luz dinâmica); a simulação e as explosões permanecem intactas; false = comportamento clássico (aplica-se às próximas subidas sem reiniciar a reprodução)'
+          ),
+        muteLaunchAudio: z
+          .boolean()
+          .optional()
+          .describe(
+            'Silencia APENAS o áudio de subida/morteiro dos lançamentos (explosões e jato contínuo do Mine intactos); false = comportamento clássico'
           ),
       },
     },

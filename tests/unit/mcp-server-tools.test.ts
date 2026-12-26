@@ -2031,6 +2031,86 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(refusalJson).toContain('manage_audio');
     expect(refusalJson).toContain('interface web'); // comportamento antigo preservado na mensagem
   });
+  // -------------------------------------------------------------------------
+  // Feature 019 (T012 RED): paridade MCP das opções de apresentação de subida
+  // (contracts/mcp-settings-parity.md). DEVE FALHAR até T013 mapear os dois
+  // campos em ShowSession/createMcpServer/ShowDiagnostics.
+  // -------------------------------------------------------------------------
+
+  it('Feature 019 (T012): ascent presentation options in create_show, update_show_settings, inspect_show and legacy open', async () => {
+    const tools = await client.listTools();
+    expect(tools.tools).toHaveLength(19);
+
+    // 1. create_show aceita as duas opções no bloco settings e reporta EFETIVAS.
+    const created = parseToolJson(
+      await client.callTool({
+        name: 'create_show',
+        arguments: {
+          title: 'Show Invisível 019',
+          durationSec: 30,
+          settings: { hideAscentVisuals: true },
+        },
+      })
+    );
+    expect(created.isError).toBeFalsy();
+    let inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    let settings = inspected.settings as Record<string, unknown>;
+    expect(settings.hideAscentVisuals).toBe(true);
+    // Ausência ⇒ efetivo false (nunca undefined no report).
+    expect(settings.muteLaunchAudio).toBe(false);
+
+    // 2. update_show_settings aplica cada campo independentemente (sem afetar o outro).
+    parseToolJson(
+      await client.callTool({
+        name: 'update_show_settings',
+        arguments: { muteLaunchAudio: true },
+      })
+    );
+    inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    settings = inspected.settings as Record<string, unknown>;
+    expect(settings.muteLaunchAudio).toBe(true);
+    expect(settings.hideAscentVisuals).toBe(true); // invariância do 1º campo
+
+    parseToolJson(
+      await client.callTool({
+        name: 'update_show_settings',
+        arguments: { hideAscentVisuals: false },
+      })
+    );
+    inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    settings = inspected.settings as Record<string, unknown>;
+    expect(settings.hideAscentVisuals).toBe(false);
+    expect(settings.muteLaunchAudio).toBe(true);
+
+    // 3. Valor não-booleano é recusado com erro acionável (padrão da borda MCP).
+    const bad = await client.callTool({
+      name: 'update_show_settings',
+      arguments: { hideAscentVisuals: 'sim' },
+    });
+    expect(bad.isError).toBe(true);
+
+    // 4. Arquivo legado (.fw v1) abre com ambas efetivas false (matriz intacta).
+    const v1Path = path.join(tmpDir, 'legado-019.fw');
+    await fs.writeFile(v1Path, buildMinimalV1FwBuffer('Legado 019'));
+    parseToolJson(
+      await client.callTool({
+        name: 'open_fw_show',
+        arguments: { filePath: v1Path },
+      })
+    );
+    inspected = parseToolJson(
+      await client.callTool({ name: 'inspect_show', arguments: {} })
+    );
+    settings = inspected.settings as Record<string, unknown>;
+    expect(settings.hideAscentVisuals).toBe(false);
+    expect(settings.muteLaunchAudio).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

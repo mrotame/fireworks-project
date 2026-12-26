@@ -83,6 +83,10 @@ export interface CreateShowInput {
     launchDepthCm?: number;
     /** Feature 015 — project burst depth override (cm, 250..100000); absent = auto. */
     burstDepthCm?: number;
+    /** Feature 019 — suppress ALL ascent presentation effects (visuals only). */
+    hideAscentVisuals?: boolean;
+    /** Feature 019 — mute ONLY the mortar/whistle launch audio. */
+    muteLaunchAudio?: boolean;
   };
   initialLayers?: string[];
 }
@@ -98,6 +102,31 @@ export interface UpdateShowSettingsInput {
   launchDepthCm?: number | null;
   /** Feature 015 — number sets the project burst override; null restores automatic. */
   burstDepthCm?: number | null;
+  /** Feature 019 — suppress ALL ascent presentation effects (visuals only); booleans only, no null. */
+  hideAscentVisuals?: boolean;
+  /** Feature 019 — mute ONLY the mortar/whistle launch audio; booleans only, no null. */
+  muteLaunchAudio?: boolean;
+}
+
+/**
+ * Feature 019 (T013/R5) — strict boolean gate at the MCP edge: non-boolean
+ * values are REFUSED with an actionable error (no silent coercion, unlike the
+ * depth fields which accept null ⇒ automatic).
+ */
+export function validateAscentFlagOrThrow(
+  value: unknown,
+  field: 'hideAscentVisuals' | 'muteLaunchAudio'
+): boolean {
+  if (typeof value !== 'boolean') {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `${field} deve ser true ou false (recebido: ${JSON.stringify(value)}).`,
+      field === 'hideAscentVisuals'
+        ? 'Informe hideAscentVisuals: true para suprimir todos os efeitos visuais da subida, false para o comportamento clássico (omitir também = false).'
+        : 'Informe muteLaunchAudio: true para silenciar apenas o áudio de subida/morteiro, false para o comportamento clássico (omitir também = false).'
+    );
+  }
+  return value;
 }
 
 export type ManageLayerInput =
@@ -687,6 +716,21 @@ export class McpShowSession {
     let validatedCamera: CameraPose | undefined;
     let validatedLaunchDepthCm: number | undefined;
     let validatedBurstDepthCm: number | undefined;
+    // Feature 019 (T013/R5): strict booleans, validated before any mutation.
+    let validatedHideAscentVisuals: boolean | undefined;
+    let validatedMuteLaunchAudio: boolean | undefined;
+    if (input.settings?.hideAscentVisuals !== undefined) {
+      validatedHideAscentVisuals = validateAscentFlagOrThrow(
+        input.settings.hideAscentVisuals,
+        'hideAscentVisuals'
+      );
+    }
+    if (input.settings?.muteLaunchAudio !== undefined) {
+      validatedMuteLaunchAudio = validateAscentFlagOrThrow(
+        input.settings.muteLaunchAudio,
+        'muteLaunchAudio'
+      );
+    }
     if (input.settings?.scenario !== undefined) {
       validatedScenario = validateScenarioOrThrow(input.settings.scenario);
     }
@@ -740,6 +784,13 @@ export class McpShowSession {
       }
       if (validatedBurstDepthCm !== undefined) {
         settingsPatch.burstDepthCm = validatedBurstDepthCm;
+      }
+      // Feature 019: ascent presentation flags travel through the same patch.
+      if (validatedHideAscentVisuals !== undefined) {
+        settingsPatch.hideAscentVisuals = validatedHideAscentVisuals;
+      }
+      if (validatedMuteLaunchAudio !== undefined) {
+        settingsPatch.muteLaunchAudio = validatedMuteLaunchAudio;
       }
       if (Object.keys(settingsPatch).length > 0) {
         this.store.updateSettings(settingsPatch);
@@ -833,6 +884,19 @@ export class McpShowSession {
         input.burstDepthCm === null
           ? null
           : validateBurstDepthCmOrThrow(input.burstDepthCm);
+    }
+    // Feature 019 (T013/R5): strict booleans — no null, non-boolean refused.
+    if (input.hideAscentVisuals !== undefined) {
+      settingsPatch.hideAscentVisuals = validateAscentFlagOrThrow(
+        input.hideAscentVisuals,
+        'hideAscentVisuals'
+      );
+    }
+    if (input.muteLaunchAudio !== undefined) {
+      settingsPatch.muteLaunchAudio = validateAscentFlagOrThrow(
+        input.muteLaunchAudio,
+        'muteLaunchAudio'
+      );
     }
 
     if (Object.keys(settingsPatch).length > 0) {

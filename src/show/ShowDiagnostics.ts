@@ -327,6 +327,9 @@ export function inspectShow(
       ...(project.settings.camera
         ? { camera: { ...project.settings.camera } }
         : {}),
+      // Feature 019 (T013/R5) — inspect reports EFFECTIVE states (undefined ⇒ false).
+      hideAscentVisuals: project.settings.hideAscentVisuals === true,
+      muteLaunchAudio: project.settings.muteLaunchAudio === true,
     },
     cameraView: resolveCameraView(
       project.settings.camera,
