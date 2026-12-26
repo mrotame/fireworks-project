@@ -139,6 +139,8 @@ function ensurePlayShowBar(): void {
     scrubStart: () => handlePlayShowScrubStart(),
     scrubMove: (timeSec: number) => handlePlayShowScrubMove(timeSec),
     scrubEnd: () => handlePlayShowScrubEnd(),
+    toggleMute: () => handlePlayShowToggleMute(),
+    setVolumePct: (pct: number) => applyPlayShowVolume(pct),
   });
   playShowBar.mount(document.body);
 }
@@ -2097,6 +2099,39 @@ function handlePlayShowScrubEnd(): void {
   simAccumulator = 0;
 }
 
+// ---------------------------------------------------------------------------
+// Feature 021 / T011 — volume no Play Show (FR-005, Q8): setas ↑/↓ (passo 5)
+// e arrasto da barra. Subir acima de 0 partindo de mutado DESMUTA na mesma
+// alteração; já em 100% mutado, ↑ mantém o mudo; ↓/arrasto até 0 também
+// mantém. O mudo nunca sobrescreve o nível salvo (volumePct).
+// ---------------------------------------------------------------------------
+
+function applyPlayShowVolume(nextPct: number): void {
+  const settings = store.getProject().settings;
+  const prevPct = settings.volumePct ?? 100;
+  const clamped = Math.min(100, Math.max(0, Math.round(nextPct)));
+  // Q8: nextPct > prevPct && nextPct > 0 partindo de mutado ⇒ unmute na
+  // mesma alteração; ↑ já em 100% mutado, ↓/arrasto até 0 e demais casos
+  // mantém o estado de mudo atual (o mudo nunca sobrescreve volumePct).
+  const shouldUnmute = settings.muted && clamped > prevPct && clamped > 0;
+  if (clamped === prevPct && !shouldUnmute) return;
+  captureGestureEdit('ajustar volume');
+  store.updateSettings(shouldUnmute ? { volumePct: clamped, muted: false } : { volumePct: clamped });
+}
+
+function handlePlayShowVolumeDelta(delta: number): void {
+  if (appMode !== 'play-show') return;
+  const prevPct = store.getProject().settings.volumePct ?? 100;
+  applyPlayShowVolume(prevPct + delta);
+}
+
+function handlePlayShowToggleMute(): void {
+  if (appMode !== 'play-show') return;
+  const muted = !store.getProject().settings.muted;
+  captureGestureEdit(muted ? 'ativar mudo' : 'desativar mudo');
+  store.updateSettings({ muted });
+}
+
 function triggerBrowserDownload(buffer: ArrayBuffer, filename: string): void {
   // Feature 016 (FR-006): respect the received extension (.fw OR .fwc) instead
   // of forcing a `.fw` suffix; only append when the name has no known extension.
@@ -3530,6 +3565,17 @@ window.addEventListener('keydown', (e) => {
       handlePlayShowSeekBy(10);
       return;
     }
+    // Feature 021 / T011: ↑/↓ ajustam o volume em passos de 5 (regras Q8).
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      handlePlayShowVolumeDelta(5);
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      handlePlayShowVolumeDelta(-5);
+      return;
+    }
     return;
   }
 
@@ -3952,6 +3998,8 @@ function animate(now: number): void {
     // Feature 021 / T006: keep the transport bar's timecode + progress in sync.
     playShowBar?.syncTime(playback.getCurrentTime(), store.getProject());
     playShowBar?.syncState(playback.getState());
+    const barSettings = store.getProject().settings;
+    playShowBar?.syncVolume(barSettings.volumePct, barSettings.muted);
   } else {
     // Builder mode: advance simulation ONLY while Play Preview is actively playing.
     // When paused or stopped (editing), engine & uTime stay completely frozen!
