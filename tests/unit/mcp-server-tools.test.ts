@@ -2864,3 +2864,115 @@ describe('Feature 024 US2: batch_execute', () => {
     expect((results[1].result as { affectedCount: number }).affectedCount).toBe(1);
   });
 });
+
+describe('Feature 024 US3: update_cues modo updates heterogêneo e atômico', () => {
+  let client: Client;
+  let serverClose: () => Promise<void>;
+
+  beforeEach(async () => {
+    const session = new McpShowSession();
+    const bridge = new LiveBridgeServer(session, { preferredPort: 0, ackTimeoutMs: 1500 });
+    const ctx = createPyroLabMcpServer({ session, liveBridge: bridge });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    client = new Client({ name: 'feature-024-us3', version: '1.0.0' });
+    await Promise.all([ctx.server.connect(serverTransport), client.connect(clientTransport)]);
+    serverClose = async () => {
+      await bridge.close();
+      await client.close();
+      await ctx.server.close();
+    };
+  });
+
+  afterEach(async () => {
+    await serverClose();
+  });
+
+  function call(name: string, args: Record<string, unknown>) {
+    return client.callTool({ name, arguments: args });
+  }
+
+  async function seedCues(n: number): Promise<string[]> {
+    await call('create_show', { title: 'US3', durationSec: 3600 });
+    const layerRes = parseToolJson(
+      await call('add_cues', {
+        responseMode: 'full',
+        cues: Array.from({ length: n }, (_, i) => ({
+          type: 'peony',
+          colorPalette: 'gold',
+          startTime: 1 + i * 5,
+        })),
+      })
+    );
+    return (layerRes.cues as Array<{ id: string }>).map((c) => c.id);
+  }
+
+  it('aplica 500 patches distintos em uma única chamada', async () => {
+    const ids = await seedCues(500);
+    const updates = ids.map((cueId, i) => ({
+      cueId,
+      patch: { colorPalette: i % 2 === 0 ? 'gold' : 'copper' },
+    }));
+    const res = parseToolJson(await call('update_cues', { updates }));
+    expect(res.ok).toBe(true);
+    expect(res.affectedCount).toBe(500);
+  });
+
+  it('cueId inexistente no índice 7 ⇒ zero mutação + erro com índice e cueId', async () => {
+    const ids = await seedCues(10);
+    const updates = ids.map((cueId) => ({ cueId, patch: { colorPalette: 'copper' } }));
+    updates[7] = { cueId: 'cue-fantasma', patch: { colorPalette: 'silver' } };
+    const res = await call('update_cues', { updates });
+    expect(res.isError).toBe(true);
+    const text = (res.content as Array<{ text?: string }>)[0].text!;
+    expect(text).toContain('7');
+    expect(text).toContain('cue-fantasma');
+    // zero mutação: cues seguem gold
+    const inspected = parseToolJson(await call('inspect_show', { includeCues: true }));
+    const palettes = (inspected.cues as Array<{ colorPalette: string }>).map((c) => c.colorPalette);
+    expect(palettes.every((c) => c === 'gold')).toBe(true);
+  });
+
+  it('cueId duplicado na lista é recusado atômico', async () => {
+    const ids = await seedCues(3);
+    const updates = [
+      { cueId: ids[0], patch: { colorPalette: 'copper' } },
+      { cueId: ids[1], patch: { colorPalette: 'silver' } },
+      { cueId: ids[0], patch: { colorPalette: 'blue' } },
+    ];
+    const res = await call('update_cues', { updates });
+    expect(res.isError).toBe(true);
+    const text = (res.content as Array<{ text?: string }>)[0].text!;
+    expect(text).toContain(ids[0]);
+    const inspected = parseToolJson(await call('inspect_show', { includeCues: true }));
+    expect((inspected.cues as Array<{ colorPalette: string }>).every((c) => c.colorPalette === 'gold')).toBe(true);
+  });
+
+  it('mistura updates com cueIds/filter/patch é recusada por ambiguidade antes de mutar', async () => {
+    const ids = await seedCues(3);
+    for (const extra of [
+      { cueIds: [ids[0]] },
+      { filter: { layerId: 'x' } },
+      { patch: { colorPalette: 'copper' } },
+    ]) {
+      const res = await call('update_cues', {
+        updates: [{ cueId: ids[0], patch: { colorPalette: 'silver' } }],
+        ...extra,
+      });
+      expect(res.isError, JSON.stringify(extra)).toBe(true);
+    }
+    const inspected = parseToolJson(await call('inspect_show', { includeCues: true }));
+    expect((inspected.cues as Array<{ colorPalette: string }>).every((c) => c.colorPalette === 'gold')).toBe(true);
+  });
+
+  it('updates com mais de 500 itens é recusado citando o limite', async () => {
+    const ids = await seedCues(1);
+    const updates = Array.from({ length: 501 }, (_, i) => ({
+      cueId: ids[0],
+      patch: { colorPalette: i % 2 ? 'gold' : 'copper' },
+    }));
+    const res = await call('update_cues', { updates });
+    expect(res.isError).toBe(true);
+    const text = (res.content as Array<{ text?: string }>)[0].text!;
+    expect(text).toContain('500');
+  });
+});
