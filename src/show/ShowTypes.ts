@@ -74,6 +74,10 @@ export interface ShowLayer {
   launchDepthCm?: number;
   /** Optional per-layer burst (detonation) depth override in cm (1:10 scale, 250..100000); undefined = inherit from project. Ignored for audio layers — feature 015. */
   burstDepthCm?: number;
+  /** When true, ascent presentation of this layer's rockets is hidden (body/trail/flash/light); false = explicit local override vs. the project decision; absent = inherit — feature 023. Ignored for audio layers. */
+  hideAscentVisuals?: boolean;
+  /** When true, launches of this layer's rockets emit no mortar/whistle ascent audio; false = explicit local override; absent = inherit — feature 023. Ignored for audio layers. */
+  muteLaunchAudio?: boolean;
 }
 
 /** Audio stash item metadata; binary content lives OUTSIDE the project in a parallel non-undo registry keyed by `blobId` (R2). */
@@ -138,6 +142,10 @@ export interface ShowCue {
   swayIntensity?: number;
   /** Optional explosion scale factor in percent [SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT..MAX_EXPLOSION_SCALE_PCT]; undefined = 100%. Applies only to the detonation (never ascent/trail/mouth flash/audio) — feature 015 */
   explosionScalePct?: number;
+  /** When true, this rocket's ascent presentation is hidden; false = explicit local override vs. layer/project decision; absent = inherit — feature 023. No simulation effect for `mine`. */
+  hideAscentVisuals?: boolean;
+  /** When true, this launch emits no mortar/whistle ascent audio; false = explicit local override; absent = inherit — feature 023. No effect for `mine` (continuous jet untouched). */
+  muteLaunchAudio?: boolean;
 }
 
 export interface TimelineViewState {
