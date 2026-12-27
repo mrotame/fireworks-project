@@ -1102,8 +1102,12 @@ export class ShowStore {
     // Transient visual state (research D4 / FR-001): collapse/expand never marks
     // dirty, updates updatedAt nor advances the authorial revision — the
     // autosave must not persist or schedule a write for it.
+    // T033 / FR-001: scoped emit — `collapsed` has no rendering consumer in
+    // the builder (timeline rows are tracks only since feature 020/T020), so
+    // a pure-view NO_SHOW_CHANGES emission replaces the ALL default and
+    // skips every rebuild path.
     layer.collapsed = !layer.collapsed;
-    this.emit();
+    this.emit(NO_SHOW_CHANGES);
     return layer.collapsed;
   }
 

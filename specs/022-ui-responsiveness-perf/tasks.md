@@ -141,6 +141,17 @@ description: "Task list for Desempenho e Fluidez da Interface do Planejador"
 
 ---
 
+## Phase 9: Convergence
+
+- [X] T028 Guard `syncBuilderSkyToPlayhead(false)` inside the `pureView` branch of `store.subscribe` in `src/main.ts` so it only executes when `changes.playhead` is true (never on pure `selection`, `zoomOrSnap`, or `activeLayer` changes) per FR-002 (contradicts)
+- [X] T029 Remove the duplicate `skyOverlay.updatePlayhead(timeSec)` and `engine.seekShowToTime(...)` calls in `onScrubPlayhead` in `src/main.ts` (already triggered once via `store.updateView({ playheadSec: timeSec })`) so continuous scrub performs at most one update per frame per FR-004 (partial)
+- [X] T030 Settle all in-flight promises in `pendingWorkerWrites` inside `autosaveWorker.onerror` in `src/main.ts` so `flushAndMarkSaved()` cannot hang when the worker errors mid-write per FR-007 (partial)
+- [X] T031 Track only the `upsertAudioBlobs` keys actually sent in each worker request (minus `deleteAudioIds`) when updating `sentAudioBlobIds` in `runAutosaveWrite` in `src/main.ts`, avoiding skipped blobs imported while a write is in flight per FR-007 (partial)
+- [X] T032 Gate `settings`-dependent side effects (`sceneRenderer.setScenario`, `syncAscentPresentationToEngine`, `sidebar.setScenarioWaterOverride`, `topBar.syncProject`, `musicPlayer`/`audio` volume/mute, `topBar.syncCameraControls`, `syncSandboxCameraButtons`, `syncAudioStashMode`) in `store.subscribe` in `src/main.ts` behind `!pureView` or `changes.settings`/`changes.audio`/`changes.structure` so purely visual emits skip them per FR-001 (partial)
+- [X] T033 Emit scoped non-authorial flags (instead of defaulting to `ALL_SHOW_CHANGES`) in `toggleLayerCollapsed` in `src/show/ShowStore.ts` per FR-001 (partial)
+
+---
+
 ## Dependencies & Execution Order
 
 ### Phase Dependencies
