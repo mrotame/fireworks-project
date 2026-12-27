@@ -192,6 +192,18 @@ export class SettingsModal {
     const titleText = isLayer
       ? 'Configurações da Camada'
       : 'Configurações do Projeto';
+
+    // The store sync (syncProject → render) rebuilds this modal's innerHTML on
+    // every change. Preserve the scroll position and focused element across the
+    // rebuild, otherwise the card snaps back to the top after each click.
+    const prevCard = this.root.querySelector<HTMLElement>('.settings-card');
+    const prevScrollTop = prevCard ? prevCard.scrollTop : 0;
+    const activeEl = document.activeElement as HTMLElement | null;
+    const focusedId =
+      activeEl && this.root.contains(activeEl) && activeEl.id
+        ? activeEl.id
+        : '';
+
     const subtitleHtml = isLayer
       ? `Camada: <strong>${escapeHtml(layer.name)}</strong> · Cenário ativo: <strong>${scenarioDef.name}</strong>`
       : `Cenário ativo: <strong>${scenarioDef.name}</strong>`;
@@ -554,5 +566,19 @@ export class SettingsModal {
         this.callbacks.onStartVisualProjectBurstDrag();
       }
     });
+
+    // Restore scroll and focus AFTER the full DOM is assembled (including the
+    // Feature 019 section), so scrollTop is not clamped against a shorter
+    // layout. preventScroll avoids focus() pulling the card back to the top.
+    const card = this.root.querySelector<HTMLElement>('.settings-card');
+    if (card) {
+      card.scrollTop = prevScrollTop;
+    }
+    if (focusedId) {
+      const focusedEl = document.getElementById(focusedId);
+      if (focusedEl && this.root.contains(focusedEl)) {
+        focusedEl.focus({ preventScroll: true });
+      }
+    }
   }
 }
