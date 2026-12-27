@@ -52,9 +52,9 @@ description: "Task list for Desempenho e Fluidez da Interface do Planejador"
 
 ### Implementation for User Story 1
 
-- [ ] T006 [US1] Implementar `updateSelectionFast(project)` em `src/ui/TimelineView.ts` (atualizando apenas `.selected`/`.primary-selected` nos blocos já montados e `renderInspector(project)`, sem tocar `rulerEl`, `lanesEl.innerHTML` ou `trackLabelsEl`) conforme `contracts/ui-perf-contracts.md` §3
-- [ ] T007 [P] [US1] Adicionar guarda em `SettingsModal.syncProject()` em `src/ui/SettingsModal.ts` para não reconstruir o modal quando fechado ou quando os dados exibidos (`settings`/estrutura relevante) não mudaram
-- [ ] T008 [US1] Atualizar o subscriber de `store.subscribe((project, isDirty, changes) => ...)` em `src/main.ts` para seguir a matriz mínima de `contracts/ui-perf-contracts.md` §1 (seleção → `updateSelectionFast` + `skyOverlay.render`; playhead → fast path; `settingsModal.syncProject` e `mcpBridge.notifyManualEdit` apenas quando aplicável; evitar `syncBuilderSkyToPlayhead(false)` em seleção pura)
+- [X] T006 [US1] Implementar `updateSelectionFast(project)` em `src/ui/TimelineView.ts` (atualizando apenas `.selected`/`.primary-selected` nos blocos já montados e `renderInspector(project)`, sem tocar `rulerEl`, `lanesEl.innerHTML` ou `trackLabelsEl`) conforme `contracts/ui-perf-contracts.md` §3
+- [X] T007 [P] [US1] Adicionar guarda em `SettingsModal.syncProject()` em `src/ui/SettingsModal.ts` para não reconstruir o modal quando fechado ou quando os dados exibidos (`settings`/estrutura relevante) não mudaram
+- [X] T008 [US1] Atualizar o subscriber de `store.subscribe((project, isDirty, changes) => ...)` em `src/main.ts` para seguir a matriz mínima de `contracts/ui-perf-contracts.md` §1 (seleção → `updateSelectionFast` + `skyOverlay.render`; playhead → fast path; `settingsModal.syncProject` e `mcpBridge.notifyManualEdit` apenas quando aplicável; evitar `syncBuilderSkyToPlayhead(false)` em seleção pura)
 - [ ] T009 [US1] Validar que mutações de seleção múltipla, banner de seleção fora da camada ativa, `undo/redo` e `SettingsModal` continuam íntegros sem rebuilds redundantes (`src/main.ts`, `src/ui/TimelineView.ts`, `src/ui/SettingsModal.ts`)
 
 **Checkpoint**: US1 completa e testável isoladamente (MVP imediato para eliminar `< 0.5 FPS` em cliques).

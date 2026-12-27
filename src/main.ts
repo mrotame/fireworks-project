@@ -3116,7 +3116,7 @@ if (savedHeight !== null) {
 activeType = sidebar.getSelectedType();
 activeColor = sidebar.getSelectedColor();
 
-store.subscribe((project, isDirty) => {
+store.subscribe((project, isDirty, changes) => {
   sceneRenderer.setScenario(project.settings.scenario);
   // Feature 019 (T008): settings changes via store/bridge reach the engine immediately.
   syncAscentPresentationToEngine();
@@ -3150,13 +3150,54 @@ store.subscribe((project, isDirty) => {
   ) {
     selectedLayerId = null;
   }
+  syncAudioStashMode(project);
+
+  // Feature 022 / US1 — segmented reaction matrix (contracts/ui-perf-contracts.md §1):
+  // purely visual emissions take fast paths instead of full panel rebuilds.
+  const pureView =
+    !changes.authorial &&
+    !changes.structure &&
+    !changes.settings &&
+    !changes.audio;
+  if (pureView) {
+    if (changes.timelineHeight) {
+      // Dock height alone: CSS variable + ResizeObserver handle the stage; nothing to rebuild.
+      return;
+    }
+    const needsClipRebuild = changes.zoomOrSnap || changes.activeLayer;
+    if (needsClipRebuild) {
+      timeline.render(project);
+    } else if (changes.selection) {
+      timeline.updateSelectionFast(project);
+    }
+    if (
+      changes.playhead &&
+      !changes.selection &&
+      !changes.activeLayer &&
+      !changes.zoomOrSnap
+    ) {
+      // Playhead-only fast path: move cursor visuals without DOM rebuilds.
+      timeline.setPlayheadFast(project.view.playheadSec);
+      skyOverlay.updatePlayhead(project.view.playheadSec);
+    } else {
+      skyOverlay.render(project);
+    }
+    if (changes.selection && heatmapState.enabled) {
+      // Heatmap scope follows the selection (cueIds priority).
+      refreshHeatmap();
+    }
+    if (appMode === 'builder' && playback.getState() !== 'playing') {
+      syncBuilderSkyToPlayhead(false);
+    }
+    return;
+  }
+
   timeline.render(project);
   layerTabs.setPreviewHiddenLayerIds(previewHiddenLayerIds);
   layerTabs.applySelection(selectedLayerId);
   layerTabs.render(project);
   skyOverlay.render(project);
   settingsModal.syncProject(project);
-  syncAudioStashMode(project);
   if (launchDepthOverlay.isActive()) {
     launchDepthOverlay.refresh();
   }

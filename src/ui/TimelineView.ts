@@ -1307,6 +1307,31 @@ export class TimelineView {
     return { rows, totalHeight: y };
   }
 
+  /**
+   * Feature 022 / US1 (T006): selection-only fast path. Updates `.selected`
+   * and `.primary` classes on already-mounted clip nodes plus the inspector —
+   * never touches rulerEl, lanesEl.innerHTML or trackLabelsEl. Callers must
+   * guarantee clips for the active layer are mounted (same layer, no zoom/
+   * structural change) before taking this path.
+   */
+  public updateSelectionFast(project: ShowProject): void {
+    this.currentProject = project;
+    const selectedIds = new Set(project.view.selectedCueIds);
+    const primaryId =
+      project.view.selectedCueIds[project.view.selectedCueIds.length - 1];
+    const clips = this.lanesEl.querySelectorAll<HTMLElement>('.tl-clip');
+    for (const clip of clips) {
+      // Audio clips carry no cue id and are never part of the selection.
+      if (clip.classList.contains('tl-clip-audio')) continue;
+      const cueId = clip.dataset.cueId;
+      if (!cueId) continue;
+      const isSelected = selectedIds.has(cueId);
+      clip.classList.toggle('selected', isSelected);
+      clip.classList.toggle('primary', isSelected && cueId === primaryId);
+    }
+    this.renderInspector(project);
+  }
+
   public render(project: ShowProject): void {
     this.currentProject = project;
     const prevScrollTop = this.scrollEl.scrollTop;
