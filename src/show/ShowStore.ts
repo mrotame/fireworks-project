@@ -128,6 +128,9 @@ export interface AddCueInput {
   swayIntensity?: number;
   /** Optional explosion scale factor in percent (sanitized/clamped to SHOW_LIMITS bounds) — feature 015 */
   explosionScalePct?: number;
+  /** Feature 023: per-cue ascent-presentation overrides (undefined = inherit). */
+  hideAscentVisuals?: boolean;
+  muteLaunchAudio?: boolean;
 }
 
 export interface UpdateCuePatch {
@@ -147,6 +150,9 @@ export interface UpdateCuePatch {
   swayIntensity?: number | null;
   /** Number clamps into [MIN..MAX_EXPLOSION_SCALE_PCT]; null removes the field (=> 100%) — feature 015 */
   explosionScalePct?: number | null;
+  /** Feature 023: ascent-presentation overrides; null removes the field (=> inherit) */
+  hideAscentVisuals?: boolean | null;
+  muteLaunchAudio?: boolean | null;
 }
 
 export interface SkyDropTrackAllocation {
@@ -395,6 +401,13 @@ export function cloneShowProject(project: ShowProject): ShowProject {
       // Audio layers never carry an authorial burst depth (parity with launch depth guard).
       ...(l.kind !== 'audio' && l.burstDepthCm !== undefined && Number.isFinite(l.burstDepthCm)
         ? { burstDepthCm: sanitizeLaunchDepthCm(l.burstDepthCm) }
+        : {}),
+      // Feature 023: ascent-presentation overrides travel with the structural snapshot (undo/clone).
+      ...(l.kind !== 'audio' && typeof l.hideAscentVisuals === 'boolean'
+        ? { hideAscentVisuals: l.hideAscentVisuals }
+        : {}),
+      ...(l.kind !== 'audio' && typeof l.muteLaunchAudio === 'boolean'
+        ? { muteLaunchAudio: l.muteLaunchAudio }
         : {}),
     })),
     tracks: project.tracks.map((t) => ({ ...t })),
@@ -1161,6 +1174,52 @@ export class ShowStore {
     const next = sanitizeLaunchDepthCm(burstDepthCm);
     if (layer.burstDepthCm === next) return false;
     layer.burstDepthCm = next;
+    this.touch();
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Feature 023 — per-layer ascent-presentation overrides (FR-001/FR-009):
+   * strict-equality patch, one undo entry per mutation session. `null` removes
+   * the override (back to "herdar"); `undefined` leaves the channel unchanged.
+   * Audio layers refuse (parity with setLayerBurstDepth).
+   */
+  public setLayerAscent(
+    layerId: string,
+    patch: { hideAscentVisuals?: boolean | null; muteLaunchAudio?: boolean | null }
+  ): boolean {
+    const layer = this.getLayerById(layerId);
+    if (!layer || layer.kind === 'audio') return false;
+
+    let changed = false;
+    if (patch.hideAscentVisuals !== undefined) {
+      if (patch.hideAscentVisuals === null) {
+        if (layer.hideAscentVisuals !== undefined) {
+          delete layer.hideAscentVisuals;
+          changed = true;
+        }
+      } else if (typeof patch.hideAscentVisuals === 'boolean') {
+        if (layer.hideAscentVisuals !== patch.hideAscentVisuals) {
+          layer.hideAscentVisuals = patch.hideAscentVisuals;
+          changed = true;
+        }
+      }
+    }
+    if (patch.muteLaunchAudio !== undefined) {
+      if (patch.muteLaunchAudio === null) {
+        if (layer.muteLaunchAudio !== undefined) {
+          delete layer.muteLaunchAudio;
+          changed = true;
+        }
+      } else if (typeof patch.muteLaunchAudio === 'boolean') {
+        if (layer.muteLaunchAudio !== patch.muteLaunchAudio) {
+          layer.muteLaunchAudio = patch.muteLaunchAudio;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) return false;
     this.touch();
     this.emit();
     return true;
@@ -2404,6 +2463,14 @@ export class ShowStore {
       cue.explosionScalePct = sanitizeExplosionScalePct(input.explosionScalePct);
     }
 
+    // Feature 023: per-cue ascent-presentation overrides (strict booleans only).
+    if (typeof input.hideAscentVisuals === 'boolean') {
+      cue.hideAscentVisuals = input.hideAscentVisuals;
+    }
+    if (typeof input.muteLaunchAudio === 'boolean') {
+      cue.muteLaunchAudio = input.muteLaunchAudio;
+    }
+
     const resolvedDuration = input.cueDurationSec ?? resolveCueTiming(cue).totalDurationSec;
     this.project.cues.push(cue);
     this.ensureDurationFits(cue.startTime, resolvedDuration);
@@ -2642,6 +2709,30 @@ export class ShowStore {
           cue.explosionScalePct = nextScale;
           changed = true;
         }
+      }
+    }
+
+    // Feature 023: ascent-presentation overrides — strict equality, null removes (inherit).
+    if (patch.hideAscentVisuals !== undefined) {
+      if (patch.hideAscentVisuals === null) {
+        if (cue.hideAscentVisuals !== undefined) {
+          delete cue.hideAscentVisuals;
+          changed = true;
+        }
+      } else if (cue.hideAscentVisuals !== patch.hideAscentVisuals) {
+        cue.hideAscentVisuals = patch.hideAscentVisuals;
+        changed = true;
+      }
+    }
+    if (patch.muteLaunchAudio !== undefined) {
+      if (patch.muteLaunchAudio === null) {
+        if (cue.muteLaunchAudio !== undefined) {
+          delete cue.muteLaunchAudio;
+          changed = true;
+        }
+      } else if (cue.muteLaunchAudio !== patch.muteLaunchAudio) {
+        cue.muteLaunchAudio = patch.muteLaunchAudio;
+        changed = true;
       }
     }
 
