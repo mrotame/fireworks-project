@@ -2515,3 +2515,172 @@ function t024U32(v: number): Uint8Array {
   new DataView(b).setUint32(0, v, true);
   return new Uint8Array(b);
 }
+
+// ---------------------------------------------------------------------------
+// Feature 024 — Otimização de Tokens e Lotes (US1..US5)
+// ---------------------------------------------------------------------------
+describe('Feature 024: responseMode summary/full nas escritas, limites e batch_execute', () => {
+  let client: Client;
+  let serverClose: () => Promise<void>;
+
+  beforeEach(async () => {
+    const session = new McpShowSession();
+    const bridge = new LiveBridgeServer(session, { preferredPort: 0, ackTimeoutMs: 1500 });
+    const ctx = createPyroLabMcpServer({ session, liveBridge: bridge });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    client = new Client({ name: 'feature-024-test', version: '1.0.0' });
+    await Promise.all([
+      ctx.server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    serverClose = async () => {
+      await bridge.close();
+      await client.close();
+      await ctx.server.close();
+    };
+  });
+
+  afterEach(async () => {
+    await serverClose();
+  });
+
+  async function call(name: string, args: Record<string, unknown>) {
+    return client.callTool({ name, arguments: args });
+  }
+
+  async function mkShow(): Promise<void> {
+    await call('create_show', { title: 'Feature 024', durationSec: 60, initialLayers: ['A'] });
+  }
+
+  it('US1: add_cues sem responseMode devolve envelope summary (campos WriteSummary)', async () => {
+    await mkShow();
+    const res = parseToolJson(
+      await call('add_cues', {
+        layerName: 'A',
+        cues: [
+          { type: 'peony', startTime: 1 },
+          { type: 'willow', startTime: 2 },
+        ],
+      })
+    );
+    expect(res.ok).toBe(true);
+    expect(res.tool).toBe('add_cues');
+    expect(res.affectedCount).toBe(2);
+    expect(typeof res.revision).toBe('number');
+    expect((res.context as { layerId: string }).layerId).toBeTruthy();
+    expect(res.warningsTotal).toBe(0);
+    expect(res.warnings).toEqual([]);
+    expect(res.firstId).toBeTruthy();
+    expect(res.lastId).toBeTruthy();
+    expect(res.firstId).not.toBe(res.lastId);
+    // nunca contém array completo de cues
+    expect(res.cues).toBeUndefined();
+    expect(res.createdCount).toBeUndefined();
+  });
+
+  it('US1: add_cues com responseMode "full" devolve payload idêntico ao formato atual', async () => {
+    await mkShow();
+    const res = parseToolJson(
+      await call('add_cues', {
+        layerName: 'A',
+        responseMode: 'full',
+        cues: [{ type: 'peony', startTime: 1 }],
+      })
+    );
+    expect(typeof res.revision).toBe('number');
+    expect(res.layerId).toBeTruthy();
+    expect(res.createdCount).toBe(1);
+    const cues = res.cues as Array<Record<string, unknown>>;
+    expect(cues).toHaveLength(1);
+    expect(cues[0].id).toBeTruthy();
+    expect(cues[0].type).toBe('peony');
+    expect(res.ok).toBeUndefined();
+    expect(res.tool).toBeUndefined();
+  });
+
+  it('US1: avisos repetidos deduplicados ≤10 com contagem total em warningsTotal', async () => {
+    await mkShow();
+    // 15 mines com launchX ⇒ 15 avisos (um por fogo), truncados em 10 únicos.
+    const cues = Array.from({ length: 15 }, (_, i) => ({
+      type: 'mine',
+      startTime: i * 3,
+      launchX: 0.5,
+    }));
+    const res = parseToolJson(await call('add_cues', { layerName: 'A', cues }));
+    expect(res.warningsTotal).toBe(15);
+    expect(res.warnings).toHaveLength(10);
+    expect((res.warnings as string[]).every((w) => w.includes('mine'))).toBe(true);
+  });
+
+  it('US1: add_cues aceita 500 cues e recusa 501 citando o limite; summary ≥70% menor que full', async () => {
+    await mkShow();
+    const bigCues = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ type: 'peony', startTime: (i % 3500) * 0.9 + 1 }));
+
+    const summaryRes = await call('add_cues', { layerName: 'A', cues: bigCues(500) });
+    expect(summaryRes.isError).toBeFalsy();
+    const summaryText = (summaryRes.content as Array<{ text?: string }>)[0].text!;
+    const summaryObj = JSON.parse(summaryText);
+    expect(summaryObj.affectedCount).toBe(500);
+
+    await call('remove_cues', { filter: { layerName: undefined, layerId: (summaryObj.context as { layerId: string }).layerId } });
+
+    const fullRes = await call('add_cues', {
+      layerName: 'A',
+      responseMode: 'full',
+      cues: bigCues(500),
+    });
+    expect(fullRes.isError).toBeFalsy();
+    const fullText = (fullRes.content as Array<{ text?: string }>)[0].text!;
+
+    // SC-001: redução ≥70% em caracteres
+    expect(summaryText.length).toBeLessThan(fullText.length * 0.3);
+
+    await call('remove_cues', { filter: {} });
+
+    const tooMany = await call('add_cues', { layerName: 'A', cues: bigCues(501) });
+    expect(tooMany.isError).toBe(true);
+    const errText = (tooMany.content as Array<{ text?: string }>)[0].text!;
+    expect(errText).toContain('500');
+  });
+
+  it('US1: remove_cues e compose_choreography também usam summary por padrão e full sob demanda', async () => {
+    await mkShow();
+    const added = parseToolJson(
+      await call('add_cues', { layerName: 'A', cues: [{ type: 'peony', startTime: 1 }, { type: 'ring', startTime: 5 }] })
+    );
+    const removed = parseToolJson(await call('remove_cues', { cueIds: [added.firstId as string] }));
+    expect(removed.ok).toBe(true);
+    expect(removed.tool).toBe('remove_cues');
+    expect(removed.affectedCount).toBe(1);
+
+    const composed = parseToolJson(
+      await call('compose_choreography', {
+        layerName: 'A',
+        pattern: 'salvo',
+        count: 3,
+        timeSec: 20,
+        types: ['peony'],
+        colors: ['gold'],
+      })
+    );
+    expect(composed.ok).toBe(true);
+    expect(composed.tool).toBe('compose_choreography');
+    expect(composed.affectedCount).toBe(3);
+    expect((composed.context as { layerId: string }).layerId).toBeTruthy();
+
+    const composedFull = parseToolJson(
+      await call('compose_choreography', {
+        layerName: 'A',
+        pattern: 'fan',
+        count: 3,
+        startTime: 40,
+        types: ['peony'],
+        colors: ['gold'],
+        responseMode: 'full',
+      })
+    );
+    expect(composedFull.ok).toBeUndefined();
+    expect((composedFull.result as { cueCount: number }).cueCount).toBe(3);
+  });
+});
