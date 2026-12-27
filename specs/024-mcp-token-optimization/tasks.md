@@ -70,7 +70,7 @@
 
 **Independent Test**: Quickstart cenário 3 — 500 patches distintos aplicados em uma requisição; variante com cueId inexistente no índice 7 não muta nada e aponta índice+cueId; mistura com `patch`/`cueIds`/`filter` recusada.
 
-- [ ] T011 [P] [US3] RED: adicionar em `tests/unit/mcp-server-tools.test.ts` casos: 500 pares válidos aplicados em 1 chamada (`data-model.md CueUpdateItem`, limite 500); item com cueId inexistente → zero mutação + erro com índice e cueId; cueId duplicado na lista recusado atômico; mistura `updates` + `cueIds|filter|patch` recusada por ambiguidade antes de mutar; `updates` > 500 recusa citando o limite
+- [X] T011 [P] [US3] RED: adicionar em `tests/unit/mcp-server-tools.test.ts` casos: 500 pares válidos aplicados em 1 chamada (`data-model.md CueUpdateItem`, limite 500); item com cueId inexistente → zero mutação + erro com índice e cueId; cueId duplicado na lista recusado atômico; mistura `updates` + `cueIds|filter|patch` recusada por ambiguidade antes de mutar; `updates` > 500 recusa citando o limite
 - [X] T012 [US3] Implementar em `src/mcp/ShowSession.ts` (`updateCues`) o modo `updates` (`data-model.md CueUpdateItem.cueId`, `CueUpdateItem.patch`) em duas fases — fase 1 resolve/valida TODOS os pares reutilizando os validators existentes de patch (inclui unicidade de cueId) acumulando erro com índice; qualquer falha ⇒ zero mutação + `McpDomainError`; fase 2 aplica reaproveitando o caminho de patch atual (research.md R4); adicionar `updates` ao inputSchema + recusa de ambiguidade em `src/mcp/createMcpServer.ts`; gates: `typecheck:mcp`/`build:mcp` + suíte
 
 **Checkpoint**: US1–US3 independentes.
