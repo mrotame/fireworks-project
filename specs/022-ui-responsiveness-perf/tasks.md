@@ -36,9 +36,9 @@ description: "Task list for Desempenho e Fluidez da Interface do Planejador"
 
 **⚠️ CRITICAL**: Concluir antes de iniciar US1 e US2.
 
-- [ ] T003 [P] Definir `ShowChangeFlags`, `ALL_SHOW_CHANGES`, `NO_SHOW_CHANGES` e `mergeShowChangeFlags()` em `src/show/ShowTypes.ts` conforme `data-model.md` (`ShowChangeFlags`: `authorial`, `structure`, `settings`, `audio`, `selection`, `playhead`, `zoomOrSnap`, `activeLayer`, `timelineHeight`, `heatmap`)
-- [ ] T004 Atualizar `ShowStoreListener`, `emit(flags?)`, `updateView()` e combinação OR em `batch()` em `src/show/ShowStore.ts` (mantendo retrocompatibilidade para listeners com 2 parâmetros e usando `ALL_SHOW_CHANGES` como fallback seguro em `loadProject`/`resetNew`/mutações estruturais)
-- [ ] T005 [P] Criar testes unitários para flags segmentadas, `updateView()` granular e merge em `batch()` em `src/show/__tests__/show-change-flags.test.ts`
+- [X] T003 [P] Definir `ShowChangeFlags`, `ALL_SHOW_CHANGES`, `NO_SHOW_CHANGES` e `mergeShowChangeFlags()` em `src/show/ShowTypes.ts` conforme `data-model.md` (`ShowChangeFlags`: `authorial`, `structure`, `settings`, `audio`, `selection`, `playhead`, `zoomOrSnap`, `activeLayer`, `timelineHeight`, `heatmap`)
+- [X] T004 Atualizar `ShowStoreListener`, `emit(flags?)`, `updateView()` e combinação OR em `batch()` em `src/show/ShowStore.ts` (mantendo retrocompatibilidade para listeners com 2 parâmetros e usando `ALL_SHOW_CHANGES` como fallback seguro em `loadProject`/`resetNew`/mutações estruturais)
+- [X] T005 [P] Criar testes unitários para flags segmentadas, `updateView()` granular e merge em `batch()` em `src/show/__tests__/show-change-flags.test.ts`
 
 **Checkpoint**: Fundação pronta — `ShowStore` emite flags precisas sem quebrar nenhum teste existente.
 

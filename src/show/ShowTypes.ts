@@ -227,6 +227,81 @@ export const COLOR_PALETTE_ORDER: readonly ColorPaletteId[] = [
   'custom',
 ];
 
+/**
+ * Precise description of WHAT changed in a ShowStore emission (feature 022 / FR-001..FR-003).
+ * Consumers (UI panels) react only to the flags relevant to them, avoiding full rebuilds on
+ * purely visual changes. Never persisted (.fw/.fwc), never part of UndoHistory or clipboard.
+ */
+export interface ShowChangeFlags {
+  /** Authorial firework changes (cues, timings, seeds, trajectories, colors). */
+  authorial: boolean;
+  /** Structural changes (layers, tracks, order, load/reset, duration). */
+  structure: boolean;
+  /** Project settings changes (scenario, camera, water, volume, mute, loop, depths, ascent). */
+  settings: boolean;
+  /** Audio layer/asset/cue changes. */
+  audio: boolean;
+  /** Block selection change (`view.selectedCueIds`). */
+  selection: boolean;
+  /** Playhead position change (`view.playheadSec`). */
+  playhead: boolean;
+  /** Timeline zoom or snap change. */
+  zoomOrSnap: boolean;
+  /** Active layer tab change (`view.activeLayerId`). */
+  activeLayer: boolean;
+  /** Timeline dock height change (`view.timelineHeightPx`). */
+  timelineHeight: boolean;
+  /** Explicit flag for changes that require recomputing the burst heatmap (scope-dependent). */
+  heatmap: boolean;
+}
+
+/** Safe default used whenever a mutator does not pass specific flags (structural/load/undo paths). */
+export const ALL_SHOW_CHANGES: ShowChangeFlags = {
+  authorial: true,
+  structure: true,
+  settings: true,
+  audio: true,
+  selection: true,
+  playhead: true,
+  zoomOrSnap: true,
+  activeLayer: true,
+  timelineHeight: true,
+  heatmap: true,
+};
+
+/** No-op baseline for OR accumulation. */
+export const NO_SHOW_CHANGES: ShowChangeFlags = {
+  authorial: false,
+  structure: false,
+  settings: false,
+  audio: false,
+  selection: false,
+  playhead: false,
+  zoomOrSnap: false,
+  activeLayer: false,
+  timelineHeight: false,
+  heatmap: false,
+};
+
+/** Logical OR merge of two flag sets (used inside `batch()` accumulation). */
+export function mergeShowChangeFlags(
+  a: ShowChangeFlags,
+  b: ShowChangeFlags
+): ShowChangeFlags {
+  return {
+    authorial: a.authorial || b.authorial,
+    structure: a.structure || b.structure,
+    settings: a.settings || b.settings,
+    audio: a.audio || b.audio,
+    selection: a.selection || b.selection,
+    playhead: a.playhead || b.playhead,
+    zoomOrSnap: a.zoomOrSnap || b.zoomOrSnap,
+    activeLayer: a.activeLayer || b.activeLayer,
+    timelineHeight: a.timelineHeight || b.timelineHeight,
+    heatmap: a.heatmap || b.heatmap,
+  };
+}
+
 export const SHOW_LIMITS = {
   MIN_DURATION_SEC: 5,
   MAX_DURATION_SEC: 3600,
