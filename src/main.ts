@@ -854,17 +854,22 @@ const timeline = new TimelineView({
     previewOverrideCueId = null;
     simAccumulator = 0;
     const project = store.getProject();
-    store.updateView({ playheadSec: timeSec });
-    skyOverlay.updatePlayhead(timeSec);
+    const prevPlayhead = project.view.playheadSec;
+    // T029 / FR-004: seekPreview runs BEFORE updateView so the subscriber's
+    // playhead fast path (syncBuilderSkyToPlayhead reads playback time in
+    // preview mode) seeks the engine exactly once per scrub step — the old
+    // duplicate skyOverlay.updatePlayhead + engine.seekShowToTime calls here
+    // are gone.
     if (playback.getMode() === 'preview') {
       playback.seekPreview(timeSec, project);
     }
-    engine.seekShowToTime(
-      getPreviewVisibleCues(project),
-      timeSec,
-      false,
-      resolveCueDepthForProject
-    );
+    store.updateView({ playheadSec: timeSec });
+    // Edge: scrubbing onto the SAME second emits nothing — refresh the sky
+    // visuals manually so a cleared preview override never goes stale.
+    if (store.getProject().view.playheadSec === prevPlayhead) {
+      skyOverlay.updatePlayhead(timeSec);
+      syncBuilderSkyToPlayhead(false);
+    }
   },
   onChangeZoom: (zoomPxPerSec) => {
     store.updateView({ zoomPxPerSec });
@@ -1234,7 +1239,11 @@ const heatmapState = {
   includeHiddenLayers: false,
 };
 const heatmapBuffer = new Float32Array(HEATMAP_GRID_W * HEATMAP_GRID_H);
-const heatmapOverlay = new HeatmapOverlay(appEl);
+// Feature 022 / US5 (T021): the heatmap front canvas tracks the STAGE region
+// (#stage-viewport), not the whole window, so it stays aligned with the 3D canvas.
+const heatmapOverlay = new HeatmapOverlay(
+  document.getElementById('stage-viewport') as HTMLElement
+);
 
 function heatmapScopeFromProject(project: ShowProject): HeatmapScope {
   const selected = project.view.selectedCueIds;
@@ -3116,47 +3125,110 @@ if (savedHeight !== null) {
 activeType = sidebar.getSelectedType();
 activeColor = sidebar.getSelectedColor();
 
-store.subscribe((project, isDirty) => {
-  sceneRenderer.setScenario(project.settings.scenario);
-  // Feature 019 (T008): settings changes via store/bridge reach the engine immediately.
-  syncAscentPresentationToEngine();
-  sidebar.setScenarioWaterOverride(
-    getScenarioDefinition(project.settings.scenario).includesWaterSurface
-  );
-  topBar.syncProject(project, isDirty);
-  // Feature 014 — music mute mirrors the global setting (R5/FR-015).
-  musicPlayer.setMuted(project.settings.muted);
-  // Feature 021 / T009 — volume do projeto alcança os dois consumidores.
-  audio.setVolume(project.settings.volumePct ?? 100);
-  musicPlayer.setVolume(project.settings.volumePct ?? 100);
-  topBar.setVolume(project.settings.volumePct ?? 100);
-  topBar.syncCameraControls(
-    cameraController.isActive(),
-    cameraController.isCustomPose()
-  );
-  syncSandboxCameraButtons(
-    cameraController.isActive(),
-    cameraController.isCustomPose()
-  );
+store.subscribe((project, isDirty, changes) => {
+  // Feature 022 / US1 — segmented reaction matrix (contracts/ui-perf-contracts.md §1):
+  // purely visual emissions take fast paths instead of full panel rebuilds.
+  const pureView =
+    !changes.authorial &&
+    !changes.structure &&
+    !changes.settings &&
+    !changes.audio;
+  // Feature 022 convergence (T032): settings/audio-driven side effects run
+  // only when the emit can carry them — pure view emits skip them entirely.
+  if (!pureView || changes.settings) {
+    sceneRenderer.setScenario(project.settings.scenario);
+    // Feature 019 (T008): settings changes via store/bridge reach the engine immediately.
+    syncAscentPresentationToEngine();
+    sidebar.setScenarioWaterOverride(
+      getScenarioDefinition(project.settings.scenario).includesWaterSurface
+    );
+    topBar.syncProject(project, isDirty);
+    // Feature 014 — music mute mirrors the global setting (R5/FR-015).
+    musicPlayer.setMuted(project.settings.muted);
+    // Feature 021 / T009 — volume do projeto alcança os dois consumidores.
+    audio.setVolume(project.settings.volumePct ?? 100);
+    musicPlayer.setVolume(project.settings.volumePct ?? 100);
+    topBar.setVolume(project.settings.volumePct ?? 100);
+    topBar.syncCameraControls(
+      cameraController.isActive(),
+      cameraController.isCustomPose()
+    );
+    syncSandboxCameraButtons(
+      cameraController.isActive(),
+      cameraController.isCustomPose()
+    );
+  }
   // Feature 013 — prune removed layers from previewHiddenLayerIds and enforce
   // invariant: selectedLayerId !== null => selectedLayerId === activeLayerId.
-  const layerIdSet = new Set(project.layers.map((l) => l.id));
-  for (const id of previewHiddenLayerIds) {
-    if (!layerIdSet.has(id)) previewHiddenLayerIds.delete(id);
+  // (T032: gated on structure/activeLayer — pure selection/playhead emits skip it.)
+  if (!pureView || changes.structure || changes.activeLayer) {
+    const layerIdSet = new Set(project.layers.map((l) => l.id));
+    for (const id of previewHiddenLayerIds) {
+      if (!layerIdSet.has(id)) previewHiddenLayerIds.delete(id);
+    }
+    if (
+      selectedLayerId !== null &&
+      selectedLayerId !== store.getActiveLayerId()
+    ) {
+      selectedLayerId = null;
+    }
   }
-  if (
-    selectedLayerId !== null &&
-    selectedLayerId !== store.getActiveLayerId()
-  ) {
-    selectedLayerId = null;
+  // T032: the stash panel follows the active layer kind (view) plus any
+  // authorial/structure/audio emit.
+  if (!pureView || changes.activeLayer) {
+    syncAudioStashMode(project);
   }
+
+  if (pureView) {
+    if (changes.timelineHeight) {
+      // Dock height alone: CSS variable + ResizeObserver handle the stage; nothing to rebuild.
+      return;
+    }
+    const needsClipRebuild = changes.zoomOrSnap || changes.activeLayer;
+    if (needsClipRebuild) {
+      timeline.render(project);
+    } else if (changes.selection) {
+      timeline.updateSelectionFast(project);
+    }
+    // T034 / FR-001: decoupled — the playhead cursor/readout refresh runs on
+    // ANY playhead change (even batched with selection), while skyOverlay only
+    // takes the full render path for non-playhead-only updates.
+    if (changes.playhead) {
+      timeline.setPlayheadFast(project.view.playheadSec);
+      topBar.updateTimeReadout(project.view.playheadSec);
+    }
+    const playheadOnly =
+      changes.playhead &&
+      !changes.selection &&
+      !changes.activeLayer &&
+      !changes.zoomOrSnap;
+    if (playheadOnly) {
+      skyOverlay.updatePlayhead(project.view.playheadSec);
+    } else {
+      skyOverlay.render(project);
+    }
+    if (changes.selection && heatmapState.enabled) {
+      // Heatmap scope follows the selection (cueIds priority).
+      refreshHeatmap();
+    }
+    // T028 / FR-002: the engine seek only matters when the playhead moved —
+    // pure selection/zoomOrSnap/activeLayer emits skip it entirely.
+    if (
+      changes.playhead &&
+      appMode === 'builder' &&
+      playback.getState() !== 'playing'
+    ) {
+      syncBuilderSkyToPlayhead(false);
+    }
+    return;
+  }
+
   timeline.render(project);
   layerTabs.setPreviewHiddenLayerIds(previewHiddenLayerIds);
   layerTabs.applySelection(selectedLayerId);
   layerTabs.render(project);
   skyOverlay.render(project);
   settingsModal.syncProject(project);
-  syncAudioStashMode(project);
   if (launchDepthOverlay.isActive()) {
     launchDepthOverlay.refresh();
   }
@@ -3192,20 +3264,141 @@ function isQuotaExceededError(err: unknown): boolean {
   );
 }
 
+/**
+ * Feature 022 / US4 (T018): dedicated autosave Web Worker client.
+ * The .fw v11 encode + IndexedDB write run off the main thread; the main
+ * thread only tracks WHICH blob ids were confirmed sent (immutable keys —
+ * replacement creates a new blobId) so each request carries a small delta.
+ * Falls back transparently to `setTimeout(0)` when `Worker` is unavailable.
+ */
+import type {
+  AutosaveWorkerRequest,
+  AutosaveWorkerResponse,
+} from './show/autosaveWorker';
+
+let autosaveWorker: Worker | null = null;
+let autosaveWorkerBroken = false;
+const pendingWorkerWrites = new Map<
+  number,
+  (response: AutosaveWorkerResponse) => void
+>();
+let nextAutosaveRequestId = 1;
+/** Blob ids confirmed written by the worker cache (delta baseline). */
+const sentAudioBlobIds = new Set<string>();
+
+function getAutosaveWorker(): Worker | null {
+  if (autosaveWorkerBroken) return null;
+  if (autosaveWorker) return autosaveWorker;
+  try {
+    autosaveWorker = new Worker(
+      new URL('./show/autosaveWorker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    autosaveWorker.onmessage = (event: MessageEvent<AutosaveWorkerResponse>) => {
+      const response = event.data;
+      if (response?.type !== 'write-result') return;
+      const resolve = pendingWorkerWrites.get(response.requestId);
+      if (!resolve) return;
+      pendingWorkerWrites.delete(response.requestId);
+      resolve(response);
+    };
+    autosaveWorker.onerror = () => {
+      // Infra indisponível: degrada para o caminho síncrono agendado.
+      autosaveWorkerBroken = true;
+      // T030 / FR-007: settle TODAS as escritas em voo com um resultado de
+      // erro — caso contrário `flushAndMarkSaved()` ficaria aguardando uma
+      // promessa que nunca resolve. A mensagem roteia o catch para o
+      // fallback transparente (isWorkerUnavailableError).
+      const pending = [...pendingWorkerWrites.entries()];
+      pendingWorkerWrites.clear();
+      for (const [requestId, resolve] of pending) {
+        resolve({
+          type: 'write-result',
+          requestId,
+          revisionAtStart: 0,
+          ok: false,
+          isQuotaError: false,
+          errorMessage: 'worker indisponível',
+        });
+      }
+      autosaveWorker?.terminate();
+      autosaveWorker = null;
+    };
+    return autosaveWorker;
+  } catch {
+    autosaveWorkerBroken = true;
+    return null;
+  }
+}
+
+/** Gravação via worker: resolve na resposta `write-result` correspondente. */
+function runAutosaveWriteViaWorker(
+  revisionAtStart: number
+): Promise<{
+  response: AutosaveWorkerResponse;
+  /** Blob ids EFETIVAMENTE enviados nesta requisição (delta baseline). */
+  sentBlobIds: string[];
+  /** IDs deletados CONFIRMADOS pelo worker nesta escrita (para prune). */
+  deleteAudioIds: string[];
+}> {
+  const worker = getAutosaveWorker();
+  if (!worker) {
+    return Promise.reject(new Error('worker indisponível'));
+  }
+  const project = store.getProject();
+  const blobs = store.getAudioBlobs();
+  const upsertAudioBlobs: Array<[string, Uint8Array]> = [];
+  for (const [blobId, bytes] of blobs) {
+    if (!sentAudioBlobIds.has(blobId)) upsertAudioBlobs.push([blobId, bytes]);
+  }
+  const deleteAudioIds = [...sentAudioBlobIds].filter((id) => !blobs.has(id));
+  // T031 / FR-007: captura os keys enviados AGORA — blobs importados durante
+  // a escrita em voo não estão neste request e NÃO podem avançar o baseline.
+  const sentBlobIds = upsertAudioBlobs.map(([blobId]) => blobId);
+  const requestId = nextAutosaveRequestId++;
+  const request: AutosaveWorkerRequest = {
+    type: 'write',
+    requestId,
+    revisionAtStart,
+    schemaVersion: CACHE_SCHEMA_VERSION,
+    savedAt: new Date().toISOString(),
+    project,
+    upsertAudioBlobs,
+    deleteAudioIds,
+  };
+  return new Promise<{
+    response: AutosaveWorkerResponse;
+    sentBlobIds: string[];
+    deleteAudioIds: string[];
+  }>((resolve) => {
+    pendingWorkerWrites.set(requestId, (response) =>
+      resolve({ response, sentBlobIds, deleteAudioIds })
+    );
+    worker.postMessage(request);
+  });
+}
+
 /** Encoda o payload .fw v11 COM bytes reais de áudio e grava o record único. */
 function runAutosaveWrite(): Promise<void> {
+  const revisionAtStart = store.getAuthorialRevision();
   const write = (async () => {
     try {
       // T015: snapshot da revisão ANTES do encode — se a revisão avançar
       // durante a escrita em voo, `pendingSave` permanece true e o debounce
       // já agendado pela política regrava o estado mais recente (SC-001).
-      const revisionAtStart = store.getAuthorialRevision();
-      const fw = encodeFwFile(store.getProject(), store.getAudioBlobs());
-      await writeSessionCache({
-        schemaVersion: CACHE_SCHEMA_VERSION,
-        savedAt: new Date().toISOString(),
-        fw,
-      });
+      const { response, sentBlobIds, deleteAudioIds } =
+        await runAutosaveWriteViaWorker(revisionAtStart);
+      if (!response.ok) {
+        throw Object.assign(new Error(response.errorMessage ?? 'escrita falhou'), {
+          __quota: response.isQuotaError,
+        });
+      }
+      // Confirmado: baseline do delta avança APENAS com os keys enviados
+      // nesta requisição (T031) — nunca com blobs importados no meio.
+      for (const blobId of sentBlobIds) sentAudioBlobIds.add(blobId);
+      // T035 / FR-007: prune dos deletes CONFIRMADOS pelo worker — ids
+      // removidos não podem reaparecer como delete na próxima escrita.
+      for (const blobId of deleteAudioIds) sentAudioBlobIds.delete(blobId);
       if (store.getAuthorialRevision() === revisionAtStart) {
         markWritten(sessionAutosave);
       }
@@ -3213,7 +3406,11 @@ function runAutosaveWrite(): Promise<void> {
       // inatividade do leading-edge mesmo se uma revisão nova chegou no meio.
       lastAutosaveWriteAt = Date.now();
     } catch (err) {
-      if (isQuotaExceededError(err)) {
+      const quota =
+        response_isQuota(err) ||
+        (err instanceof DOMException &&
+          (err.name === 'QuotaExceededError' || err.code === 22));
+      if (quota) {
         // FR-008: mantém o record anterior intacto; aviso único por sessão.
         if (markQuotaWarned(sessionAutosave)) {
           toast.showToast(
@@ -3222,6 +3419,9 @@ function runAutosaveWrite(): Promise<void> {
             6000
           );
         }
+      } else if (isWorkerUnavailableError(err)) {
+        // Fallback transparente: encode+IDB agendado fora do handler de clique.
+        runAutosaveWriteFallback(revisionAtStart);
       } else {
         // Infra do IndexedDB indisponível (ex.: modo anônimo): degradação
         // graciosa — edição segue funcionando, log discreto sem UI.
@@ -3234,6 +3434,52 @@ function runAutosaveWrite(): Promise<void> {
     if (inFlightAutosaveWrite === write) inFlightAutosaveWrite = null;
   });
   return write;
+}
+
+function response_isQuota(err: unknown): boolean {
+  return Boolean(
+    err && typeof err === 'object' && (err as { __quota?: boolean }).__quota === true
+  );
+}
+
+function isWorkerUnavailableError(err: unknown): boolean {
+  return err instanceof Error && err.message === 'worker indisponível';
+}
+
+/** Caminho de fallback sem Worker: nunca roda dentro do handler síncrono. */
+function runAutosaveWriteFallback(revisionAtStart: number): void {
+  window.setTimeout(() => {
+    const write = (async () => {
+      try {
+        const fw = encodeFwFile(store.getProject(), store.getAudioBlobs());
+        await writeSessionCache({
+          schemaVersion: CACHE_SCHEMA_VERSION,
+          savedAt: new Date().toISOString(),
+          fw,
+        });
+        if (store.getAuthorialRevision() === revisionAtStart) {
+          markWritten(sessionAutosave);
+        }
+        lastAutosaveWriteAt = Date.now();
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          if (markQuotaWarned(sessionAutosave)) {
+            toast.showToast(
+              'Sem espaço local para guardar a sessão automaticamente — use "Salvar" (.fw/.fwc) para preservar tudo.',
+              'warning',
+              6000
+            );
+          }
+        } else {
+          console.warn('[pyrolab] autosave de sessão indisponível:', err);
+        }
+      }
+    })();
+    inFlightAutosaveWrite = write;
+    void write.finally(() => {
+      if (inFlightAutosaveWrite === write) inFlightAutosaveWrite = null;
+    });
+  }, 0);
 }
 
 function scheduleAutosaveWrite(): void {
@@ -3283,6 +3529,14 @@ function cancelPendingAutosave(): void {
   if (autosaveDebounceTimer !== null) {
     window.clearTimeout(autosaveDebounceTimer);
     autosaveDebounceTimer = null;
+  }
+  // Feature 022 / T018: troca de projeto ⇒ libera os blobs do show anterior
+  // no cache incremental do worker e realinha o baseline do delta.
+  sentAudioBlobIds.clear();
+  try {
+    getAutosaveWorker()?.postMessage({ type: 'reset-audio-cache' });
+  } catch {
+    /* worker quebrado: fallback cuida do resto */
   }
   realignAfterProjectReplace(sessionAutosave, store.getAuthorialRevision());
 }
@@ -3958,12 +4212,38 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('resize', () => {
-  sceneRenderer.resize(window.innerWidth, window.innerHeight);
+  // Feature 022 / US5 (T024): measure the stage region, not the window — in
+  // builder mode the canvas only covers the free space between panels.
+  const stageRect = stageViewport.getBoundingClientRect();
+  sceneRenderer.resize(
+    stageRect.width > 0 ? stageRect.width : window.innerWidth,
+    stageRect.height > 0 ? stageRect.height : window.innerHeight
+  );
   topBar.syncMeasuredHeight();
   currentTimelineHeightPx = timeline.reclampTimelineHeight();
   syncDebugOverlayOffset();
   skyOverlay.refreshLayout();
 });
+
+// Feature 022 / US5 (T024): ResizeObserver on #stage-viewport keeps the WebGL
+// canvas and sky markers in sync when the timeline dock is dragged, the
+// sidebar collapses/expands, the app mode switches or the window resizes.
+const stageViewport = document.getElementById('stage-viewport') as HTMLElement;
+let lastStageWidth = -1;
+let lastStageHeight = -1;
+const stageResizeObserver = new ResizeObserver((entries) => {
+  const rect = entries[0]?.contentRect;
+  if (!rect) return;
+  const w = Math.round(rect.width);
+  const h = Math.round(rect.height);
+  if (w === lastStageWidth && h === lastStageHeight) return;
+  lastStageWidth = w;
+  lastStageHeight = h;
+  if (w <= 0 || h <= 0) return;
+  sceneRenderer.resize(w, h);
+  skyOverlay.render(store.getProject());
+});
+stageResizeObserver.observe(stageViewport);
 
 window.addEventListener('beforeunload', () => {
   mcpBridge.disconnect(true);

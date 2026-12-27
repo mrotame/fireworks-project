@@ -119,11 +119,33 @@ select:focus-visible,
   outline-offset: 1px;
 }
 
-#fireworks-canvas {
+/* Feature 022 / US5 (T020/T021): the 3D stage lives inside #stage-viewport —
+   an independent layout region. In `builder` mode it occupies ONLY the free
+   space between the panels (top bar, sidebar, timeline dock); in `sandbox`
+   and `play-show` it keeps covering 100vw × 100vh exactly as before. */
+#stage-viewport {
   position: fixed;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-sky);
+}
+
+#app.mode-builder #stage-viewport {
+  top: calc(var(--topbar-height) + 18px);
+  left: calc(var(--sidebar-width) + 24px);
+  right: 12px;
+  bottom: calc(var(--timeline-height) + 18px);
+}
+
+#app.mode-builder:has(.sidebar.collapsed) #stage-viewport {
+  left: 12px;
+}
+
+#fireworks-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   display: block;
   cursor: default;
   touch-action: none;
@@ -175,6 +197,18 @@ select:focus-visible,
 
 #app.mode-play-show #fireworks-canvas {
   cursor: none;
+}
+
+/* Feature 022 / US5 polish (T025): in builder mode the panels no longer sit
+   over the animated canvas — backdrop-filter there would only blur static
+   black at continuous GPU cost. Disabled for builder ONLY; sandbox and
+   play-show keep the glass aesthetic untouched (FR-009/FR-011). */
+#app.mode-builder .top-bar,
+#app.mode-builder .sidebar,
+#app.mode-builder .sidebar-toggle,
+#app.mode-builder .timeline-dock {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 /* =========================================================================
@@ -1284,7 +1318,7 @@ select:focus-visible,
    Sky Stage Overlay (Playhead-Gated 2D Target Markers in Builder Mode)
    ========================================================================= */
 .sky-stage-overlay {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 8;
   pointer-events: auto;
@@ -1316,7 +1350,7 @@ select:focus-visible,
 }
 
 .sky-trajectory-svg {
-  position: fixed;
+  position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -3966,17 +4000,17 @@ select:focus-visible,
    ========================================================================== */
 
 #heatmap-overlay {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 6; /* above the sky canvas, below HUD chrome (top bar/sidebar/timeline) */
   pointer-events: none;
 }
 
 #heatmap-overlay .heatmap-front-canvas {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
+  height: 100%;
 }
 
 #heatmap-overlay .heatmap-top-panel {

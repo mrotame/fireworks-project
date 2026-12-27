@@ -55,6 +55,8 @@ export class SettingsModal {
   private currentProject: ShowProject | null = null;
   private target: SettingsModalTarget = { kind: 'project' };
   private openState = false;
+  /** Feature 022 / T007: fingerprint of the last rendered display state (skip redundant rebuilds). */
+  private lastDisplayKey: string | null = null;
 
   constructor(callbacks: SettingsModalCallbacks) {
     this.root = document.getElementById('settings-modal-root')!;
@@ -80,6 +82,7 @@ export class SettingsModal {
     this.openState = true;
     this.root.hidden = false;
     this.render();
+    this.lastDisplayKey = this.displayKey(project);
     requestAnimationFrame(() => {
       const input = this.root.querySelector<HTMLInputElement>('#settings-depth-cm');
       input?.focus();
@@ -95,6 +98,7 @@ export class SettingsModal {
     this.openState = true;
     this.root.hidden = false;
     this.render();
+    this.lastDisplayKey = this.displayKey(project);
     requestAnimationFrame(() => {
       const input = this.root.querySelector<HTMLInputElement>('#settings-depth-cm');
       input?.focus();
@@ -112,17 +116,49 @@ export class SettingsModal {
 
   public syncProject(project: ShowProject): void {
     this.currentProject = project;
-    if (this.openState) {
-      if (this.target.kind === 'layer') {
-        const layerId = this.target.layerId;
-        const layer = project.layers.find((l) => l.id === layerId);
-        if (!layer || layer.kind === 'audio') {
-          this.close();
-          return;
-        }
+    if (!this.openState) return; // Closed modal: nothing to rebuild (feature 022 / T007).
+    if (this.target.kind === 'layer') {
+      const layerId = this.target.layerId;
+      const layer = project.layers.find((l) => l.id === layerId);
+      if (!layer || layer.kind === 'audio') {
+        this.close();
+        return;
       }
-      this.render();
     }
+    // Feature 022 / T007: skip the innerHTML rebuild when nothing the modal
+    // displays changed (selection/playhead/zoom emits must not re-render).
+    const key = this.displayKey(project);
+    if (key === this.lastDisplayKey) return;
+    this.lastDisplayKey = key;
+    this.render();
+  }
+
+  /** Serialized fingerprint of every value renderModal reads from the project. */
+  private displayKey(project: ShowProject): string {
+    const s = project.settings;
+    const target = this.target;
+    const layer =
+      target.kind === 'layer'
+        ? project.layers.find((l) => l.id === target.layerId) ?? null
+        : null;
+    return JSON.stringify({
+      t: this.target,
+      s: [
+        s.scenario,
+        s.camera ?? null,
+        s.waterEnabled,
+        s.loopShow,
+        s.muted,
+        s.volumePct ?? 100,
+        s.launchDepthCm ?? null,
+        s.burstDepthCm ?? null,
+        s.hideAscentVisuals ?? false,
+        s.muteLaunchAudio ?? false,
+      ],
+      l: layer
+        ? [layer.id, layer.name, layer.kind ?? 'fireworks', layer.launchDepthCm ?? null, layer.burstDepthCm ?? null]
+        : null,
+    });
   }
 
   private render(): void {

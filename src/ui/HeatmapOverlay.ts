@@ -155,8 +155,17 @@ export class HeatmapOverlay {
   }
 
   private resizeFrontCanvas(): void {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    // Feature 022 / US5 (T021): measure the overlay's own region (inside
+    // #stage-viewport) instead of the whole window.
+    const rootRect = this.root.getBoundingClientRect();
+    const w = Math.max(
+      rootRect.width > 0 ? Math.round(rootRect.width) : window.innerWidth,
+      1
+    );
+    const h = Math.max(
+      rootRect.height > 0 ? Math.round(rootRect.height) : window.innerHeight,
+      1
+    );
     if (this.frontCanvas.width !== w || this.frontCanvas.height !== h) {
       this.frontCanvas.width = w;
       this.frontCanvas.height = h;

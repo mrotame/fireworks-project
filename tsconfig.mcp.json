@@ -15,5 +15,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/mcp", "src/show", "src/types.ts"]
+  "include": ["src/mcp", "src/show", "src/types.ts"],
+  "exclude": ["src/show/autosaveWorker.ts"]
 }

@@ -18,8 +18,14 @@
         color: #eef0f4;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
       }
-      #fireworks-canvas {
+      #stage-viewport {
         position: fixed;
+        inset: 0;
+        overflow: hidden;
+        background: #000000;
+      }
+      #fireworks-canvas {
+        position: absolute;
         inset: 0;
         width: 100%;
         height: 100%;
@@ -56,13 +62,23 @@
   </head>
   <body>
     <div id="app" class="mode-builder">
-      <canvas id="fireworks-canvas"></canvas>
+      <div id="stage-viewport" aria-label="Palco 3D">
+        <canvas id="fireworks-canvas"></canvas>
 
-      <div
-        id="sky-stage-overlay"
-        class="sky-stage-overlay"
-        aria-label="Palco de posicionamento no céu"
-      ></div>
+        <div
+          id="sky-stage-overlay"
+          class="sky-stage-overlay"
+          aria-label="Palco de posicionamento no céu"
+        ></div>
+
+        <div
+          id="launch-depth-overlay"
+          class="launch-depth-overlay"
+          role="region"
+          aria-label="Posicionamento visual da linha de disparo"
+          hidden
+        ></div>
+      </div>
 
       <header id="top-bar" class="top-bar" aria-label="Barra de ações do show"></header>
 
@@ -104,14 +120,6 @@
         class="camera-hud-pill"
         role="region"
         aria-label="Ferramenta de câmera 3D"
-        hidden
-      ></div>
-
-      <div
-        id="launch-depth-overlay"
-        class="launch-depth-overlay"
-        role="region"
-        aria-label="Posicionamento visual da linha de disparo"
         hidden
       ></div>
 

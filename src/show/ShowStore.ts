@@ -51,6 +51,10 @@ import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
   AUDIO_FORMAT_ORDER,
+  ALL_SHOW_CHANGES,
+  NO_SHOW_CHANGES,
+  ShowChangeFlags,
+  mergeShowChangeFlags,
   AudioAsset,
   AudioCue,
   AudioFormatId,
@@ -95,7 +99,11 @@ export interface UpdateSettingsPatch {
   volumePct?: number;
 }
 
-export type ShowStoreListener = (project: ShowProject, isDirty: boolean) => void;
+export type ShowStoreListener = (
+  project: ShowProject,
+  isDirty: boolean,
+  changes: ShowChangeFlags
+) => void;
 
 export interface CueInterval {
   startTime: number;
@@ -418,6 +426,8 @@ export class ShowStore {
   private idCounter = 1;
   private dropSpawnIndex = 0;
   private batchDepth = 0;
+  // Feature 022: OR-accumulated flags of all inner emissions while batched.
+  private pendingBatchFlags: ShowChangeFlags = NO_SHOW_CHANGES;
   private readonly listeners = new Set<ShowStoreListener>();
 
   constructor(initial?: ShowProject) {
@@ -450,12 +460,28 @@ export class ShowStore {
     };
   }
 
-  private emit(): void {
+  private emit(flags?: ShowChangeFlags): void {
     // Batch operations (FR-023) notify once with the final state instead of
     // firing per inner mutation — a single re-render / undo entry per batch.
-    if (this.batchDepth > 0) return;
+    if (this.batchDepth > 0) {
+      this.pendingBatchFlags = mergeShowChangeFlags(
+        this.pendingBatchFlags,
+        flags ?? ALL_SHOW_CHANGES
+      );
+      return;
+    }
+    // Feature 022: mutators that do not pass flags keep the safe full-rebuild
+    // default (ALL_SHOW_CHANGES); explicit flags are OR-merged with whatever
+    // accumulated inside an enclosing batch.
+    const effective =
+      flags === undefined
+        ? this.pendingBatchFlags === NO_SHOW_CHANGES
+          ? ALL_SHOW_CHANGES
+          : this.pendingBatchFlags
+        : mergeShowChangeFlags(flags, this.pendingBatchFlags);
+    this.pendingBatchFlags = NO_SHOW_CHANGES;
     for (const listener of this.listeners) {
-      listener(this.project, this.dirty);
+      listener(this.project, this.dirty, effective);
     }
   }
 
@@ -882,11 +908,19 @@ export class ShowStore {
 
   public updateView(patch: Partial<TimelineViewState>, markDirty = false): void {
     let changed = false;
+    // Feature 022: precise per-field change flags so UI consumers can take
+    // fast paths instead of full rebuilds.
+    let viewFlags: ShowChangeFlags | undefined;
+    const orViewFlag = (key: keyof ShowChangeFlags): void => {
+      if (!viewFlags) viewFlags = { ...NO_SHOW_CHANGES };
+      viewFlags[key] = true;
+    };
     if (patch.playheadSec !== undefined) {
       const next = roundTime(clamp(patch.playheadSec, 0, this.project.durationSec));
       if (next !== this.project.view.playheadSec) {
         this.project.view.playheadSec = next;
         changed = true;
+        orViewFlag('playhead');
       }
     }
     if (patch.zoomPxPerSec !== undefined) {
@@ -898,6 +932,7 @@ export class ShowStore {
       if (next !== this.project.view.zoomPxPerSec) {
         this.project.view.zoomPxPerSec = next;
         changed = true;
+        orViewFlag('zoomOrSnap');
       }
     }
     if (
@@ -906,6 +941,7 @@ export class ShowStore {
     ) {
       this.project.view.snapEnabled = patch.snapEnabled;
       changed = true;
+      orViewFlag('zoomOrSnap');
     }
     if (patch.selectedCueIds !== undefined) {
       const cueIdSet = new Set(this.project.cues.map((c) => c.id));
@@ -917,6 +953,7 @@ export class ShowStore {
       ) {
         this.project.view.selectedCueIds = next;
         changed = true;
+        orViewFlag('selection');
       }
     }
     if ('activeLayerId' in patch) {
@@ -933,6 +970,7 @@ export class ShowStore {
           this.project.view.activeLayerId = nextActive;
         }
         changed = true;
+        orViewFlag('activeLayer');
       }
     }
     if (patch.timelineHeightPx !== undefined) {
@@ -946,13 +984,17 @@ export class ShowStore {
       if (next !== this.project.view.timelineHeightPx) {
         this.project.view.timelineHeightPx = next;
         changed = true;
+        orViewFlag('timelineHeight');
       }
     }
     if (!changed) return;
     if (markDirty) {
       this.touch();
+      // A dirty view change still carries authorial weight for consumers.
+      if (!viewFlags) viewFlags = { ...NO_SHOW_CHANGES };
+      viewFlags.authorial = true;
     }
-    this.emit();
+    this.emit(viewFlags);
   }
 
   // =========================================================================
@@ -1060,8 +1102,12 @@ export class ShowStore {
     // Transient visual state (research D4 / FR-001): collapse/expand never marks
     // dirty, updates updatedAt nor advances the authorial revision — the
     // autosave must not persist or schedule a write for it.
+    // T033 / FR-001: scoped emit — `collapsed` has no rendering consumer in
+    // the builder (timeline rows are tracks only since feature 020/T020), so
+    // a pure-view NO_SHOW_CHANGES emission replaces the ALL default and
+    // skips every rebuild path.
     layer.collapsed = !layer.collapsed;
-    this.emit();
+    this.emit(NO_SHOW_CHANGES);
     return layer.collapsed;
   }
 
