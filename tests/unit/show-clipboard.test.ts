@@ -1200,3 +1200,118 @@ describe('ShowClipboard — explosionScalePct no envelope "cues" (feature 015 / 
     expect(badResult.message).toMatch(/250/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Feature 023 (T018/T030) — decisões de subida por camada/cue no clipboard
+// Contract: specs/023-scoped-rocket-hiding/data-model.md §5
+// Envelope v1 mantido: ausente = herdar (compatibilidade por ausência).
+// ---------------------------------------------------------------------------
+
+describe('ShowClipboard — hideAscentVisuals/muteLaunchAudio (feature 023 / T018)', () => {
+  it('roundtrips the tri-state on cues: true/false gravados, ausente não serializa', () => {
+    const text = serializeCuesToClipboard([
+      makeCue({ id: 'cue-a', hideAscentVisuals: true }),
+      makeCue({ id: 'cue-b', startTime: 5, muteLaunchAudio: false }),
+      makeCue({ id: 'cue-c', startTime: 9, hideAscentVisuals: false, muteLaunchAudio: true }),
+      makeCue({ id: 'cue-d', startTime: 13 }), // herdar — campos omitidos
+    ]);
+    expect(text).not.toContain('cue-a'); // ids nunca cruzam o wire
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'cues') return;
+    expect(result.envelope.cues[0]).toMatchObject({ hideAscentVisuals: true });
+    expect(result.envelope.cues[0].muteLaunchAudio).toBeUndefined();
+    expect(result.envelope.cues[1]).toMatchObject({ muteLaunchAudio: false });
+    expect(result.envelope.cues[2]).toMatchObject({
+      hideAscentVisuals: false,
+      muteLaunchAudio: true,
+    });
+    // herdar = ausência literal no payload (envelope antigo valida por ausência)
+    expect('hideAscentVisuals' in result.envelope.cues[3]).toBe(false);
+    expect('muteLaunchAudio' in result.envelope.cues[3]).toBe(false);
+  });
+
+  it('rejects non-boolean ascent values on cues atomically (INVALID_CUE com field)', () => {
+    for (const value of ['true', 1, null, {}]) {
+      const r1 = parseClipboardText(
+        envelopeJson([validCueRaw({ hideAscentVisuals: value })])
+      );
+      expect(r1.ok).toBe(false);
+      if (r1.ok) continue;
+      expect(r1.reason).toBe('INVALID_CUE');
+      expect(r1.detail?.field).toBe('hideAscentVisuals');
+
+      const r2 = parseClipboardText(
+        envelopeJson([validCueRaw({ muteLaunchAudio: value })])
+      );
+      expect(r2.ok).toBe(false);
+      if (r2.ok) continue;
+      expect(r2.reason).toBe('INVALID_CUE');
+      expect(r2.detail?.field).toBe('muteLaunchAudio');
+    }
+  });
+
+  it('roundtrips the tri-state on layers and carries cue overrides inside "layer"', () => {
+    const layer = makeLayer({ hideAscentVisuals: true, muteLaunchAudio: false });
+    const cues = [makeCue({ id: 'cue-a', trackId: 'track-1', hideAscentVisuals: false })];
+    const text = serializeLayerToClipboard(layer, [makeTrack()], cues);
+    const result = parseClipboardText(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok || result.envelope.format !== 'layer') return;
+    expect(result.envelope.layer.hideAscentVisuals).toBe(true);
+    expect(result.envelope.layer.muteLaunchAudio).toBe(false);
+    expect(result.envelope.layer.cues[0]).toMatchObject({ hideAscentVisuals: false });
+  });
+
+  it('omits layer ascent fields when undefined (herdar) and on audio layers', () => {
+    const inherit = serializeLayerToClipboard(makeLayer(), [makeTrack()], []);
+    expect(inherit).not.toContain('hideAscentVisuals');
+    expect(inherit).not.toContain('muteLaunchAudio');
+
+    // Serializer de camada de áudio nunca grava os campos (parity burst 015).
+    const audioLayer: ShowLayer = {
+      id: 'layer-2',
+      name: 'Música',
+      kind: 'audio',
+      collapsed: false,
+      visible: true,
+    };
+    const audioText = serializeAudioLayerToClipboard(
+      audioLayer,
+      [{ id: 'track-2', layerId: 'layer-2', name: 'Faixa 1' }],
+      [],
+      [makeAudioAsset()]
+    );
+    expect(audioText).not.toContain('hideAscentVisuals');
+    expect(audioText).not.toContain('muteLaunchAudio');
+  });
+
+  it('refuses ascent fields present on an audio layer payload (INVALID_ENVELOPE)', () => {
+    for (const field of ['hideAscentVisuals', 'muteLaunchAudio']) {
+      const text = JSON.stringify({
+        app: CLIPBOARD_APP_ID,
+        format: 'layer',
+        version: CLIPBOARD_ENVELOPE_VERSION,
+        layer: {
+          name: 'Trilha',
+          visible: true,
+          kind: 'audio',
+          [field]: true,
+          tracks: [{ ref: 't0', name: 'Faixa 1' }],
+          cues: [],
+          audioCues: [],
+        },
+      });
+      const result = parseClipboardText(text);
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.reason).toBe('INVALID_ENVELOPE');
+    }
+  });
+
+  it('old envelopes without the new fields still validate (compat por ausência)', () => {
+    // Envelope v1 pré-feature 023: sem os campos — parseia normalmente.
+    const legacy = envelopeJson([validCueRaw()]);
+    expect(parseClipboardText(legacy).ok).toBe(true);
+  });
+});

@@ -65,6 +65,10 @@ export interface ShowClipboardCuePayload {
   swayIntensity?: number;
   /** Optional manual explosion scale in percent (25..400) — feature 015. */
   explosionScalePct?: number;
+  /** Feature 023: cue ascent-visual override — absent = herdar. */
+  hideAscentVisuals?: boolean;
+  /** Feature 023: cue ascent-audio override — absent = herdar. */
+  muteLaunchAudio?: boolean;
 }
 
 export interface ShowClipboardCuesEnvelope {
@@ -122,6 +126,10 @@ export interface ShowClipboardLayerPayload {
   launchDepthCm?: number;
   /** Feature 015: layer burst-depth override — fireworks layers only, never audio. */
   burstDepthCm?: number;
+  /** Feature 023: layer ascent-visual override — absent = herdar; never on audio layers. */
+  hideAscentVisuals?: boolean;
+  /** Feature 023: layer ascent-audio override — absent = herdar; never on audio layers. */
+  muteLaunchAudio?: boolean;
   tracks: ShowClipboardLayerTrackPayload[];
   cues: ShowClipboardLayerCuePayload[];
   audioCues?: ShowClipboardAudioLayerCuePayload[];
@@ -234,6 +242,13 @@ export function serializeLayerToClipboard(
     layer.burstDepthCm !== undefined &&
     isValidLaunchDepthCm(layer.burstDepthCm)
       ? { burstDepthCm: layer.burstDepthCm }
+      : {}),
+    // Feature 023: ascent overrides ride along for fireworks layers only.
+    ...(layer.kind !== 'audio' && layer.hideAscentVisuals !== undefined
+      ? { hideAscentVisuals: layer.hideAscentVisuals }
+      : {}),
+    ...(layer.kind !== 'audio' && layer.muteLaunchAudio !== undefined
+      ? { muteLaunchAudio: layer.muteLaunchAudio }
       : {}),
     tracks: trackPayloads,
     cues: cuePayloads,
@@ -362,6 +377,13 @@ function serializeCueFields(cue: ShowCue): ShowClipboardCuePayload {
   }
   if (cue.explosionScalePct !== undefined) {
     item.explosionScalePct = cue.explosionScalePct;
+  }
+  // Feature 023: tri-state ascent overrides ride along (absent = herdar).
+  if (cue.hideAscentVisuals !== undefined) {
+    item.hideAscentVisuals = cue.hideAscentVisuals;
+  }
+  if (cue.muteLaunchAudio !== undefined) {
+    item.muteLaunchAudio = cue.muteLaunchAudio;
   }
   return item;
 }
@@ -546,6 +568,28 @@ function parseLayerPayload(raw: unknown):
     burstDepthCm = raw.burstDepthCm;
   }
 
+  // Feature 023: ascent overrides — optional booleans, fireworks layers only.
+  let hideAscentVisuals: boolean | undefined;
+  let muteLaunchAudio: boolean | undefined;
+  if (raw.hideAscentVisuals !== undefined) {
+    if (isAudioLayer || typeof raw.hideAscentVisuals !== 'boolean') {
+      return fail(
+        'INVALID_ENVELOPE',
+        'camada colada com "hideAscentVisuals" inválido.'
+      );
+    }
+    hideAscentVisuals = raw.hideAscentVisuals;
+  }
+  if (raw.muteLaunchAudio !== undefined) {
+    if (isAudioLayer || typeof raw.muteLaunchAudio !== 'boolean') {
+      return fail(
+        'INVALID_ENVELOPE',
+        'camada colada com "muteLaunchAudio" inválido.'
+      );
+    }
+    muteLaunchAudio = raw.muteLaunchAudio;
+  }
+
   // Tracks: non-empty array of { ref, name } with unique local refs.
   if (!Array.isArray(raw.tracks) || raw.tracks.length === 0) {
     return fail(
@@ -671,6 +715,8 @@ function parseLayerPayload(raw: unknown):
   };
   if (launchDepthCm !== undefined) layer.launchDepthCm = launchDepthCm;
   if (burstDepthCm !== undefined) layer.burstDepthCm = burstDepthCm;
+  if (hideAscentVisuals !== undefined) layer.hideAscentVisuals = hideAscentVisuals;
+  if (muteLaunchAudio !== undefined) layer.muteLaunchAudio = muteLaunchAudio;
   return { ok: true, layer };
 }
 
@@ -875,6 +921,23 @@ function parseCuePayload(raw: unknown, index: number): CueParseOutcome {
       );
     }
     cue.explosionScalePct = explosionScalePct;
+  }
+
+  // Feature 023: optional tri-state ascent overrides — booleans only; anything
+  // else present rejects the whole payload atomically.
+  const hideAscentVisuals = raw.hideAscentVisuals;
+  if (hideAscentVisuals !== undefined) {
+    if (typeof hideAscentVisuals !== 'boolean') {
+      return cueFail(index, 'hideAscentVisuals', 'hideAscentVisuals deve ser true/false.');
+    }
+    cue.hideAscentVisuals = hideAscentVisuals;
+  }
+  const muteLaunchAudio = raw.muteLaunchAudio;
+  if (muteLaunchAudio !== undefined) {
+    if (typeof muteLaunchAudio !== 'boolean') {
+      return cueFail(index, 'muteLaunchAudio', 'muteLaunchAudio deve ser true/false.');
+    }
+    cue.muteLaunchAudio = muteLaunchAudio;
   }
 
   // Unknown extra fields are intentionally ignored (evolution tolerance).
