@@ -203,7 +203,16 @@ export class SceneRenderer {
       alpha: false,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    // Feature 022 convergence (T036 / FR-009): measure the canvas's OWN rect
+    // (inside #stage-viewport) so the first builder-mode frame matches the
+    // stage region before the ResizeObserver fires; window size is only a
+    // fallback when the rect is degenerate.
+    const initialRect = canvas.getBoundingClientRect();
+    const initialW =
+      initialRect.width > 0 ? initialRect.width : window.innerWidth;
+    const initialH =
+      initialRect.height > 0 ? initialRect.height : window.innerHeight;
+    this.renderer.setSize(initialW, initialH, false);
     this.renderer.setClearColor(0x000000, 1);
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -211,7 +220,7 @@ export class SceneRenderer {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x000000);
 
-    const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+    const aspect = initialW / Math.max(initialH, 1);
     // 75° vertical FOV and 24000 far plane to cover 10km curved coastal horizons & far offshore bursts
     this.camera = new THREE.PerspectiveCamera(75, aspect, 0.8, 24000);
     this.camera.rotation.order = 'YXZ';
@@ -274,10 +283,10 @@ export class SceneRenderer {
     );
 
     const invFocal = 2.0 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
-    const viewportH = window.innerHeight * this.renderer.getPixelRatio();
+    const viewportH = initialH * this.renderer.getPixelRatio();
 
     this.planarReflection = new PlanarReflectionPass(
-      window.innerWidth * this.renderer.getPixelRatio(),
+      initialW * this.renderer.getPixelRatio(),
       viewportH
     );
 

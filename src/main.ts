@@ -3190,17 +3190,20 @@ store.subscribe((project, isDirty, changes) => {
     } else if (changes.selection) {
       timeline.updateSelectionFast(project);
     }
-    if (
+    // T034 / FR-001: decoupled — the playhead cursor/readout refresh runs on
+    // ANY playhead change (even batched with selection), while skyOverlay only
+    // takes the full render path for non-playhead-only updates.
+    if (changes.playhead) {
+      timeline.setPlayheadFast(project.view.playheadSec);
+      topBar.updateTimeReadout(project.view.playheadSec);
+    }
+    const playheadOnly =
       changes.playhead &&
       !changes.selection &&
       !changes.activeLayer &&
-      !changes.zoomOrSnap
-    ) {
-      // Playhead-only fast path: move cursor visuals without DOM rebuilds.
-      timeline.setPlayheadFast(project.view.playheadSec);
+      !changes.zoomOrSnap;
+    if (playheadOnly) {
       skyOverlay.updatePlayhead(project.view.playheadSec);
-      // T032: topBar.syncProject is settings-gated now — keep the readout fresh.
-      topBar.updateTimeReadout(project.view.playheadSec);
     } else {
       skyOverlay.render(project);
     }
@@ -3335,6 +3338,8 @@ function runAutosaveWriteViaWorker(
   response: AutosaveWorkerResponse;
   /** Blob ids EFETIVAMENTE enviados nesta requisição (delta baseline). */
   sentBlobIds: string[];
+  /** IDs deletados CONFIRMADOS pelo worker nesta escrita (para prune). */
+  deleteAudioIds: string[];
 }> {
   const worker = getAutosaveWorker();
   if (!worker) {
@@ -3364,9 +3369,10 @@ function runAutosaveWriteViaWorker(
   return new Promise<{
     response: AutosaveWorkerResponse;
     sentBlobIds: string[];
+    deleteAudioIds: string[];
   }>((resolve) => {
     pendingWorkerWrites.set(requestId, (response) =>
-      resolve({ response, sentBlobIds })
+      resolve({ response, sentBlobIds, deleteAudioIds })
     );
     worker.postMessage(request);
   });
@@ -3380,9 +3386,8 @@ function runAutosaveWrite(): Promise<void> {
       // T015: snapshot da revisão ANTES do encode — se a revisão avançar
       // durante a escrita em voo, `pendingSave` permanece true e o debounce
       // já agendado pela política regrava o estado mais recente (SC-001).
-      const { response, sentBlobIds } = await runAutosaveWriteViaWorker(
-        revisionAtStart
-      );
+      const { response, sentBlobIds, deleteAudioIds } =
+        await runAutosaveWriteViaWorker(revisionAtStart);
       if (!response.ok) {
         throw Object.assign(new Error(response.errorMessage ?? 'escrita falhou'), {
           __quota: response.isQuotaError,
@@ -3391,6 +3396,9 @@ function runAutosaveWrite(): Promise<void> {
       // Confirmado: baseline do delta avança APENAS com os keys enviados
       // nesta requisição (T031) — nunca com blobs importados no meio.
       for (const blobId of sentBlobIds) sentAudioBlobIds.add(blobId);
+      // T035 / FR-007: prune dos deletes CONFIRMADOS pelo worker — ids
+      // removidos não podem reaparecer como delete na próxima escrita.
+      for (const blobId of deleteAudioIds) sentAudioBlobIds.delete(blobId);
       if (store.getAuthorialRevision() === revisionAtStart) {
         markWritten(sessionAutosave);
       }

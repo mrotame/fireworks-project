@@ -187,3 +187,11 @@ Entregar `ShowChangeFlags` + `updateSelectionFast` + guarda do `SettingsModal` +
 4. **US4**: autosave fora da thread principal com áudios grandes.
 5. **US5**: separação do palco 3D em regiões independentes de layout.
 6. **Polish**: limpeza de CSS residual + validação completa (`quickstart.md`).
+
+---
+
+## Phase 10: Convergence
+
+- [X] T034 Decouple `timeline.setPlayheadFast` and `topBar.updateTimeReadout` inside the `pureView` branch of `store.subscribe` in `src/main.ts` so they run whenever `changes.playhead` is true (even when batched with `changes.selection`, avoiding a stale playhead/time readout while keeping `skyOverlay.render` for non-playhead-only updates) per FR-001 (partial)
+- [X] T035 Prune confirmed `deleteAudioIds` from `sentAudioBlobIds` in `runAutosaveWrite` / `runAutosaveWriteViaWorker` in `src/main.ts` after a successful worker response so deleted blob IDs are not resent on every subsequent autosave per FR-007 (partial)
+- [X] T036 Read initial `canvas.getBoundingClientRect()` (with `window.innerWidth`/`innerHeight` fallback when zero) in the `SceneRenderer` constructor (`src/engine/SceneRenderer.ts`) so the first frame in `builder` mode matches `#stage-viewport` before the `ResizeObserver` fires per FR-009 (partial)
