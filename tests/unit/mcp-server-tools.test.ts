@@ -2316,6 +2316,176 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     });
     expect(badView.isError).toBe(true);
   });
+
+  // -------------------------------------------------------------------------
+  // Feature 023 (T021 RED): paridade MCP das decisões de subida por camada/cue
+  // (contracts/mcp-ascent-parity.md). DEVE FALHAR até T022/T023 mapearem
+  // set_ascent + campos por cue + bloco ascent no inspect. Contagem 20 SEM bump.
+  // -------------------------------------------------------------------------
+
+  it('Feature 023 (T021): manage_layer set_ascent, create com campos, add/update_cues tri-state e inspect reporta efetivos', async () => {
+    const tools = await client.listTools();
+    expect(tools.tools).toHaveLength(20); // contagem inalterada (R5)
+
+    await client.callTool({
+      name: 'create_show',
+      arguments: { title: 'Escopos 023', durationSec: 60 },
+    });
+
+    // 1. manage_layer create aceita os dois campos opcionais (camada de fogos).
+    const createdLayer = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: {
+          action: 'create',
+          name: 'Camada Oculta',
+          hideAscentVisuals: true,
+          muteLaunchAudio: false,
+        },
+      })
+    );
+    expect(createdLayer.isError).toBeFalsy();
+    const createdLayerId = (
+      createdLayer.layer as { id?: string } | undefined
+    )?.id ?? 'layer-2';
+
+    // 2. set_ascent grava decisões e recusa camada de áudio com hint pt-BR.
+    const setOk = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: {
+          action: 'set_ascent',
+          layerId: createdLayerId,
+          hideAscentVisuals: false,
+          muteLaunchAudio: null, // null = herdar
+        },
+      })
+    );
+    expect(setOk.isError).toBeFalsy();
+
+    const audioLayer = parseToolJson(
+      await client.callTool({
+        name: 'manage_layer',
+        arguments: { action: 'create', name: 'Trilha', kind: 'audio' },
+      })
+    );
+    expect(audioLayer.isError).toBeFalsy();
+    const audioLayerId = (audioLayer.layer as { id?: string } | undefined)?.id ?? 'layer-3';
+    const refused = await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'set_ascent', layerId: audioLayerId, hideAscentVisuals: true },
+    });
+    expect(refused.isError).toBe(true);
+    const refusedJson = JSON.stringify(parseToolJson(refused));
+    expect(refusedJson).toContain('áudio');
+
+    // Ação sem efeito (nenhum campo presente) é erro com hint.
+    const noEffect = await client.callTool({
+      name: 'manage_layer',
+      arguments: { action: 'set_ascent', layerId: createdLayerId },
+    });
+    expect(noEffect.isError).toBe(true);
+
+    // 3. add_cues com campos tri-state por cue (boolean | null; null = herdar).
+    const added = parseToolJson(
+      await client.callTool({
+        name: 'add_cues',
+        arguments: {
+          layerId: createdLayerId,
+          cues: [
+            { type: 'peony', colorPalette: 'gold', startTime: 1, hideAscentVisuals: true },
+            { type: 'peony', colorPalette: 'gold', startTime: 5, muteLaunchAudio: false },
+            { type: 'mine', colorPalette: 'gold', startTime: 9, hideAscentVisuals: true }, // warning não bloqueante
+          ],
+        },
+      })
+    );
+    expect(added.isError).toBeFalsy();
+    const addedWarnings = (added.warnings as string[] | undefined) ?? [];
+    expect(addedWarnings.some((w) => w.includes('mine') || w.includes('subida'))).toBe(true);
+
+    // Valor não-booleano é recusado com erro acionável.
+    const badFlag = await client.callTool({
+      name: 'add_cues',
+      arguments: {
+        layerId: createdLayerId,
+        cues: [{ type: 'peony', colorPalette: 'gold', startTime: 20, hideAscentVisuals: 'sim' }],
+      },
+    });
+    expect(badFlag.isError).toBe(true);
+
+    // 4. update_cues com patch tri-state (null restaura herdar).
+    const firstCue = ((added.cues as Array<{ id: string }>)[0]).id;
+    const upd = parseToolJson(
+      await client.callTool({
+        name: 'update_cues',
+        arguments: { cueIds: [firstCue], patch: { hideAscentVisuals: null } },
+      })
+    );
+    expect(upd.isError).toBeFalsy();
+    expect(upd.updatedCount).toBe(1);
+
+    // 5. inspect_show reporta bloco ascent (cru + efetivo) por camada e por cue.
+    const inspected = parseToolJson(
+      await client.callTool({
+        name: 'inspect_show',
+        arguments: { includeCues: true },
+      })
+    );
+    expect(inspected.isError).toBeFalsy();
+    const layers = inspected.layers as Array<Record<string, unknown>>;
+    const scoped = layers.find((l) => l.id === createdLayerId);
+    expect(scoped).toBeDefined();
+    const ascentLayer = scoped!.ascent as Record<string, unknown>;
+    expect(ascentLayer).toBeDefined();
+    expect(typeof ascentLayer.hideVisualsEffective).toBe('boolean');
+    expect(typeof ascentLayer.muteAudioEffective).toBe('boolean');
+
+    const cues = inspected.cues as Array<Record<string, unknown>>;
+    const cueEntry = cues.find((c) => c.id === firstCue);
+    expect(cueEntry).toBeDefined();
+    const ascentCue = cueEntry!.ascent as Record<string, unknown>;
+    expect(ascentCue).toBeDefined();
+    expect(typeof ascentCue.hideVisualsEffective).toBe('boolean');
+    expect(typeof ascentCue.muteAudioEffective).toBe('boolean');
+  });
+
+  it('Feature 023 (T024): decisões de subida por camada/cue sobrevivem o round-trip encode-light/decode da ponte', () => {
+    // Precedente 019/T015: paridade herdada do codec .fw v12 sem endpoint novo.
+    const session = new McpShowSession();
+    session.createShow({ title: 'Ponte 023' });
+    session.manageLayer({
+      action: 'create',
+      name: 'Camada Decidida',
+      hideAscentVisuals: true,
+      muteLaunchAudio: false,
+    });
+    const layerId = session
+      .getProject()
+      .layers.find((l) => l.name === 'Camada Decidida')!.id;
+    session.addCues({
+      layerId,
+      cues: [
+        { type: 'peony', colorPalette: 'gold', startTime: 1, hideAscentVisuals: false },
+      ],
+    });
+
+    const lightB64 = session.encodeToFwBase64Light();
+    const decoded = McpShowSession.decodeFromFwBase64(lightB64);
+    const decodedLayer = decoded.layers.find(
+      (l) => l.name === 'Camada Decidida'
+    )!;
+    expect(decodedLayer.hideAscentVisuals).toBe(true);
+    expect(decodedLayer.muteLaunchAudio).toBe(false);
+    const decodedCue = decoded.cues[0];
+    expect(decodedCue.hideAscentVisuals).toBe(false);
+
+    const fullB64 = session.encodeToFwBase64();
+    const decodedFull = McpShowSession.decodeFromFwBase64(fullB64);
+    expect(
+      decodedFull.layers.find((l) => l.id === decodedLayer.id)!.hideAscentVisuals
+    ).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------

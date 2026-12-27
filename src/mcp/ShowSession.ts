@@ -135,6 +135,29 @@ export function validateAscentFlagOrThrow(
   return value;
 }
 
+/**
+ * Feature 023 (T022) — strict tri-state gate for scoped ascent decisions at the
+ * MCP edge: `true`/`false` set the override, `null`/omitted mean "herdar".
+ * Anything else is REFUSED with an actionable error (parity 019's boolean gate,
+ * extended with null).
+ */
+export function validateScopedAscentFlagOrThrow(
+  value: unknown,
+  field: 'hideAscentVisuals' | 'muteLaunchAudio'
+): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'boolean') {
+    throw new McpDomainError(
+      'INVALID_INPUT',
+      `${field} deve ser true, false ou null (recebido: ${JSON.stringify(value)}).`,
+      field === 'hideAscentVisuals'
+        ? 'Informe hideAscentVisuals: true/false para fixar a decisão local da subida ou null/omitir para herdar a camada/projeto.'
+        : 'Informe muteLaunchAudio: true/false para fixar a decisão local de áudio da subida ou null/omitir para herdar a camada/projeto.'
+    );
+  }
+  return value;
+}
+
 export type ManageLayerInput =
   | {
       action: 'create';
@@ -145,6 +168,10 @@ export type ManageLayerInput =
       launchDepthCm?: number | null;
       /** Feature 015 — burst depth override on creation (fireworks layers only). */
       burstDepthCm?: number | null;
+      /** Feature 023 — ascent-presentation overrides on creation (fireworks layers only); null = herdar. */
+      hideAscentVisuals?: boolean | null;
+      /** Feature 023 — ascent-audio override on creation (fireworks layers only); null = herdar. */
+      muteLaunchAudio?: boolean | null;
     }
   | { action: 'rename'; layerId: string; name: string }
   | { action: 'set_visibility'; layerId: string; visible: boolean }
@@ -155,6 +182,14 @@ export type ManageLayerInput =
       layerId: string;
       /** Feature 015 — number sets the override; null inherits from the project. */
       burstDepthCm: number | null;
+    }
+  | {
+      action: 'set_ascent';
+      layerId: string;
+      /** Feature 023 — null | omitted = herdar; at least one field must be present. */
+      hideAscentVisuals?: boolean | null;
+      /** Feature 023 — null | omitted = herdar; at least one field must be present. */
+      muteLaunchAudio?: boolean | null;
     }
   | { action: 'remove'; layerId: string; force?: boolean };
 
@@ -217,6 +252,10 @@ export interface McpAddCueItem {
   swayIntensity?: number;
   /** Feature 015 — manual explosion scale in percent (25..400); absent = 100. */
   explosionScalePct?: number;
+  /** Feature 023 — per-cue ascent overrides; null/omitted = herdar. */
+  hideAscentVisuals?: boolean | null;
+  /** Feature 023 — per-cue ascent-audio override; null/omitted = herdar. */
+  muteLaunchAudio?: boolean | null;
   trackId?: string;
 }
 
@@ -251,6 +290,10 @@ export interface McpUpdateCuePatch {
   swayIntensity?: number | null;
   /** Feature 015 — number sets the scale (25..400); null restores automatic (100%). */
   explosionScalePct?: number | null;
+  /** Feature 023 — ascent overrides; boolean fixes, null restores "herdar". */
+  hideAscentVisuals?: boolean | null;
+  /** Feature 023 — ascent-audio override; boolean fixes, null restores "herdar". */
+  muteLaunchAudio?: boolean | null;
   targetLayerId?: string;
 }
 
@@ -1010,6 +1053,25 @@ export class McpShowSession {
           input.burstDepthCm !== null
             ? validateBurstDepthCmOrThrow(input.burstDepthCm)
             : undefined;
+        // Feature 023 — ascent overrides on creation (fireworks layers only, parity burst 015).
+        if (
+          kind === 'audio' &&
+          ((input.hideAscentVisuals !== undefined && input.hideAscentVisuals !== null) ||
+            (input.muteLaunchAudio !== undefined && input.muteLaunchAudio !== null))
+        ) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'Decisões de subida (hideAscentVisuals/muteLaunchAudio) são exclusivas de camadas de fogos e não se aplica camadas de áudio.'
+          );
+        }
+        const validatedHideAscent = validateScopedAscentFlagOrThrow(
+          input.hideAscentVisuals,
+          'hideAscentVisuals'
+        );
+        const validatedMuteAscent = validateScopedAscentFlagOrThrow(
+          input.muteLaunchAudio,
+          'muteLaunchAudio'
+        );
         const created = this.store.addLayer(
           input.name?.trim(),
           {
@@ -1031,6 +1093,13 @@ export class McpShowSession {
         }
         if (input.collapsed === true) {
           this.store.toggleLayerCollapsed(created.layer.id);
+        }
+        // Feature 023 — apply creation-time ascent decisions (one extra mutator call).
+        if (validatedHideAscent !== undefined || validatedMuteAscent !== undefined) {
+          this.store.setLayerAscent(created.layer.id, {
+            hideAscentVisuals: validatedHideAscent ?? null,
+            muteLaunchAudio: validatedMuteAscent ?? null,
+          });
         }
         const revision = this.bumpRevision('mcp');
         const layer = this.store.getLayerById(created.layer.id)!;
@@ -1169,6 +1238,52 @@ export class McpShowSession {
           layer: { ...updated },
           launchDepth: resolveLayerLaunchDepth(this.store.getProject(), updated),
           burstDepth: resolveLayerBurstDepth(this.store.getProject(), updated),
+          layers: this.store.getProject().layers.map((l) => ({ ...l })),
+        };
+      }
+
+      case 'set_ascent': {
+        const layer = this.store.getLayerById(input.layerId);
+        if (!layer) {
+          throw new McpDomainError(
+            'LAYER_NOT_FOUND',
+            `Camada "${input.layerId}" não encontrada.`,
+            'Use inspect_show para listar os IDs de camadas existentes.'
+          );
+        }
+        if (layer.kind === 'audio') {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'Decisões de subida (hideAscentVisuals/muteLaunchAudio) são exclusivas de camadas de fogos e não se aplicam a camadas de áudio.',
+            'Use set_launch_depth/set_burst_depth ou as opções globais em update_show_settings para camadas de áudio.'
+          );
+        }
+        const hasHide = input.hideAscentVisuals !== undefined;
+        const hasMute = input.muteLaunchAudio !== undefined;
+        if (!hasHide && !hasMute) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            'A ação "set_ascent" exige ao menos um dos campos hideAscentVisuals ou muteLaunchAudio.',
+            'Informe true/false para fixar a decisão local ou null/omitir por campo para voltar a herdar.'
+          );
+        }
+        const nextHide = validateScopedAscentFlagOrThrow(
+          input.hideAscentVisuals,
+          'hideAscentVisuals'
+        );
+        const nextMute = validateScopedAscentFlagOrThrow(
+          input.muteLaunchAudio,
+          'muteLaunchAudio'
+        );
+        this.store.setLayerAscent(input.layerId, {
+          hideAscentVisuals: hasHide ? (nextHide ?? null) : undefined,
+          muteLaunchAudio: hasMute ? (nextMute ?? null) : undefined,
+        });
+        const revision = this.bumpRevision('mcp');
+        const updated = this.store.getLayerById(input.layerId)!;
+        return {
+          revision,
+          layer: { ...updated },
           layers: this.store.getProject().layers.map((l) => ({ ...l })),
         };
       }
@@ -1864,6 +1979,17 @@ export class McpShowSession {
           ? validateExplosionScalePctOrThrow(item.explosionScalePct)
           : undefined;
 
+      // Feature 023 — per-cue ascent overrides: accepted and persisted for ALL
+      // types (mine included, FR-012: no simulation effect); non-blocking
+      // warning when present on mine (parity 008's mine warnings).
+      const hideAscentVisuals = validateScopedAscentFlagOrThrow(
+        item.hideAscentVisuals,
+        'hideAscentVisuals'
+      );
+      const muteLaunchAudio = validateScopedAscentFlagOrThrow(
+        item.muteLaunchAudio,
+        'muteLaunchAudio'
+      );
       return {
         index: idx + 1,
         type,
@@ -1882,6 +2008,8 @@ export class McpShowSession {
         launchAngleDeg,
         swayIntensity,
         explosionScalePct,
+        hideAscentVisuals,
+        muteLaunchAudio,
         ignoredAscentFields,
         trackId: item.trackId,
         totalDurationSec: resolvedPreview.totalDurationSec,
@@ -1943,6 +2071,8 @@ export class McpShowSession {
         launchAngleDeg: item.launchAngleDeg,
         swayIntensity: item.swayIntensity,
         explosionScalePct: item.explosionScalePct,
+        hideAscentVisuals: item.hideAscentVisuals ?? undefined,
+        muteLaunchAudio: item.muteLaunchAudio ?? undefined,
       });
 
       if (!added) {
@@ -1955,6 +2085,16 @@ export class McpShowSession {
       if (item.ignoredAscentFields.length > 0) {
         warnings.push(
           `Fogo #${item.index} (${added.id}, tipo "${added.type}") não possui fase de subida: parâmetro(s) ${item.ignoredAscentFields.join(', ')} ignorado(s).`
+        );
+      }
+      // Feature 023 (FR-012) — on mine the ascent decisions are ACCEPTED AND
+      // PERSISTED but have no simulation effect (instant jet, no ascent phase).
+      if (
+        !hasRocketAscent(added.type) &&
+        (item.hideAscentVisuals !== undefined || item.muteLaunchAudio !== undefined)
+      ) {
+        warnings.push(
+          `Fogo #${item.index} (${added.id}, tipo "${added.type}") não possui fase de subida: decisões hideAscentVisuals/muteLaunchAudio gravadas mas sem efeito.`
         );
       }
 
@@ -2100,6 +2240,19 @@ export class McpShowSession {
         : patch.explosionScalePct !== undefined
           ? validateExplosionScalePctOrThrow(patch.explosionScalePct)
           : undefined;
+    // Feature 023 — tri-state ascent overrides (null = herdar).
+    const patchHideAscentVisuals =
+      patch.hideAscentVisuals === null
+        ? null
+        : patch.hideAscentVisuals !== undefined
+          ? validateScopedAscentFlagOrThrow(patch.hideAscentVisuals, 'hideAscentVisuals')
+          : undefined;
+    const patchMuteLaunchAudio =
+      patch.muteLaunchAudio === null
+        ? null
+        : patch.muteLaunchAudio !== undefined
+          ? validateScopedAscentFlagOrThrow(patch.muteLaunchAudio, 'muteLaunchAudio')
+          : undefined;
 
     if (
       patch.targetLayerId !== undefined &&
@@ -2236,6 +2389,20 @@ export class McpShowSession {
         nextExplosionScalePct = patchExplosionScalePct;
       }
 
+      // Feature 023 — ascent overrides ride with any type (mine included, FR-012).
+      let nextHideAscentVisuals: boolean | undefined = cue.hideAscentVisuals;
+      if (patchHideAscentVisuals === null) {
+        nextHideAscentVisuals = undefined;
+      } else if (patchHideAscentVisuals !== undefined) {
+        nextHideAscentVisuals = patchHideAscentVisuals;
+      }
+      let nextMuteLaunchAudio: boolean | undefined = cue.muteLaunchAudio;
+      if (patchMuteLaunchAudio === null) {
+        nextMuteLaunchAudio = undefined;
+      } else if (patchMuteLaunchAudio !== undefined) {
+        nextMuteLaunchAudio = patchMuteLaunchAudio;
+      }
+
       return {
         cueId: cue.id,
         originalTrackId: cue.trackId,
@@ -2250,6 +2417,8 @@ export class McpShowSession {
         nextLaunchAngleDeg,
         nextSwayIntensity,
         nextExplosionScalePct,
+        nextHideAscentVisuals,
+        nextMuteLaunchAudio,
         ignoredAscentFields,
         totalDurationSec: resolved.totalDurationSec,
       };
@@ -2320,6 +2489,17 @@ export class McpShowSession {
         cue.explosionScalePct = plan.nextExplosionScalePct;
       } else {
         delete cue.explosionScalePct;
+      }
+      // Feature 023 — apply ascent overrides (delete restores "herdar").
+      if (plan.nextHideAscentVisuals !== undefined) {
+        cue.hideAscentVisuals = plan.nextHideAscentVisuals;
+      } else {
+        delete cue.hideAscentVisuals;
+      }
+      if (plan.nextMuteLaunchAudio !== undefined) {
+        cue.muteLaunchAudio = plan.nextMuteLaunchAudio;
+      } else {
+        delete cue.muteLaunchAudio;
       }
 
       // Ensure non-overlapping track occupancy in destLayerId

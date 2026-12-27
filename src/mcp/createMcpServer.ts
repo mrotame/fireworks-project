@@ -446,6 +446,7 @@ export function createPyroLabMcpServer(
             'set_collapsed',
             'set_launch_depth',
             'set_burst_depth',
+            'set_ascent',
             'remove',
           ])
           .describe('Operação a executar na camada'),
@@ -483,6 +484,20 @@ export function createPyroLabMcpServer(
           .describe(
             'Profundidade própria de explosão da camada em cm na escala 1:10 (250..100000), ou null para herdar do projeto (obrigatório em set_burst_depth, opcional em create; exclusivo de camadas de fogos)'
           ),
+        hideAscentVisuals: z
+          .boolean()
+          .nullable()
+          .optional()
+          .describe(
+            'Decisão local da camada sobre os efeitos visuais da subida (true = esconder, false = mostrar); null ou omitido = herdar o projeto (em set_ascent exige ao menos um dos dois campos; exclusivo de camadas de fogos)'
+          ),
+        muteLaunchAudio: z
+          .boolean()
+          .nullable()
+          .optional()
+          .describe(
+            'Decisão local da camada sobre o áudio de subida/morteiro (true = silenciar, false = audível); null ou omitido = herdar o projeto (exclusivo de camadas de fogos)'
+          ),
         force: z
           .boolean()
           .optional()
@@ -500,6 +515,8 @@ export function createPyroLabMcpServer(
             collapsed: args.collapsed,
             launchDepthCm: args.launchDepthCm,
             burstDepthCm: args.burstDepthCm,
+            hideAscentVisuals: args.hideAscentVisuals,
+            muteLaunchAudio: args.muteLaunchAudio,
           });
           return formatMcpJsonResult(result);
         }
@@ -587,6 +604,27 @@ export function createPyroLabMcpServer(
               action: 'set_burst_depth',
               layerId: args.layerId,
               burstDepthCm: args.burstDepthCm,
+            })
+          );
+        }
+
+        if (args.action === 'set_ascent') {
+          if (
+            args.hideAscentVisuals === undefined &&
+            args.muteLaunchAudio === undefined
+          ) {
+            throw new McpDomainError(
+              'INVALID_INPUT',
+              'Informe ao menos um dentre hideAscentVisuals e muteLaunchAudio na action "set_ascent".',
+              'Use true/false para fixar a decisão local ou null por campo para voltar a herdar.'
+            );
+          }
+          return formatMcpJsonResult(
+            session.manageLayer({
+              action: 'set_ascent',
+              layerId: args.layerId,
+              hideAscentVisuals: args.hideAscentVisuals,
+              muteLaunchAudio: args.muteLaunchAudio,
             })
           );
         }
@@ -906,6 +944,16 @@ export function createPyroLabMcpServer(
                 .number()
                 .optional()
                 .describe('Escala manual da explosão em % (inteiro 25..400, padrão 100; afeta apenas a detonação — subida e áudio inalterados); fora da faixa é recusado com erro acionável'),
+              hideAscentVisuals: z
+                .boolean()
+                .nullable()
+                .optional()
+                .describe('Decisão local do fogo sobre os efeitos visuais da subida (true = esconder, false = mostrar); null ou omitido = herdar camada/projeto. Em mine: aceito e persistido sem efeito na simulação (warning não bloqueante).'),
+              muteLaunchAudio: z
+                .boolean()
+                .nullable()
+                .optional()
+                .describe('Decisão local do fogo sobre o áudio de subida/morteiro (true = silenciar, false = audível); null ou omitido = herdar camada/projeto. Em mine: aceito e persistido sem efeito na simulação.'),
               trackId: z.string().optional().describe('Preferência opcional de faixa na camada (se omitido junto com layerId/layerName, usa automaticamente a primeira faixa livre da primeira camada visível)'),
             })
           )
@@ -972,6 +1020,16 @@ export function createPyroLabMcpServer(
               .nullable()
               .optional()
               .describe('Escala manual da explosão em % (inteiro 25..400) ou null para restaurar o automático (100%); fora da faixa é recusado com erro acionável'),
+            hideAscentVisuals: z
+              .boolean()
+              .nullable()
+              .optional()
+              .describe('Decisão local do fogo sobre os efeitos visuais da subida (true/false) ou null para voltar a herdar camada/projeto'),
+            muteLaunchAudio: z
+              .boolean()
+              .nullable()
+              .optional()
+              .describe('Decisão local do fogo sobre o áudio de subida/morteiro (true/false) ou null para voltar a herdar camada/projeto'),
             targetLayerId: z.string().optional(),
           })
           .describe('Campos a modificar nos fogos selecionados (use null em customAscentSec/customAfterglowSec/launchX/launchAngleDeg/swayIntensity/explosionScalePct para restaurar automático)'),

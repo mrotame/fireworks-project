@@ -1,4 +1,5 @@
 import { FireworkTypeId } from '../types';
+import { resolveAscentPresentation } from './AscentCascade';
 import {
   ResolvedLayerBurstDepth,
   ResolvedProjectBurstDepth,
@@ -102,9 +103,19 @@ export interface InspectedLayerSummary {
   launchDepth: ResolvedLayerLaunchDepth;
   /** Feature 015 — resolved burst (detonation) depth for this layer. */
   burstDepth: ResolvedLayerBurstDepth;
+  /** Feature 023 — raw + cascade-effective ascent decisions (fireworks layers only). */
+  ascent?: AscentInspectionBlock;
   trackCount: number;
   cueCount: number;
   tracks: InspectedTrackSummary[];
+}
+
+/** Feature 023 — raw local decisions (undefined = herdar) + cascade-effective states. */
+export interface AscentInspectionBlock {
+  hideVisuals?: boolean;
+  muteAudio?: boolean;
+  hideVisualsEffective: boolean;
+  muteAudioEffective: boolean;
 }
 
 export interface TimelineBucketSummary {
@@ -144,6 +155,8 @@ export interface InspectedCueDetail {
   swayMode: TrajectoryParamMode;
   /** Feature 015 — effective manual explosion scale (100 when absent). */
   explosionScalePct: number;
+  /** Feature 023 — raw + cascade-effective ascent decisions for this cue. */
+  ascent: AscentInspectionBlock;
 }
 
 export interface ShowInspectionSummary {
@@ -247,6 +260,28 @@ export function inspectShow(
         cueCount: trackCueCounts.get(t.id) ?? 0,
       }));
     const cueCount = layerTracks.reduce((sum, t) => sum + t.cueCount, 0);
+    // Feature 023 — ascent decisions ride along for fireworks layers only
+    // (audio layers never carry them; parity with the burst-depth policy).
+    const ascentBlock: AscentInspectionBlock | undefined =
+      layer.kind === 'audio'
+        ? undefined
+        : (() => {
+            const resolved = resolveAscentPresentation(
+              undefined,
+              layer,
+              project.settings
+            );
+            return {
+              ...(layer.hideAscentVisuals !== undefined
+                ? { hideVisuals: layer.hideAscentVisuals }
+                : {}),
+              ...(layer.muteLaunchAudio !== undefined
+                ? { muteAudio: layer.muteLaunchAudio }
+                : {}),
+              hideVisualsEffective: resolved.hideVisuals,
+              muteAudioEffective: resolved.muteAudio,
+            };
+          })();
     return {
       id: layer.id,
       name: layer.name,
@@ -255,6 +290,7 @@ export function inspectShow(
       collapsed: layer.collapsed,
       launchDepth: resolveLayerLaunchDepth(project, layer),
       burstDepth: resolveLayerBurstDepth(project, layer),
+      ...(ascentBlock ? { ascent: ascentBlock } : {}),
       trackCount: layerTracks.length,
       cueCount,
       tracks: layerTracks,
@@ -378,6 +414,8 @@ export function inspectShow(
 
   if (options.includeCues) {
     const limit = Math.max(1, Math.min(500, Math.round(options.limit ?? 100)));
+    // Feature 023 — layer lookup for per-cue cascade resolution.
+    const layerByIdCues = new Map(project.layers.map((l) => [l.id, l]));
     const filtered = entries.filter((e) => {
       if (options.layerId && e.layerId !== options.layerId) return false;
       if (options.fromSec !== undefined && e.startTime < options.fromSec - 1e-6) {
@@ -423,6 +461,24 @@ export function inspectShow(
         swayMode: traj.swayMode,
         explosionScalePct:
           e.cue.explosionScalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT,
+        // Feature 023 — cue-level ascent block (raw + cascade-effective).
+        ascent: (() => {
+          const resolved = resolveAscentPresentation(
+            e.cue,
+            layerByIdCues.get(e.layerId),
+            project.settings
+          );
+          return {
+            ...(e.cue.hideAscentVisuals !== undefined
+              ? { hideVisuals: e.cue.hideAscentVisuals }
+              : {}),
+            ...(e.cue.muteLaunchAudio !== undefined
+              ? { muteAudio: e.cue.muteLaunchAudio }
+              : {}),
+            hideVisualsEffective: resolved.hideVisuals,
+            muteAudioEffective: resolved.muteAudio,
+          };
+        })(),
       };
     });
   }
