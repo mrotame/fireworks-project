@@ -46,6 +46,34 @@ export function createPyroLabMcpServer(
   });
 
   // =========================================================================
+  // Feature 024 — dispatcher interno (research.md R2): cada tool expõe um
+  // invocador puro `async (args) => data`; o registro apenas o embrulha com
+  // try/catch + formatação. `batch_execute` reutiliza os mesmos invocadores.
+  // =========================================================================
+  const toolInvokers = new Map<string, (args: any) => Promise<unknown>>();
+
+  function registerWrappedTool(
+    name: string,
+    // O SDK sobrecarrega registerTool com generics de zod; a tipagem estrita
+    // vive nos call sites originais (inputSchema zod), não neste embrulho.
+    spec: any,
+    invoke: (...args: any[]) => unknown
+  ): void {
+    toolInvokers.set(name, invoke as (args: any) => Promise<unknown>);
+    server.registerTool(
+      name,
+      spec,
+      (async (args: any) => {
+        try {
+          return formatMcpJsonResult(await invoke(args));
+        } catch (err) {
+          return formatMcpErrorResult(err);
+        }
+      }) as any
+    );
+  }
+
+  // =========================================================================
   // Resources (Read-Only)
   // =========================================================================
 
@@ -161,7 +189,7 @@ export function createPyroLabMcpServer(
   // Group A — Catalog & Reference
   // =========================================================================
 
-  server.registerTool(
+  registerWrappedTool(
     'get_pyrolab_catalog',
     {
       title: 'Consultar Catálogo do PyroLab',
@@ -169,7 +197,7 @@ export function createPyroLabMcpServer(
         'Retorna todos os 17 tipos de fogos, 11 paletas de cor, cenários 3D disponíveis (black, night-beach), limites da câmera 3D (x, y, z, yawDeg, pitchDeg), limites e marcos de profundidade de disparo em cm na escala 1:10 (250..100000 cm, incluindo horizonte e curvatura da Terra), limites de profundidade de explosão (burstDepthRange: 250..100000 cm na mesma escala 1:10; automático = explosão no plano de partida efetivo) e de escala manual de explosão por fogo (explosionScaleRange: 25..400%, padrão 100%), perfis de tempo padrão (subida e pós-explosão), sistema de coordenadas do céu (x: 0.04..0.96, y: 0.06..0.82), limites de trajetória/balanço (launchX, launchAngleDeg -60..60, swayIntensity 0..1) e recomendações coreográficas.',
       inputSchema: {},
     },
-    async () => formatMcpJsonResult(getPyroLabCatalog())
+    async () => getPyroLabCatalog()
   );
 
   // =========================================================================
@@ -184,7 +212,7 @@ export function createPyroLabMcpServer(
     pitchDeg: z.number().optional().describe('Inclinação vertical em graus (-82..82, padrão 21°)'),
   });
 
-  server.registerTool(
+  registerWrappedTool(
     'create_show',
     {
       title: 'Criar Novo Show',
@@ -245,21 +273,19 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         const revision = session.createShow(args);
         const show = inspectShow(session.getProject(), {
           sourceFilePath: session.lastSavedPath,
           isDirty: session.isDirty(),
           audioBlobs: session.store.getAudioBlobs(),
         });
-        return formatMcpJsonResult({ revision, show });
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return { revision, show };
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'open_fw_show',
     {
       title: 'Abrir Show .fw/.fwc',
@@ -270,7 +296,7 @@ export function createPyroLabMcpServer(
       },
     },
     async ({ filePath }) => {
-      try {
+
         const loaded = await readFwFileFromDisk(filePath);
         const revision = session.loadProjectFromDisk(
           loaded.project,
@@ -282,18 +308,16 @@ export function createPyroLabMcpServer(
           isDirty: session.isDirty(),
           audioBlobs: session.store.getAudioBlobs(),
         });
-        return formatMcpJsonResult({
+        return {
           revision,
           filePath: loaded.filePath,
           show,
-        });
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        };
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'save_fw_show',
     {
       title: 'Salvar Show em Arquivo .fw/.fwc',
@@ -318,7 +342,7 @@ export function createPyroLabMcpServer(
       },
     },
     async ({ filePath, overwrite, confirmAudioDiscard, allowIncompleteAudio }) => {
-      try {
+
         const saved = await saveFwFileToDisk(
           session.getProject(),
           filePath,
@@ -331,21 +355,19 @@ export function createPyroLabMcpServer(
         );
         session.markSaved(saved.filePath);
         const project = session.getProject();
-        return formatMcpJsonResult({
+        return {
           filePath: saved.filePath,
           bytesWritten: saved.bytesWritten,
           revision: session.revision,
           title: project.title,
           cueCount: project.cues.length,
           durationSec: project.durationSec,
-        });
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        };
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'update_show_settings',
     {
       title: 'Atualizar Configurações do Show',
@@ -400,10 +422,10 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         const { revision, warnings } = session.updateSettings(args);
         const project = session.getProject();
-        return formatMcpJsonResult({
+        return {
           revision,
           title: project.title,
           durationSec: project.durationSec,
@@ -420,10 +442,8 @@ export function createPyroLabMcpServer(
           launchDepth: resolveProjectLaunchDepth(project.settings),
           burstDepth: resolveProjectBurstDepth(project.settings),
           ...(warnings.length > 0 ? { warnings } : {}),
-        });
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        };
+      
     }
   );
 
@@ -431,7 +451,7 @@ export function createPyroLabMcpServer(
   // Group C — Layer -> Track Hierarchy
   // =========================================================================
 
-  server.registerTool(
+  registerWrappedTool(
     'manage_layer',
     {
       title: 'Gerenciar Camadas',
@@ -505,7 +525,7 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         if (args.action === 'create') {
           const result = session.manageLayer({
             action: 'create',
@@ -518,7 +538,7 @@ export function createPyroLabMcpServer(
             hideAscentVisuals: args.hideAscentVisuals,
             muteLaunchAudio: args.muteLaunchAudio,
           });
-          return formatMcpJsonResult(result);
+          return result;
         }
 
         if (!args.layerId) {
@@ -535,13 +555,12 @@ export function createPyroLabMcpServer(
               'name é obrigatório para action "rename".'
             );
           }
-          return formatMcpJsonResult(
-            session.manageLayer({
+          return session.manageLayer({
               action: 'rename',
               layerId: args.layerId,
               name: args.name,
             })
-          );
+          ;
         }
 
         if (args.action === 'set_visibility') {
@@ -551,13 +570,12 @@ export function createPyroLabMcpServer(
               'visible (boolean) é obrigatório para action "set_visibility".'
             );
           }
-          return formatMcpJsonResult(
-            session.manageLayer({
+          return session.manageLayer({
               action: 'set_visibility',
               layerId: args.layerId,
               visible: args.visible,
             })
-          );
+          ;
         }
 
         if (args.action === 'set_collapsed') {
@@ -567,13 +585,12 @@ export function createPyroLabMcpServer(
               'collapsed (boolean) é obrigatório para action "set_collapsed".'
             );
           }
-          return formatMcpJsonResult(
-            session.manageLayer({
+          return session.manageLayer({
               action: 'set_collapsed',
               layerId: args.layerId,
               collapsed: args.collapsed,
             })
-          );
+          ;
         }
 
         if (args.action === 'set_launch_depth') {
@@ -583,13 +600,12 @@ export function createPyroLabMcpServer(
               'launchDepthCm (number em 250..100000 ou null para herdar) é obrigatório para action "set_launch_depth".'
             );
           }
-          return formatMcpJsonResult(
-            session.manageLayer({
+          return session.manageLayer({
               action: 'set_launch_depth',
               layerId: args.layerId,
               launchDepthCm: args.launchDepthCm,
             })
-          );
+          ;
         }
 
         if (args.action === 'set_burst_depth') {
@@ -599,13 +615,12 @@ export function createPyroLabMcpServer(
               'burstDepthCm (number em 250..100000 ou null para herdar) é obrigatório para action "set_burst_depth".'
             );
           }
-          return formatMcpJsonResult(
-            session.manageLayer({
+          return session.manageLayer({
               action: 'set_burst_depth',
               layerId: args.layerId,
               burstDepthCm: args.burstDepthCm,
             })
-          );
+          ;
         }
 
         if (args.action === 'set_ascent') {
@@ -619,30 +634,26 @@ export function createPyroLabMcpServer(
               'Use true/false para fixar a decisão local ou null por campo para voltar a herdar.'
             );
           }
-          return formatMcpJsonResult(
-            session.manageLayer({
+          return session.manageLayer({
               action: 'set_ascent',
               layerId: args.layerId,
               hideAscentVisuals: args.hideAscentVisuals,
               muteLaunchAudio: args.muteLaunchAudio,
             })
-          );
+          ;
         }
 
-        return formatMcpJsonResult(
-          session.manageLayer({
+        return session.manageLayer({
             action: 'remove',
             layerId: args.layerId,
             force: args.force,
           })
-        );
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        ;
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'duplicate_layer',
     {
       title: 'Duplicar Camada Inteira',
@@ -655,15 +666,13 @@ export function createPyroLabMcpServer(
       },
     },
     async ({ layerId }) => {
-      try {
-        return formatMcpJsonResult(session.duplicateLayer(layerId));
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+
+        return session.duplicateLayer(layerId);
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'manage_track',
     {
       title: 'Gerenciar Faixas',
@@ -692,7 +701,7 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         if (args.action === 'create') {
           if (!args.layerId) {
             throw new McpDomainError(
@@ -700,13 +709,12 @@ export function createPyroLabMcpServer(
               'layerId é obrigatório para action "create".'
             );
           }
-          return formatMcpJsonResult(
-            session.manageTrack({
+          return session.manageTrack({
               action: 'create',
               layerId: args.layerId,
               name: args.name,
             })
-          );
+          ;
         }
 
         if (!args.trackId) {
@@ -723,25 +731,21 @@ export function createPyroLabMcpServer(
               'name é obrigatório para action "rename".'
             );
           }
-          return formatMcpJsonResult(
-            session.manageTrack({
+          return session.manageTrack({
               action: 'rename',
               trackId: args.trackId,
               name: args.name,
             })
-          );
+          ;
         }
 
-        return formatMcpJsonResult(
-          session.manageTrack({
+        return session.manageTrack({
             action: 'remove',
             trackId: args.trackId,
             force: args.force,
           })
-        );
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        ;
+      
     }
   );
 
@@ -749,7 +753,7 @@ export function createPyroLabMcpServer(
   // Feature 016 — Audio stash & blocks (manage_audio, FR-015)
   // =========================================================================
 
-  server.registerTool(
+  registerWrappedTool(
     'manage_audio',
     {
       title: 'Gerenciar Áudio (Stash e Blocos)',
@@ -829,7 +833,7 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         const input =
           args.action === 'import_asset'
             ? {
@@ -864,10 +868,8 @@ export function createPyroLabMcpServer(
                       }
                     : { action: 'remove_cue' as const, cueId: args.cueId ?? '' };
         const result = await session.manageAudio(input);
-        return formatMcpJsonResult(result);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return result;
+      
     }
   );
 
@@ -875,7 +877,7 @@ export function createPyroLabMcpServer(
   // Group D — Granular & Batch Cue Authoring
   // =========================================================================
 
-  server.registerTool(
+  registerWrappedTool(
     'add_cues',
     {
       title: 'Adicionar Fogos (Unitário ou Lote)',
@@ -961,16 +963,14 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         const result = session.addCues(args);
-        return formatMcpJsonResult(result);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return result;
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'update_cues',
     {
       title: 'Atualizar Fogos Seletivamente',
@@ -1036,16 +1036,14 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         const result = session.updateCues(args);
-        return formatMcpJsonResult(result);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return result;
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'remove_cues',
     {
       title: 'Remover Fogos',
@@ -1065,12 +1063,10 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         const result = session.removeCues(args);
-        return formatMcpJsonResult(result);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return result;
+      
     }
   );
 
@@ -1078,7 +1074,7 @@ export function createPyroLabMcpServer(
   // Group E — High-Level Choreography Composers
   // =========================================================================
 
-  server.registerTool(
+  registerWrappedTool(
     'compose_choreography',
     {
       title: 'Compor Padrão Coreográfico',
@@ -1155,7 +1151,10 @@ export function createPyroLabMcpServer(
     },
     async (args) => {
       try {
-        let spec: ChoreographyPatternSpec;
+        // args é validado pelo inputSchema zod antes deste callback; o switch
+        // cobre todos os valores do enum (a inferência contextual se perdeu no
+        // dispatcher any do registerWrappedTool).
+        let spec!: ChoreographyPatternSpec;
         switch (args.pattern) {
           case 'salvo':
             if (args.count === undefined || args.timeSec === undefined || !args.types) {
@@ -1343,21 +1342,20 @@ export function createPyroLabMcpServer(
         const result = applyChoreographyToStore(session.store, layer.id, spec);
         const revision = session.bumpRevision('mcp');
         const updatedLayer = session.store.getLayerById(layer.id);
-        return formatMcpJsonResult({
+        return {
           revision,
           result,
           layerLaunchDepth: resolveLayerLaunchDepth(
             session.getProject(),
             updatedLayer
           ),
-        });
+        };
+      
       } catch (err) {
         if (err instanceof ChoreographyValidationError) {
-          return formatMcpErrorResult(
-            new McpDomainError(err.code, err.message, err.hint)
-          );
+          throw new McpDomainError(err.code, err.message, err.hint);
         }
-        return formatMcpErrorResult(err);
+        throw err;
       }
     }
   );
@@ -1366,7 +1364,7 @@ export function createPyroLabMcpServer(
   // Group F — Inspection & Quality Diagnostics
   // =========================================================================
 
-  server.registerTool(
+  registerWrappedTool(
     'inspect_show',
     {
       title: 'Inspecionar Show Atual',
@@ -1382,7 +1380,7 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         const summary = inspectShow(session.getProject(), {
           sourceFilePath: session.lastSavedPath,
           isDirty: session.isDirty(),
@@ -1394,14 +1392,12 @@ export function createPyroLabMcpServer(
           limit: args.limit,
           audioBlobs: session.store.getAudioBlobs(),
         });
-        return formatMcpJsonResult(summary);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return summary;
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'diagnose_show',
     {
       title: 'Diagnosticar Qualidade Coreográfica',
@@ -1413,15 +1409,13 @@ export function createPyroLabMcpServer(
       },
     },
     async (args) => {
-      try {
+
         const report = diagnoseShow(session.getProject(), {
           maxGapSec: args.maxGapSec,
           maxTrailingSilenceSec: args.maxTrailingSilenceSec,
         });
-        return formatMcpJsonResult(report);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return report;
+      
     }
   );
 
@@ -1429,7 +1423,7 @@ export function createPyroLabMcpServer(
   // Group G — Optional Local Live Sync Bridge (127.0.0.1)
   // =========================================================================
 
-  server.registerTool(
+  registerWrappedTool(
     'get_live_bridge_status',
     {
       title: 'Status e Pareamento da Ponte Local',
@@ -1438,16 +1432,14 @@ export function createPyroLabMcpServer(
       inputSchema: {},
     },
     async () => {
-      try {
+
         const status = await liveBridge.ensureStarted();
-        return formatMcpJsonResult(status);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return status;
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'sync_to_browser',
     {
       title: 'Sincronizar Show com a Aba Conectada',
@@ -1461,16 +1453,14 @@ export function createPyroLabMcpServer(
       },
     },
     async ({ summaryLabel }) => {
-      try {
+
         const result = await liveBridge.syncToBrowser(summaryLabel);
-        return formatMcpJsonResult(result);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return result;
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'pull_from_browser',
     {
       title: 'Ler Show da Aba Conectada',
@@ -1479,16 +1469,14 @@ export function createPyroLabMcpServer(
       inputSchema: {},
     },
     async () => {
-      try {
+
         const result = liveBridge.pullFromBrowser();
-        return formatMcpJsonResult(result);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return result;
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'control_browser_preview',
     {
       title: 'Controlar Pré-visualização (Play Preview)',
@@ -1505,16 +1493,14 @@ export function createPyroLabMcpServer(
       },
     },
     async ({ action, timeSec }) => {
-      try {
+
         const result = await liveBridge.controlBrowserPreview(action, timeSec);
-        return formatMcpJsonResult(result);
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+        return result;
+      
     }
   );
 
-  server.registerTool(
+  registerWrappedTool(
     'get_heatmap',
     {
       title: 'Mapa de Calor das Explosões',
@@ -1543,13 +1529,10 @@ export function createPyroLabMcpServer(
       },
     },
     async ({ view, includeHiddenLayers, cueIds, timeRangeSec }) => {
-      try {
-        return formatMcpJsonResult(
-          session.getHeatmap({ view, includeHiddenLayers, cueIds, timeRangeSec })
-        );
-      } catch (err) {
-        return formatMcpErrorResult(err);
-      }
+
+        return session.getHeatmap({ view, includeHiddenLayers, cueIds, timeRangeSec })
+        ;
+      
     }
   );
 
