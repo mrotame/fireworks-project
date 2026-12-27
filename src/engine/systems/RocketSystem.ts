@@ -114,7 +114,11 @@ export interface Rocket extends ActiveRocketLight {
   boomWeight: number;
   pan: number;
   particleTimeScale: number;
-}
+  /** Feature 023 (T007): effective per-rocket ascent visual suppression (global OR scoped override). */
+  hideVisualsEffective: boolean;
+  /** Feature 023 (T007): effective per-rocket launch-audio muting (global OR scoped override). */
+  muteAudioEffective: boolean;
+  }
 
 export interface RocketDetonationCallback {
   (
@@ -201,7 +205,10 @@ export class RocketSystem {
     customColorHex?: string,
     silent = false,
     forcedSpectrumIndex?: number,
-    trajectory?: RocketTrajectoryOptions
+    trajectory?: RocketTrajectoryOptions,
+    /** Feature 023 (T006/T007): per-rocket ascent-presentation scoped overrides. */
+    scopedHideAscentVisuals = false,
+    scopedMuteLaunchAudio = false
   ): void {
     const preset =
       FIREWORK_PRESETS.find((p) => p.id === type) ?? FIREWORK_PRESETS[0];
@@ -354,7 +361,7 @@ export class RocketSystem {
           ? GOLD_WARM
           : { r: 1.0, g: 0.76, b: 0.36 };
 
-    if (usesSurfaceOrigin && !this.hideAscentVisuals) {
+    if (usesSurfaceOrigin && !this.hideAscentVisuals && !scopedHideAscentVisuals) {
       trajectory?.onSurfaceLaunchFlash?.(
         startX,
         startY + 0.45,
@@ -403,11 +410,18 @@ export class RocketSystem {
       pan,
       particleTimeScale,
       trailColor,
+      // Feature 023 (T007): effective per-rocket gates resolved at launch time
+      // (global feature-019 flags OR scoped overrides); update-loop gates read these.
+      hideVisualsEffective: this.hideAscentVisuals || scopedHideAscentVisuals,
+      muteAudioEffective: this.muteLaunchAudio || scopedMuteLaunchAudio,
+      // Feature 023 (T008): the same effective gate skips this rocket's ascent light.
+      hideAscentVisual: this.hideAscentVisuals || scopedHideAscentVisuals,
     });
 
     // Feature 019 (T007/R3): muteLaunchAudio suppresses ONLY the mortar/whistle ascent event;
     // bursts, the Mine continuous jet and the silent-per-cue flag stay orthogonal.
-    if (!silent && !this.muteLaunchAudio) {
+    // Feature 023 (T007): the scoped per-rocket override joins the global gate here.
+    if (!silent && !this.muteLaunchAudio && !scopedMuteLaunchAudio) {
       audio?.onLaunch(
         pan,
         preset.ascentStyle,
@@ -484,7 +498,7 @@ export class RocketSystem {
         // ascent spawn draws (head/tail sparks and launch smoke). Ballistics, flightTime,
         // detonation and the rngState pipeline stay intact; the rocket rngState is not
         // consumed downstream of ascent.
-        if (this.hideAscentVisuals) {
+        if (r.hideVisualsEffective) {
           // No-op: zero ascent presentation for this frame.
         } else if (cullCutoff >= 0 && sparks.replayCurrentTime + headLife < cullCutoff) {
           // Pure leaf head spark expires before scrub target: O(1) RNG parity skip
@@ -499,7 +513,7 @@ export class RocketSystem {
             0.02 / vScale, 0.2, 0.2 * vScale, 0, 0, 0
           )
         ) {
-          sparks.spawn(
+          const headIdx = sparks.spawn(
             x, y, z,
             vx * 0.85, vy * 0.85, vz * 0.85,
             headLife,
@@ -523,7 +537,7 @@ export class RocketSystem {
         const tailCurve = isSilver || isWhistle ? 6 : isCracklingTail ? 7 : 1;
         const maxTailLife = isThickGold ? 1.35 : isSilver ? 0.62 : 0.72;
 
-        if (this.hideAscentVisuals) {
+        if (r.hideVisualsEffective) {
           // Feature 019 (T005/R2): gate — zero tail sparks during ascent.
         } else if (
           count > 0 &&
@@ -585,7 +599,8 @@ export class RocketSystem {
         }
 
         // Feature 019 (T005/R2): gate — zero launch smoke during ascent (accumulator untouched).
-        if (!this.hideAscentVisuals) {
+        // Feature 023 (T007): the per-rocket effective gate replaces the global one here.
+        if (!r.hideVisualsEffective) {
           r.smokeAccum += (isThickGold ? 16 : 9) * dt;
           while (r.smokeAccum >= 1) {
             r.smokeAccum -= 1;

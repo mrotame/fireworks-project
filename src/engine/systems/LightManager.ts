@@ -13,6 +13,8 @@ export interface ActiveRocketLight {
   launchFloorY?: number;
   visualScale?: number;
   trailColor: { r: number; g: number; b: number };
+  /** Feature 023 (T008): when true, this ascending rocket is skipped from dynamic-light upload. */
+  hideAscentVisual?: boolean;
 }
 
 export interface DynamicLightEntry {
@@ -413,6 +415,8 @@ export class LightManager implements SustainedLightSink {
     // 3. Ascending rockets (strictly gated out of clouds: cloudGain=0, falloff=0.05)
     for (let i = 0; i < rockets.length; i++) {
       const r = rockets[i];
+      // Feature 023 (T008): per-rocket scoped hiding skips this rocket's ascent light only.
+      if (r.hideAscentVisual) continue;
       const floorY = r.launchFloorY ?? -2.0;
       const vScale = r.visualScale ?? 1.0;
       const emergeSpan = 4.5 * Math.max(1.0, vScale * 0.85);
