@@ -22,6 +22,15 @@ import {
   formatMcpJsonResult,
 } from './McpError';
 import { McpShowSession, validateLaunchDepthCmOrThrow } from './ShowSession';
+import {
+  ResponseMode,
+  summarizeWriteResult,
+} from './ToolSummarizers';
+
+/** Feature 024 — padrão `summary`; `full` restaura o payload integral antigo. */
+function resolveResponseMode(args: { responseMode?: string }): ResponseMode {
+  return args.responseMode === 'full' ? 'full' : 'summary';
+}
 
 export interface CreatePyroLabMcpServerOptions {
   session?: McpShowSession;
@@ -882,7 +891,7 @@ export function createPyroLabMcpServer(
     {
       title: 'Adicionar Fogos (Unitário ou Lote)',
       description:
-        'Adiciona 1..200 fogos alocando automaticamente faixas livres sem sobreposição na camada alvo. Aceita startTime ou burstTime (calcula startTime automaticamente para sincronizar o pico da explosão).',
+        'Adiciona 1..500 fogos alocando automaticamente faixas livres sem sobreposição na camada alvo. Aceita startTime ou burstTime (calcula startTime automaticamente para sincronizar o pico da explosão).',
       inputSchema: {
         layerId: z.string().optional().describe('ID da camada alvo (prioridade se informado)'),
         layerName: z
@@ -959,14 +968,23 @@ export function createPyroLabMcpServer(
               trackId: z.string().optional().describe('Preferência opcional de faixa na camada (se omitido junto com layerId/layerName, usa automaticamente a primeira faixa livre da primeira camada visível)'),
             })
           )
-          .describe('Lista de 1..200 fogos para inserir'),
+          .describe('Lista de 1..500 fogos para inserir'),
+        responseMode: z
+          .enum(['summary', 'full'])
+          .optional()
+          .describe('Modo de resposta: "summary" (padrão) devolve envelope compacto WriteSummary; "full" devolve o payload integral (cues[], createdCount, warnings brutos)'),
       },
     },
     async (args) => {
-
-        const result = session.addCues(args);
-        return result;
-      
+      const result = session.addCues(args);
+      if (resolveResponseMode(args) === 'full') return result;
+      return summarizeWriteResult('add_cues', {
+        revision: result.revision,
+        affectedCount: result.createdCount,
+        ids: result.cues.map((c) => c.id),
+        context: { layerId: result.layerId },
+        warnings: result.warnings ?? [],
+      });
     }
   );
 
@@ -1033,13 +1051,21 @@ export function createPyroLabMcpServer(
             targetLayerId: z.string().optional(),
           })
           .describe('Campos a modificar nos fogos selecionados (use null em customAscentSec/customAfterglowSec/launchX/launchAngleDeg/swayIntensity/explosionScalePct para restaurar automático)'),
+        responseMode: z
+          .enum(['summary', 'full'])
+          .optional()
+          .describe('Modo de resposta: "summary" (padrão) devolve envelope compacto WriteSummary; "full" devolve o payload integral (updatedCueIds, warnings brutos)'),
       },
     },
     async (args) => {
-
-        const result = session.updateCues(args);
-        return result;
-      
+      const result = session.updateCues(args);
+      if (resolveResponseMode(args) === 'full') return result;
+      return summarizeWriteResult('update_cues', {
+        revision: result.revision,
+        affectedCount: result.updatedCount,
+        ids: result.updatedCueIds,
+        warnings: result.warnings ?? [],
+      });
     }
   );
 
@@ -1060,13 +1086,19 @@ export function createPyroLabMcpServer(
           })
           .optional()
           .describe('Filtro alternativo de seleção'),
+        responseMode: z
+          .enum(['summary', 'full'])
+          .optional()
+          .describe('Modo de resposta: "summary" (padrão) devolve envelope compacto WriteSummary; "full" devolve o payload integral (removedCount, remainingCueCount)'),
       },
     },
     async (args) => {
-
-        const result = session.removeCues(args);
-        return result;
-      
+      const result = session.removeCues(args);
+      if (resolveResponseMode(args) === 'full') return result;
+      return summarizeWriteResult('remove_cues', {
+        revision: result.revision,
+        affectedCount: result.removedCount,
+      });
     }
   );
 
@@ -1147,6 +1179,10 @@ export function createPyroLabMcpServer(
           .describe(
             'Profundidade própria opcional em cm (escala 1:10, 250..100000) aplicada à camada alvo, ou null para herdar do projeto'
           ),
+        responseMode: z
+          .enum(['summary', 'full'])
+          .optional()
+          .describe('Modo de resposta: "summary" (padrão) devolve envelope compacto WriteSummary; "full" devolve o payload integral (result, layerLaunchDepth)'),
       },
     },
     async (args) => {
@@ -1342,7 +1378,7 @@ export function createPyroLabMcpServer(
         const result = applyChoreographyToStore(session.store, layer.id, spec);
         const revision = session.bumpRevision('mcp');
         const updatedLayer = session.store.getLayerById(layer.id);
-        return {
+        const fullPayload = {
           revision,
           result,
           layerLaunchDepth: resolveLayerLaunchDepth(
@@ -1350,6 +1386,13 @@ export function createPyroLabMcpServer(
             updatedLayer
           ),
         };
+        if (resolveResponseMode(args) === 'full') return fullPayload;
+        return summarizeWriteResult('compose_choreography', {
+          revision,
+          affectedCount: result.cueCount,
+          ids: result.createdCueIds,
+          context: { layerId: result.layerId },
+        });
       
       } catch (err) {
         if (err instanceof ChoreographyValidationError) {

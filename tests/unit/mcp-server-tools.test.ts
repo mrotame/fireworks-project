@@ -221,6 +221,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         name: 'add_cues',
         arguments: {
           layerName: 'Salgueiros Lentos',
+          responseMode: 'full',
           cues: [
             {
               type: 'willow',
@@ -292,6 +293,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         name: 'compose_choreography',
         arguments: {
           layerName: 'Abertura Leque',
+          responseMode: 'full',
           pattern: 'fan',
           count: 5,
           startTime: 0.5,
@@ -309,6 +311,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         name: 'compose_choreography',
         arguments: {
           layerName: 'Gran Finale',
+          responseMode: 'full',
           pattern: 'finale',
           startTime: 28,
           durationSec: 12,
@@ -438,6 +441,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         arguments: {
           filter: { layerId: activeLayerId },
           patch: { colorPalette: 'copper', shiftTimeSec: 1.5 },
+          responseMode: 'full',
         },
       })
     );
@@ -457,7 +461,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     const rem = parseToolJson(
       await client.callTool({
         name: 'remove_cues',
-        arguments: { cueIds: [activeCues[1].id] },
+        arguments: { cueIds: [activeCues[1].id], responseMode: 'full' },
       })
     );
     expect(rem.removedCount).toBe(1);
@@ -675,6 +679,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
       await client.callTool({
         name: 'add_cues',
         arguments: {
+          responseMode: 'full',
           cues: [
             {
               type: 'chrysanthemum',
@@ -748,6 +753,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         arguments: {
           cueIds: [createdCues[0].id],
           patch: { launchAngleDeg: null, seed: 555555 },
+          responseMode: 'full',
         },
       })
     );
@@ -760,6 +766,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         arguments: {
           cueIds: [createdCues[2].id],
           patch: { swayIntensity: 0.8 },
+          responseMode: 'full',
         },
       })
     );
@@ -1049,6 +1056,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         arguments: {
           layerName: 'Leque Oceano',
           layerLaunchDepthCm: 2600,
+          responseMode: 'full',
           pattern: 'fan',
           count: 3,
           startTime: 2.0,
@@ -1260,6 +1268,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
       const res = await client.callTool({
         name: 'add_cues',
         arguments: {
+          responseMode: 'full',
           cues: Array.from({ length: 200 }, (_, i) => ({
             type: 'mine' as const,
             colorPalette: 'gold',
@@ -1454,6 +1463,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         name: 'add_cues',
         arguments: {
           layerId: l2Id,
+          responseMode: 'full',
           cues: [
             { type: 'peony', colorPalette: 'gold', startTime: 1.0, x: 0.5, y: 0.3, explosionScalePct: 137 },
           ],
@@ -2392,6 +2402,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
         name: 'add_cues',
         arguments: {
           layerId: createdLayerId,
+          responseMode: 'full',
           cues: [
             { type: 'peony', colorPalette: 'gold', startTime: 1, hideAscentVisuals: true },
             { type: 'peony', colorPalette: 'gold', startTime: 5, muteLaunchAudio: false },
@@ -2419,7 +2430,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     const upd = parseToolJson(
       await client.callTool({
         name: 'update_cues',
-        arguments: { cueIds: [firstCue], patch: { hideAscentVisuals: null } },
+        arguments: { cueIds: [firstCue], patch: { hideAscentVisuals: null }, responseMode: 'full' },
       })
     );
     expect(upd.isError).toBeFalsy();

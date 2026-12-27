@@ -1873,11 +1873,11 @@ export class McpShowSession {
         'Informe pelo menos 1 fogo em cues.'
       );
     }
-    if (input.cues.length > 200) {
+    if (input.cues.length > 500) {
       throw new McpDomainError(
         'INVALID_INPUT',
-        `Máximo de 200 fogos por chamada de add_cues (recebido: ${input.cues.length}).`,
-        'Divida a inserção em lotes menores de até 200 fogos.'
+        `Máximo de 500 fogos por chamada de add_cues (recebido: ${input.cues.length}).`,
+        'Divida a inserção em lotes menores de até 500 fogos.'
       );
     }
 
