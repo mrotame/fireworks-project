@@ -96,7 +96,7 @@
 
 **Independent Test**: Quickstart cenário 5 — suíte legada verde sem mudanças de contrato (exceto contagem e envelopes summary); diff de `pyrolab_mcp_spec.md` cobre todos os parâmetros novos, limites (500/500/100/2500) e a mudança de padrão.
 
-- [ ] T015 [P] [US5] Sincronizar `pyrolab_mcp_spec.md`: 21 tools (nova `batch_execute` com contrato de `contracts/mcp-batch-execute.md`), `responseMode` nas 4 escritas com o novo padrão `"summary"` documentado explicitamente como única quebra intencional, `updates` em `update_cues`, `format`/`fields` em `inspect_show`, limites 500 cues / 500 updates / 100 operações / 2500 compact (FR-016/FR-017)
+- [X] T015 [P] [US5] Sincronizar `pyrolab_mcp_spec.md`: 21 tools (nova `batch_execute` com contrato de `contracts/mcp-batch-execute.md`), `responseMode` nas 4 escritas com o novo padrão `"summary"` documentado explicitamente como única quebra intencional, `updates` em `update_cues`, `format`/`fields` em `inspect_show`, limites 500 cues / 500 updates / 100 operações / 2500 compact (FR-016/FR-017)
 - [ ] T016 [US5] Verificação de retrocompatibilidade: rodar a suíte completa e comparar comportamento legada-vs-baseline nos contratos `full`/`json` (mesmas mutações, mesmos erros — cenários US5 da spec); corrigir divergências não intencionais; gate: `npm test` completo verde
 
 **Checkpoint**: Todas as histórias funcionam independentemente.
