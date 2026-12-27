@@ -85,13 +85,13 @@ description: "Task list for Desempenho e Fluidez da Interface do Planejador"
 
 ### Tests & Pure Helper for User Story 3
 
-- [ ] T013 [P] [US3] Criar helper puro `src/show/TimelineWindow.ts` implementando cálculo de `TimelineViewportWindow` (`data-model.md` §2: `scrollLeftPx`, `clientWidthPx`, `overscanPx`, `visibleStartPx`, `visibleEndPx`, `visibleStartSec`, `visibleEndSec`) e predicados de interseção de tick/clip
-- [ ] T014 [P] [US3] Criar testes unitários para cálculo de janela visível, overscan e casos de borda (`scroll=0`, zoom mínimo/máximo, largura pequena) em `src/show/__tests__/timeline-window.test.ts`
+- [X] T013 [P] [US3] Criar helper puro `src/show/TimelineWindow.ts` implementando cálculo de `TimelineViewportWindow` (`data-model.md` §2: `scrollLeftPx`, `clientWidthPx`, `overscanPx`, `visibleStartPx`, `visibleEndPx`, `visibleStartSec`, `visibleEndSec`) e predicados de interseção de tick/clip
+- [X] T014 [P] [US3] Criar testes unitários para cálculo de janela visível, overscan e casos de borda (`scroll=0`, zoom mínimo/máximo, largura pequena) em `src/show/__tests__/timeline-window.test.ts`
 
 ### Implementation for User Story 3
 
-- [ ] T015 [US3] Atualizar `renderRuler()` e `renderLanesAndClips()` em `src/ui/TimelineView.ts` para usar `TimelineWindow.ts` (overscan `150px` na régua e `300px` nos clips, preservando bloco sob drag ativo ou foco durante arrasto)
-- [ ] T016 [US3] Adicionar listener `scroll` passivo coalescido por `rAF` no `scrollEl` em `src/ui/TimelineView.ts` para reconciliar ticks e clips visíveis ao rolar horizontalmente, redimensionar a janela ou alterar duração/zoom
+- [X] T015 [US3] Atualizar `renderRuler()` e `renderLanesAndClips()` em `src/ui/TimelineView.ts` para usar `TimelineWindow.ts` (overscan `150px` na régua e `300px` nos clips, preservando bloco sob drag ativo ou foco durante arrasto)
+- [X] T016 [US3] Adicionar listener `scroll` passivo coalescido por `rAF` no `scrollEl` em `src/ui/TimelineView.ts` para reconciliar ticks e clips visíveis ao rolar horizontalmente, redimensionar a janela ou alterar duração/zoom
 
 **Checkpoint**: US3 independente — shows de 700s+ com 2.000 fogos mantêm DOM compacto e rolagem leve.
 

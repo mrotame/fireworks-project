@@ -18,6 +18,12 @@ import { resolveCueTrajectory } from '../show/RocketTrajectory';
 import { resolveLayerBurstDepth } from '../show/BurstDepth';
 import { getSnapStepSec, snapTime } from '../show/ShowStore';
 import {
+  CLIP_OVERSCAN_PX,
+  RULER_OVERSCAN_PX,
+  clipIntersectsWindow,
+  computeTimelineViewportWindow,
+} from '../show/TimelineWindow';
+import {
   AudioCue,
   CueTimingProfile,
   LayerKind,
@@ -223,11 +229,33 @@ export class TimelineView {
 
   // Ruler scrubbing state
   private scrubbing = false;
-  // Feature 022 / US2 (T010): rAF coalescing state for continuous gestures.
+  // Feature 022 / US3 (T010/T016): rAF coalescing state for continuous gestures.
   private moveRafId: number | null = null;
   private lastMoveClientX = 0;
   private lastMoveClientY = 0;
   private lastMoveAltKey = false;
+  // Windowing reconcile (T016): single rAF id + last render context so scroll/
+  // resize can re-emit ruler + clips for the active layer without a full render.
+  private windowReconcileRafId: number | null = null;
+  private lastRenderCtx: {
+    project: ShowProject;
+    rows: TimelineRow[];
+    zoom: number;
+    lanesHeight: number;
+  } | null = null;
+
+  /** Coalesce scroll/resize window reconciliation into one rAF per frame. */
+  private scheduleWindowReconcile(): void {
+    if (this.windowReconcileRafId !== null) return;
+    this.windowReconcileRafId = requestAnimationFrame(() => {
+      this.windowReconcileRafId = null;
+      const ctx = this.lastRenderCtx;
+      if (!ctx) return;
+      this.renderRuler(ctx.project, ctx.zoom);
+      this.renderLanesAndClips(ctx.project, ctx.rows, ctx.zoom, ctx.lanesHeight);
+      this.setPlayheadFast(ctx.project.view.playheadSec);
+    });
+  }
 
   /** Runs the highest-priority active continuous gesture at the last pointer position. */
   private processContinuousPointerMove(): void {
@@ -720,6 +748,25 @@ export class TimelineView {
       this.syncingScroll = true;
       this.scrollEl.scrollTop = this.trackLabelsEl.scrollTop;
       this.syncingScroll = false;
+    });
+
+    // Feature 022 / US3 (T016): horizontal scrolling and window resizing must
+    // reconcile the virtualized ruler/clips with the new visible window —
+    // coalesced into at most one re-render per frame via rAF.
+    this.scheduleWindowReconcile = this.scheduleWindowReconcile.bind(this);
+    let lastReconcileScrollLeft = this.scrollEl.scrollLeft;
+    this.scrollEl.addEventListener(
+      'scroll',
+      () => {
+        if (this.scrollEl.scrollLeft !== lastReconcileScrollLeft) {
+          lastReconcileScrollLeft = this.scrollEl.scrollLeft;
+          this.scheduleWindowReconcile();
+        }
+      },
+      { passive: true }
+    );
+    window.addEventListener('resize', this.scheduleWindowReconcile, {
+      passive: true,
     });
 
     // Scrub playhead on ruler
@@ -1384,6 +1431,9 @@ export class TimelineView {
 
     this.renderRuler(project, zoom);
     this.renderLanesAndClips(project, rows, zoom, totalHeight);
+    // Feature 022 / T016: keep the context so scroll/resize can reconcile
+    // the virtualized window without a full render.
+    this.lastRenderCtx = { project, rows, zoom, lanesHeight: totalHeight };
     this.setPlayheadFast(project.view.playheadSec);
 
     // Keep vertical scroll position synchronized across re-renders
@@ -1906,8 +1956,20 @@ export class TimelineView {
     const majorStep = zoom >= 120 ? 1 : zoom >= 55 ? 2 : zoom >= 28 ? 5 : 10;
     const minorStep = getSnapStepSec(zoom);
 
+    // Feature 022 / US3 (T015): virtualize the ruler — emit ticks ONLY inside
+    // the visible window plus overscan, instead of every tick of the show.
+    const win = computeTimelineViewportWindow({
+      scrollLeftPx: this.scrollEl.scrollLeft,
+      clientWidthPx: this.scrollEl.clientWidth || 600,
+      zoomPxPerSec: zoom,
+      overscanPx: RULER_OVERSCAN_PX,
+    });
+    const endSec = Math.min(project.durationSec + 0.001, win.visibleEndSec);
+    const startTick =
+      Math.floor(Math.max(0, win.visibleStartSec) / minorStep) * minorStep;
+
     const frag = document.createDocumentFragment();
-    for (let t = 0; t <= project.durationSec + 0.001; t += minorStep) {
+    for (let t = startTick; t <= endSec + 0.001; t += minorStep) {
       const rounded = Math.round(t * 100) / 100;
       const isMajor =
         Math.abs(rounded % majorStep) < 0.005 ||
@@ -1955,6 +2017,26 @@ export class TimelineView {
     }
 
     const activeLayer = this.resolveActiveLayer(project);
+    // Feature 022 / US3 (T015): windowed clip mounting — only clips whose
+    // interval intersects the visible window (+300px overscan) are created,
+    // plus any cue under an active drag/focus so gestures never lose their block.
+    const win = computeTimelineViewportWindow({
+      scrollLeftPx: this.scrollEl.scrollLeft,
+      clientWidthPx: this.scrollEl.clientWidth || 600,
+      zoomPxPerSec: zoom,
+      overscanPx: CLIP_OVERSCAN_PX,
+    });
+    const pinnedCueIds = new Set<string>();
+    if (this.clipDrag) pinnedCueIds.add(this.clipDrag.cueId);
+    if (this.groupDrag) for (const id of this.groupDrag.cueIds) pinnedCueIds.add(id);
+    if (this.peakDrag) pinnedCueIds.add(this.peakDrag.cueId);
+    if (this.stretchDrag) pinnedCueIds.add(this.stretchDrag.cueId);
+    if (this.audioClipDrag) pinnedCueIds.add(this.audioClipDrag.cueId);
+    if (this.audioTrimDrag) pinnedCueIds.add(this.audioTrimDrag.cueId);
+    const primarySelectedId =
+      project.view.selectedCueIds[project.view.selectedCueIds.length - 1];
+    if (primarySelectedId) pinnedCueIds.add(primarySelectedId);
+
     if (activeLayer?.kind === 'audio') {
       const assetById = new Map((project.audioAssets ?? []).map((a) => [a.id, a]));
       const previewingId = this.callbacks.getPreviewingAudioCueId?.() ?? null;
@@ -1963,6 +2045,17 @@ export class TimelineView {
         if (!lane) continue;
         const asset = assetById.get(acue.assetId);
         if (!asset) continue;
+        if (
+          !pinnedCueIds.has(acue.id) &&
+          !clipIntersectsWindow(
+            acue.startTime,
+            Math.max(0.1, acue.trimEndSec - acue.trimStartSec),
+            zoom,
+            win
+          )
+        ) {
+          continue;
+        }
         const clip = this.createAudioClipElement(
           acue,
           asset.name,
@@ -1983,6 +2076,17 @@ export class TimelineView {
     for (const cue of project.cues) {
       const lane = trackRowMap.get(cue.trackId);
       if (!lane) continue;
+      if (
+        !pinnedCueIds.has(cue.id) &&
+        !clipIntersectsWindow(
+          cue.startTime,
+          resolveCueTiming(cue).totalDurationSec,
+          zoom,
+          win
+        )
+      ) {
+        continue;
+      }
       const isSelected = selectedIds.has(cue.id);
       const clip = this.createClipElement(
         cue,
