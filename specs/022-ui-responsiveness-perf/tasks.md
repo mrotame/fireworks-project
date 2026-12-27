@@ -69,9 +69,9 @@ description: "Task list for Desempenho e Fluidez da Interface do Planejador"
 
 ### Implementation for User Story 2
 
-- [ ] T010 [US2] Adicionar agendador `rAF` único para `pointermove` (`scrub`, `clipDrag`, `groupDrag`, `peakDrag`, `stretchDrag`, `audioTrimDrag`, `audioClipDrag`, `marqueeDrag`, `dockResizeDrag`) com cancelamento e flush síncrono em `pointerup`/`pointercancel` em `src/ui/TimelineView.ts`
-- [ ] T011 [US2] Garantir que `onScrubPlayhead` em `src/main.ts` atualize apenas o playhead via caminho rápido (`setPlayheadFast` + `skyOverlay.updatePlayhead` + `engine.seekShowToTime` no máximo 1×/frame) sem disparar rebuild completo da timeline ou do modal
-- [ ] T012 [US2] Verificar término de gestos contínuos (snap, colisão e entrada única de undo ao soltar o ponteiro) e confirmar ausência de atraso entre posição final do ponteiro e estado gravado em `src/ui/TimelineView.ts` e `src/main.ts`
+- [X] T010 [US2] Adicionar agendador `rAF` único para `pointermove` (`scrub`, `clipDrag`, `groupDrag`, `peakDrag`, `stretchDrag`, `audioTrimDrag`, `audioClipDrag`, `marqueeDrag`, `dockResizeDrag`) com cancelamento e flush síncrono em `pointerup`/`pointercancel` em `src/ui/TimelineView.ts`
+- [X] T011 [US2] Garantir que `onScrubPlayhead` em `src/main.ts` atualize apenas o playhead via caminho rápido (`setPlayheadFast` + `skyOverlay.updatePlayhead` + `engine.seekShowToTime` no máximo 1×/frame) sem disparar rebuild completo da timeline ou do modal
+- [X] T012 [US2] Verificar término de gestos contínuos (snap, colisão e entrada única de undo ao soltar o ponteiro) e confirmar ausência de atraso entre posição final do ponteiro e estado gravado em `src/ui/TimelineView.ts` e `src/main.ts`
 
 **Checkpoint**: US1 e US2 funcionam de forma independente; arrasto e scrub rodam alinhados ao vsync.
 

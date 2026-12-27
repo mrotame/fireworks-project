@@ -223,6 +223,56 @@ export class TimelineView {
 
   // Ruler scrubbing state
   private scrubbing = false;
+  // Feature 022 / US2 (T010): rAF coalescing state for continuous gestures.
+  private moveRafId: number | null = null;
+  private lastMoveClientX = 0;
+  private lastMoveClientY = 0;
+  private lastMoveAltKey = false;
+
+  /** Runs the highest-priority active continuous gesture at the last pointer position. */
+  private processContinuousPointerMove(): void {
+    const clientX = this.lastMoveClientX;
+    const clientY = this.lastMoveClientY;
+    const altKey = this.lastMoveAltKey;
+    if (this.dockResizeDrag) {
+      const deltaY = this.dockResizeDrag.startY - clientY;
+      const nextH = this.applyTimelineHeight(this.dockResizeDrag.startHeight + deltaY);
+      this.dockResizeDrag.lastHeight = nextH;
+      this.callbacks.onResizeTimelineHeight(nextH, false);
+      return;
+    }
+    if (this.scrubbing) {
+      this.scrubToClientX(clientX);
+      return;
+    }
+    if (this.marqueeDrag) {
+      this.handleMarqueeMove(clientX, clientY);
+      return;
+    }
+    if (this.groupDrag && this.currentProject) {
+      this.handleGroupDragMove(clientX, altKey);
+      return;
+    }
+    if (this.peakDrag && this.currentProject) {
+      this.handlePeakDragMove(clientX, clientY);
+      return;
+    }
+    if (this.stretchDrag && this.currentProject) {
+      this.handleStretchDragMove(clientX, clientY, altKey);
+      return;
+    }
+    if (this.audioTrimDrag && this.currentProject) {
+      this.handleAudioTrimDragMove(clientX, clientY, altKey);
+      return;
+    }
+    if (this.audioClipDrag && this.currentProject) {
+      this.handleAudioClipDragMove(clientX, clientY, altKey);
+      return;
+    }
+    if (this.clipDrag && this.currentProject) {
+      this.handleClipDragMove(clientX, clientY, altKey);
+    }
+  }
 
   // Marquee selection state (FR-001 / R4): drag over empty lane space draws a
   // rectangle; on release it replaces the selection, or adds to it when Shift
@@ -704,55 +754,26 @@ export class TimelineView {
     });
 
     window.addEventListener('pointermove', (e) => {
-      if (this.dockResizeDrag) {
-        const deltaY = this.dockResizeDrag.startY - e.clientY;
-        const nextH = this.applyTimelineHeight(this.dockResizeDrag.startHeight + deltaY);
-        this.dockResizeDrag.lastHeight = nextH;
-        this.callbacks.onResizeTimelineHeight(nextH, false);
-        return;
-      }
-
-      if (this.scrubbing) {
-        this.scrubToClientX(e.clientX);
-        return;
-      }
-
-      if (this.marqueeDrag) {
-        this.handleMarqueeMove(e.clientX, e.clientY);
-        return;
-      }
-
-      if (this.groupDrag && this.currentProject) {
-        this.handleGroupDragMove(e.clientX, e.altKey);
-        return;
-      }
-
-      if (this.peakDrag && this.currentProject) {
-        this.handlePeakDragMove(e.clientX, e.clientY);
-        return;
-      }
-
-      if (this.stretchDrag && this.currentProject) {
-        this.handleStretchDragMove(e.clientX, e.clientY, e.altKey);
-        return;
-      }
-
-      if (this.audioTrimDrag && this.currentProject) {
-        this.handleAudioTrimDragMove(e.clientX, e.clientY, e.altKey);
-        return;
-      }
-
-      if (this.audioClipDrag && this.currentProject) {
-        this.handleAudioClipDragMove(e.clientX, e.clientY, e.altKey);
-        return;
-      }
-
-      if (this.clipDrag && this.currentProject) {
-        this.handleClipDragMove(e.clientX, e.clientY, e.altKey);
-      }
+      // Feature 022 / US2 (T010): coalesce continuous-gesture pointermove into
+      // at most ONE update per frame (gaming mice fire hundreds of events/s).
+      this.lastMoveClientX = e.clientX;
+      this.lastMoveClientY = e.clientY;
+      this.lastMoveAltKey = e.altKey;
+      if (this.moveRafId !== null) return;
+      this.moveRafId = requestAnimationFrame(() => {
+        this.moveRafId = null;
+        this.processContinuousPointerMove();
+      });
     });
 
     const endPointer = (): void => {
+      // Flush the LAST pointer position synchronously before finalizing the
+      // gesture, so snap/collision/undo land exactly on the release point.
+      if (this.moveRafId !== null) {
+        cancelAnimationFrame(this.moveRafId);
+        this.moveRafId = null;
+        this.processContinuousPointerMove();
+      }
       if (this.dockResizeDrag) {
         const finalHeight = this.dockResizeDrag.lastHeight;
         this.dockResizeDrag = null;
