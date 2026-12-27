@@ -1106,6 +1106,45 @@ describe('ShowStore duplicateLayer — full layer clone (T027 / R11, FR-022)', (
     expect(emptyCues).toHaveLength(0);
   });
 
+  it('preserva decisões de subida da camada e de cada cue clonado (T019/T028, FR-010)', () => {
+    const store = new ShowStore();
+    store.addLayer('Com Decisões'); // layer-2 + track-2
+    store.setLayerAscent('layer-2', { hideAscentVisuals: true, muteLaunchAudio: false });
+    store.addCue({
+      trackId: 'track-2',
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 1,
+      hideAscentVisuals: false,
+      muteLaunchAudio: true,
+    });
+    store.addCue({ trackId: 'track-2', type: 'willow', colorPalette: 'silver', startTime: 5 });
+
+    // Captura escalares ANTES do mutador (a store muta in-place).
+    const srcLayer = store.getLayerById('layer-2')!;
+    const srcHideVisuals = srcLayer.hideAscentVisuals;
+    const srcMuteAudio = srcLayer.muteLaunchAudio;
+
+    const created = store.duplicateLayer('layer-2')!;
+    expect(created.hideAscentVisuals).toBe(true);
+    expect(created.muteLaunchAudio).toBe(false);
+    // Fonte intocada.
+    expect(srcLayer.hideAscentVisuals).toBe(srcHideVisuals);
+    expect(srcLayer.muteLaunchAudio).toBe(srcMuteAudio);
+
+    const dupCues = store
+      .getProject()
+      .cues.filter((c) => store.getTrackById(c.trackId)?.layerId === created.id);
+    expect(dupCues).toHaveLength(2);
+    const rich = dupCues.find((c) => c.type === 'peony')!;
+    expect(rich.hideAscentVisuals).toBe(false);
+    expect(rich.muteLaunchAudio).toBe(true);
+    // Cue sem override continua herdando (ausência preservada).
+    const plain = dupCues.find((c) => c.type === 'willow')!;
+    expect(plain.hideAscentVisuals).toBeUndefined();
+    expect(plain.muteLaunchAudio).toBeUndefined();
+  });
+
   it('name collision gets a unique numeric suffix, truncated to MAX_LAYER_NAME_LEN', () => {
     const store = new ShowStore();
     store.addLayer('Final'); // layer-2 = "Final"

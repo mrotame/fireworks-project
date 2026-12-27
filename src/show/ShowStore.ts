@@ -1408,6 +1408,14 @@ export class ShowStore {
       Number.isFinite(src.burstDepthCm)
         ? { burstDepthCm: src.burstDepthCm }
         : {}),
+      // Feature 023 (T019/T028): ascent-presentation overrides travel with the
+      // clone — never on audio layers (parity with launch/burst depth above).
+      ...(src.kind !== 'audio' && typeof src.hideAscentVisuals === 'boolean'
+        ? { hideAscentVisuals: src.hideAscentVisuals }
+        : {}),
+      ...(src.kind !== 'audio' && typeof src.muteLaunchAudio === 'boolean'
+        ? { muteLaunchAudio: src.muteLaunchAudio }
+        : {}),
     };
 
     // Insert immediately after the source layer (canonical order = tab order).
@@ -1476,6 +1484,13 @@ export class ShowStore {
       }
       if (cue.swayIntensity !== undefined) {
         copy.swayIntensity = cue.swayIntensity;
+      }
+      // Feature 023 (T019/T028): per-cue ascent overrides clone verbatim.
+      if (cue.hideAscentVisuals !== undefined) {
+        copy.hideAscentVisuals = cue.hideAscentVisuals;
+      }
+      if (cue.muteLaunchAudio !== undefined) {
+        copy.muteLaunchAudio = cue.muteLaunchAudio;
       }
       clonedCues.push(copy);
     }
