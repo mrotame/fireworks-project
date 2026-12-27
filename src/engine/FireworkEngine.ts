@@ -54,6 +54,12 @@ export type CueLaunchDepthResolver = (
   burstDepthCm?: number;
 };
 
+/** Feature 023: per-cue ascent-presentation resolver (cascade cue → layer → project), same pattern as CueLaunchDepthResolver. */
+export type CueAscentPresentationResolver = (cue: ShowCue) => {
+  hideVisuals: boolean;
+  muteAudio: boolean;
+};
+
 export interface FireworkEngineOptions {
   forceCpu?: boolean;
 }
@@ -80,6 +86,9 @@ export interface CueLaunchOptions {
   burstDepthCm?: number;
   /** Per-cue explosion scale factor in percent (25..400, default 100); affects ONLY the detonation (T017) */
   explosionScalePct?: number;
+  /** Feature 023: effective per-launch ascent-presentation gates (cascade-resolved by the caller); undefined = inherit (classic). */
+  hideVisuals?: boolean;
+  muteAudio?: boolean;
 }
 
 export type CueLaunchTiming = CueLaunchOptions;
@@ -468,7 +477,10 @@ export class FireworkEngine {
           !usesClassicScreenBase && !isBehindHorizon
             ? this.emitSurfaceLaunchFlash
             : undefined,
-      }
+      },
+      // Feature 023 (T009): cascade-resolved scoped gates (undefined = inherit classic).
+      options?.hideVisuals ?? false,
+      options?.muteAudio ?? false
     );
   }
 
@@ -636,7 +648,10 @@ export class FireworkEngine {
             visualScale,
             explosionScaleFactor,
             launchDist3D,
-          }
+          },
+      // Feature 023 (T009): cascade-resolved scoped gates (undefined = inherit classic).
+      options?.hideVisuals ?? false,
+      options?.muteAudio ?? false
     );
   }
 
@@ -933,10 +948,14 @@ export class FireworkEngine {
   private fireCueDeterministic(
     cue: ShowCue,
     silent: boolean,
-    resolveDepth?: CueLaunchDepthResolver
+    resolveDepth?: CueLaunchDepthResolver,
+    resolveAscent?: CueAscentPresentationResolver
   ): void {
     const timing = resolveCueTiming(cue);
     const depth = resolveDepth?.(cue);
+    // Feature 023 (T009): presentation is cascade-resolved per cue (presentation-only —
+    // never feeds the simulation signature, so determinism stays bit-identical).
+    const ascent = resolveAscent?.(cue);
     this.launchAtNormalizedPoint(cue.x, cue.y, cue.type, cue.colorPalette, {
       ascentSec: timing.hasAscent ? timing.ascentSec : undefined,
       particleTimeScale: timing.particleTimeScale,
@@ -952,6 +971,8 @@ export class FireworkEngine {
       // scrub reconstruction is bit-identical for the same authorial configuration.
       burstDepthCm: depth?.burstDepthCm,
       explosionScalePct: cue.explosionScalePct,
+      hideVisuals: ascent?.hideVisuals ?? false,
+      muteAudio: ascent?.muteAudio ?? false,
     });
   }
 
@@ -988,7 +1009,9 @@ export class FireworkEngine {
     visibleCues: readonly ShowCue[],
     targetTimeSec: number,
     forceRebuild = false,
-    resolveDepth?: CueLaunchDepthResolver
+    resolveDepth?: CueLaunchDepthResolver,
+    // Feature 023 (T009): presentation-only resolver; never feeds the sim signature.
+    resolveAscent?: CueAscentPresentationResolver
   ): void {
     if (!this.deterministicMode) {
       this.setDeterministicMode(true);
@@ -1052,7 +1075,7 @@ export class FireworkEngine {
           nextIdx < activeCues.length &&
           activeCues[nextIdx].startTime <= stepTime + 1e-6
         ) {
-          this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth);
+          this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth, resolveAscent);
         }
       }
 
@@ -1073,7 +1096,7 @@ export class FireworkEngine {
       nextIdx < activeCues.length &&
       activeCues[nextIdx].startTime <= startTime + 1e-6
     ) {
-      this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth);
+      this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth, resolveAscent);
     }
 
     this.sparks.replayTargetTime = targetQuantized;
@@ -1088,7 +1111,7 @@ export class FireworkEngine {
           nextIdx < activeCues.length &&
           activeCues[nextIdx].startTime <= stepTime + 1e-6
         ) {
-          this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth);
+          this.fireCueDeterministic(activeCues[nextIdx++], true, resolveDepth, resolveAscent);
         }
       }
     } finally {
@@ -1108,14 +1131,15 @@ export class FireworkEngine {
   public previewSingleCue(
     cue: ShowCue,
     previewOffsetSec?: number,
-    resolveDepth?: CueLaunchDepthResolver
+    resolveDepth?: CueLaunchDepthResolver,
+    resolveAscent?: CueAscentPresentationResolver
   ): void {
     const resolved = resolveCueTiming(cue);
     const defaultOffset =
       resolved.ascentSec +
       Math.min(0.55, Math.max(0.24, resolved.afterglowSec * 0.24));
     const offset = previewOffsetSec ?? defaultOffset;
-    this.seekShowToTime([cue], cue.startTime + offset, true, resolveDepth);
+    this.seekShowToTime([cue], cue.startTime + offset, true, resolveDepth, resolveAscent);
     // Force next seekShowToTime(projectCues, playhead) to rebuild full show cleanly
     this.simIsSynced = false;
   }
