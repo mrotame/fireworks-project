@@ -148,3 +148,11 @@ Task T011 "SandboxAscentPanel.ts + wiring de sessão"   (após T005/T009)
 
 1. Foundational pronto → US1 (MVP) → US2 (persistência/clipboard) → US3 (MCP) → Polish.
 2. Cada story entrega valor sem quebrar as anteriores; gates por tarefa mantêm `main` sempre buildável na branch.
+
+## Phase 7: Convergence
+
+- [ ] T027 Corrigir override explícito `false` quando o global é `true`: em `src/engine/systems/RocketSystem.ts` substituir o OR (`this.hideAscentVisuals || scopedHideAscentVisuals` e `this.muteLaunchAudio || scopedMuteLaunchAudio`) por precedência estrita (parâmetro `boolean | undefined`, onde `true`/`false` vence o global e `undefined` herda o global), em `src/engine/FireworkEngine.ts` passar `options?.hideVisuals`/`options?.muteAudio` sem `?? false` e em `commitToRenderer()` enviar `this.rockets.rockets` sem o short-circuit global `this.ascentHideVisuals ? NO_ROCKET_LIGHTS`, e adicionar teste em `tests/unit/ascent-scoped.test.ts` cobrindo global `true` + escopo local `false` (visual, áudio e luz dinâmica ativos) per FR-003, US1/AC4, SC-003 (contradicts)
+- [ ] T028 Preservar `hideAscentVisuals` e `muteLaunchAudio` em `duplicateLayer` (`src/show/ShowStore.ts`) tanto na camada clonada (com guard `src.kind !== 'audio'`) quanto em cada cue clonado, e cobrir em `tests/unit/show-store.test.ts` per FR-010, US2/AC3 (missing)
+- [ ] T029 Implementar paridade MCP completa: ação `set_ascent` e campos em `create`/`add_cues`/`update_cues` em `src/mcp/ShowSession.ts` e `src/mcp/createMcpServer.ts`, bloco `ascent` (`hideVisuals`, `muteAudio`, `hideVisualsEffective`, `muteAudioEffective`) por camada/cue em `src/show/ShowDiagnostics.ts`, cobertura em `tests/unit/mcp-server-tools.test.ts` e smoke stdio com `--expect-tools 20` per FR-011, US3/AC1, SC-007 (missing)
+- [ ] T030 Adicionar testes de round-trip e validação de `hideAscentVisuals`/`muteLaunchAudio` (3 estados em payloads `cues` e `layer`, e rejeição em camada de áudio/tipo inválido) em `tests/unit/show-clipboard.test.ts` per FR-010 (partial)
+- [ ] T031 Executar o gate de navegador de persistência/clipboard/duplicação (T020), preencher `## Registro de validação` em `specs/023-scoped-rocket-hiding/quickstart.md` (T025) e atualizar referências `.fw` `v11` → `v12` e resumo da feature 023 em `AGENTS.md` (T026) per SC-004, plan: persistência `.fw` v12 (partial)
