@@ -105,9 +105,9 @@ description: "Task list for Desempenho e Fluidez da Interface do Planejador"
 
 ### Implementation for User Story 4
 
-- [ ] T017 [P] [US4] Criar `src/show/autosaveWorker.ts` reutilizando `encodeFwFile` (`src/show/FwFormat.ts`) e `writeSessionCache` (`src/show/SessionCacheStore.ts`) com protocolo `AutosaveWorkerRequest`/`AutosaveWorkerResponse` (`data-model.md` §3: `write`, `reset-audio-cache`, `write-result`, cache incremental `assetId -> Uint8Array` via `upsertAudioBlobs`/`deleteAudioIds`)
-- [ ] T018 [US4] Substituir a chamada síncrona de `encodeFwFile` em `runAutosaveWrite()` em `src/main.ts` por cliente do `AutosaveWorker` (mantendo `AUTOSAVE_LEADING_IDLE_MS = 2000`, verificação `revisionAtStart`, tratamento de `QuotaExceededError`, `reset-audio-cache` em `loadProject`/`resetNew`, consistência de `flushAndMarkSaved()` e fallback transparente para `setTimeout(0)` se `Worker` indisponível)
-- [ ] T019 [US4] Validar que o build Vite (`npm run build`) empacota `src/show/autosaveWorker.ts` corretamente e que `npm run typecheck:mcp` continua sem erros (garantindo que o worker nunca entre no bundle MCP em `tsconfig.mcp.json`)
+- [X] T017 [P] [US4] Criar `src/show/autosaveWorker.ts` reutilizando `encodeFwFile` (`src/show/FwFormat.ts`) e `writeSessionCache` (`src/show/SessionCacheStore.ts`) com protocolo `AutosaveWorkerRequest`/`AutosaveWorkerResponse` (`data-model.md` §3: `write`, `reset-audio-cache`, `write-result`, cache incremental `assetId -> Uint8Array` via `upsertAudioBlobs`/`deleteAudioIds`)
+- [X] T018 [US4] Substituir a chamada síncrona de `encodeFwFile` em `runAutosaveWrite()` em `src/main.ts` por cliente do `AutosaveWorker` (mantendo `AUTOSAVE_LEADING_IDLE_MS = 2000`, verificação `revisionAtStart`, tratamento de `QuotaExceededError`, `reset-audio-cache` em `loadProject`/`resetNew`, consistência de `flushAndMarkSaved()` e fallback transparente para `setTimeout(0)` se `Worker` indisponível)
+- [X] T019 [US4] Validar que o build Vite (`npm run build`) empacota `src/show/autosaveWorker.ts` corretamente e que `npm run typecheck:mcp` continua sem erros (garantindo que o worker nunca entre no bundle MCP em `tsconfig.mcp.json`)
 
 **Checkpoint**: US4 independente — primeiro clique após inatividade não congela mesmo com áudios grandes.
 

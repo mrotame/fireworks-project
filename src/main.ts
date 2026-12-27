@@ -3233,20 +3233,103 @@ function isQuotaExceededError(err: unknown): boolean {
   );
 }
 
+/**
+ * Feature 022 / US4 (T018): dedicated autosave Web Worker client.
+ * The .fw v11 encode + IndexedDB write run off the main thread; the main
+ * thread only tracks WHICH blob ids were confirmed sent (immutable keys —
+ * replacement creates a new blobId) so each request carries a small delta.
+ * Falls back transparently to `setTimeout(0)` when `Worker` is unavailable.
+ */
+import type {
+  AutosaveWorkerRequest,
+  AutosaveWorkerResponse,
+} from './show/autosaveWorker';
+
+let autosaveWorker: Worker | null = null;
+let autosaveWorkerBroken = false;
+const pendingWorkerWrites = new Map<
+  number,
+  (response: AutosaveWorkerResponse) => void
+>();
+let nextAutosaveRequestId = 1;
+/** Blob ids confirmed written by the worker cache (delta baseline). */
+const sentAudioBlobIds = new Set<string>();
+
+function getAutosaveWorker(): Worker | null {
+  if (autosaveWorkerBroken) return null;
+  if (autosaveWorker) return autosaveWorker;
+  try {
+    autosaveWorker = new Worker(
+      new URL('./show/autosaveWorker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    autosaveWorker.onmessage = (event: MessageEvent<AutosaveWorkerResponse>) => {
+      const response = event.data;
+      if (response?.type !== 'write-result') return;
+      const resolve = pendingWorkerWrites.get(response.requestId);
+      if (!resolve) return;
+      pendingWorkerWrites.delete(response.requestId);
+      resolve(response);
+    };
+    autosaveWorker.onerror = () => {
+      // Infra indisponível: degrada para o caminho síncrono agendado.
+      autosaveWorkerBroken = true;
+      autosaveWorker?.terminate();
+      autosaveWorker = null;
+    };
+    return autosaveWorker;
+  } catch {
+    autosaveWorkerBroken = true;
+    return null;
+  }
+}
+
+/** Gravação via worker: resolve na resposta `write-result` correspondente. */
+function runAutosaveWriteViaWorker(revisionAtStart: number): Promise<AutosaveWorkerResponse> {
+  const worker = getAutosaveWorker();
+  if (!worker) {
+    return Promise.reject(new Error('worker indisponível'));
+  }
+  const project = store.getProject();
+  const blobs = store.getAudioBlobs();
+  const upsertAudioBlobs: Array<[string, Uint8Array]> = [];
+  for (const [blobId, bytes] of blobs) {
+    if (!sentAudioBlobIds.has(blobId)) upsertAudioBlobs.push([blobId, bytes]);
+  }
+  const deleteAudioIds = [...sentAudioBlobIds].filter((id) => !blobs.has(id));
+  const requestId = nextAutosaveRequestId++;
+  const request: AutosaveWorkerRequest = {
+    type: 'write',
+    requestId,
+    revisionAtStart,
+    schemaVersion: CACHE_SCHEMA_VERSION,
+    savedAt: new Date().toISOString(),
+    project,
+    upsertAudioBlobs,
+    deleteAudioIds,
+  };
+  return new Promise<AutosaveWorkerResponse>((resolve) => {
+    pendingWorkerWrites.set(requestId, resolve);
+    worker.postMessage(request);
+  });
+}
+
 /** Encoda o payload .fw v11 COM bytes reais de áudio e grava o record único. */
 function runAutosaveWrite(): Promise<void> {
+  const revisionAtStart = store.getAuthorialRevision();
   const write = (async () => {
     try {
       // T015: snapshot da revisão ANTES do encode — se a revisão avançar
       // durante a escrita em voo, `pendingSave` permanece true e o debounce
       // já agendado pela política regrava o estado mais recente (SC-001).
-      const revisionAtStart = store.getAuthorialRevision();
-      const fw = encodeFwFile(store.getProject(), store.getAudioBlobs());
-      await writeSessionCache({
-        schemaVersion: CACHE_SCHEMA_VERSION,
-        savedAt: new Date().toISOString(),
-        fw,
-      });
+      const response = await runAutosaveWriteViaWorker(revisionAtStart);
+      if (!response.ok) {
+        throw Object.assign(new Error(response.errorMessage ?? 'escrita falhou'), {
+          __quota: response.isQuotaError,
+        });
+      }
+      // Confirmado: baseline do delta avança para os blob ids enviados.
+      for (const [blobId] of store.getAudioBlobs()) sentAudioBlobIds.add(blobId);
       if (store.getAuthorialRevision() === revisionAtStart) {
         markWritten(sessionAutosave);
       }
@@ -3254,7 +3337,11 @@ function runAutosaveWrite(): Promise<void> {
       // inatividade do leading-edge mesmo se uma revisão nova chegou no meio.
       lastAutosaveWriteAt = Date.now();
     } catch (err) {
-      if (isQuotaExceededError(err)) {
+      const quota =
+        response_isQuota(err) ||
+        (err instanceof DOMException &&
+          (err.name === 'QuotaExceededError' || err.code === 22));
+      if (quota) {
         // FR-008: mantém o record anterior intacto; aviso único por sessão.
         if (markQuotaWarned(sessionAutosave)) {
           toast.showToast(
@@ -3263,6 +3350,9 @@ function runAutosaveWrite(): Promise<void> {
             6000
           );
         }
+      } else if (isWorkerUnavailableError(err)) {
+        // Fallback transparente: encode+IDB agendado fora do handler de clique.
+        runAutosaveWriteFallback(revisionAtStart);
       } else {
         // Infra do IndexedDB indisponível (ex.: modo anônimo): degradação
         // graciosa — edição segue funcionando, log discreto sem UI.
@@ -3275,6 +3365,52 @@ function runAutosaveWrite(): Promise<void> {
     if (inFlightAutosaveWrite === write) inFlightAutosaveWrite = null;
   });
   return write;
+}
+
+function response_isQuota(err: unknown): boolean {
+  return Boolean(
+    err && typeof err === 'object' && (err as { __quota?: boolean }).__quota === true
+  );
+}
+
+function isWorkerUnavailableError(err: unknown): boolean {
+  return err instanceof Error && err.message === 'worker indisponível';
+}
+
+/** Caminho de fallback sem Worker: nunca roda dentro do handler síncrono. */
+function runAutosaveWriteFallback(revisionAtStart: number): void {
+  window.setTimeout(() => {
+    const write = (async () => {
+      try {
+        const fw = encodeFwFile(store.getProject(), store.getAudioBlobs());
+        await writeSessionCache({
+          schemaVersion: CACHE_SCHEMA_VERSION,
+          savedAt: new Date().toISOString(),
+          fw,
+        });
+        if (store.getAuthorialRevision() === revisionAtStart) {
+          markWritten(sessionAutosave);
+        }
+        lastAutosaveWriteAt = Date.now();
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          if (markQuotaWarned(sessionAutosave)) {
+            toast.showToast(
+              'Sem espaço local para guardar a sessão automaticamente — use "Salvar" (.fw/.fwc) para preservar tudo.',
+              'warning',
+              6000
+            );
+          }
+        } else {
+          console.warn('[pyrolab] autosave de sessão indisponível:', err);
+        }
+      }
+    })();
+    inFlightAutosaveWrite = write;
+    void write.finally(() => {
+      if (inFlightAutosaveWrite === write) inFlightAutosaveWrite = null;
+    });
+  }, 0);
 }
 
 function scheduleAutosaveWrite(): void {
@@ -3324,6 +3460,14 @@ function cancelPendingAutosave(): void {
   if (autosaveDebounceTimer !== null) {
     window.clearTimeout(autosaveDebounceTimer);
     autosaveDebounceTimer = null;
+  }
+  // Feature 022 / T018: troca de projeto ⇒ libera os blobs do show anterior
+  // no cache incremental do worker e realinha o baseline do delta.
+  sentAudioBlobIds.clear();
+  try {
+    getAutosaveWorker()?.postMessage({ type: 'reset-audio-cache' });
+  } catch {
+    /* worker quebrado: fallback cuida do resto */
   }
   realignAfterProjectReplace(sessionAutosave, store.getAuthorialRevision());
 }
