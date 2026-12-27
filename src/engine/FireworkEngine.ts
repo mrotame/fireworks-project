@@ -19,7 +19,7 @@ import { SparkPool } from './pools/SparkPool';
 import { SmokePool, WIND_X } from './pools/SmokePool';
 import { FlashPool } from './pools/FlashPool';
 import { AdaptiveLOD } from './systems/AdaptiveLOD';
-import { LightManager, ActiveRocketLight } from './systems/LightManager';
+import { LightManager } from './systems/LightManager';
 import { ParticleLightAggregator } from './systems/ParticleLightAggregator';
 import { RocketSystem } from './systems/RocketSystem';
 import { PhysicsSystem } from './systems/PhysicsSystem';
@@ -43,9 +43,6 @@ import { mixSeed32 } from '../show/SeededRandom';
 import { ShowCue } from '../show/ShowTypes';
 
 export const FIXED_SIM_DT = 1 / 60;
-
-/** Feature 019 (T006): zero-allocation empty list for LightManager.upload when ascent light is suppressed. */
-const NO_ROCKET_LIGHTS: readonly ActiveRocketLight[] = [];
 
 export type CueLaunchDepthResolver = (
   cue: ShowCue
@@ -104,9 +101,6 @@ export class FireworkEngine {
   private simIsSynced = false;
   private simSignature = '';
   private simCurrentStep = 0;
-  /** Feature 019 (T006): ascent dynamic-light suppression mirror of rockets.hideAscentVisuals. */
-  private ascentHideVisuals = false;
-
   private readonly curlField = new CurlField3D();
   private readonly gpuSparks: GpuSparkSystem | null;
   private readonly sparks: SparkPool;
@@ -278,7 +272,6 @@ export class FireworkEngine {
   }): void {
     const hide = presentation.hideVisuals === true;
     const mute = presentation.muteAudio === true;
-    this.ascentHideVisuals = hide;
     this.rockets.hideAscentVisuals = hide;
     this.rockets.muteLaunchAudio = mute;
   }
@@ -478,9 +471,9 @@ export class FireworkEngine {
             ? this.emitSurfaceLaunchFlash
             : undefined,
       },
-      // Feature 023 (T009): cascade-resolved scoped gates (undefined = inherit classic).
-      options?.hideVisuals ?? false,
-      options?.muteAudio ?? false
+      // Feature 023 (T009/T027): cascade-resolved scoped gates — undefined = herdar o global.
+      options?.hideVisuals,
+      options?.muteAudio
     );
   }
 
@@ -649,9 +642,9 @@ export class FireworkEngine {
             explosionScaleFactor,
             launchDist3D,
           },
-      // Feature 023 (T009): cascade-resolved scoped gates (undefined = inherit classic).
-      options?.hideVisuals ?? false,
-      options?.muteAudio ?? false
+      // Feature 023 (T009/T027): cascade-resolved scoped gates — undefined = herdar o global.
+      options?.hideVisuals,
+      options?.muteAudio
     );
   }
 
@@ -932,7 +925,10 @@ export class FireworkEngine {
     );
     this.lights.upload(
       this.renderer,
-      this.ascentHideVisuals ? NO_ROCKET_LIGHTS : this.rockets.rockets,
+      // Feature 023 (T027): sem short-circuit global — com precedência estrita um
+      // foguete com override false pode existir sob global true; LightManager.upload
+      // já pula entradas marcadas hideAscentVisual por foguete.
+      this.rockets.rockets,
       this.particleLights,
       this.sparks,
       this.elapsedTime
@@ -971,8 +967,9 @@ export class FireworkEngine {
       // scrub reconstruction is bit-identical for the same authorial configuration.
       burstDepthCm: depth?.burstDepthCm,
       explosionScalePct: cue.explosionScalePct,
-      hideVisuals: ascent?.hideVisuals ?? false,
-      muteAudio: ascent?.muteAudio ?? false,
+      // Feature 023 (T027): undefined quando não há resolver = herdar o global.
+      hideVisuals: ascent?.hideVisuals,
+      muteAudio: ascent?.muteAudio,
     });
   }
 

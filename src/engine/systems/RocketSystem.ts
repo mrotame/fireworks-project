@@ -206,12 +206,21 @@ export class RocketSystem {
     silent = false,
     forcedSpectrumIndex?: number,
     trajectory?: RocketTrajectoryOptions,
-    /** Feature 023 (T006/T007): per-rocket ascent-presentation scoped overrides. */
-    scopedHideAscentVisuals = false,
-    scopedMuteLaunchAudio = false
+    /**
+     * Feature 023 (T027): per-rocket ascent-presentation scoped overrides.
+     * `undefined` = inherit the global feature-019 flag; explicit `true`/`false`
+     * STRICTLY wins over the global (an explicit `false` re-enables the ascent
+     * even when the project global hides it — FR-003/SC-003).
+     */
+    scopedHideAscentVisuals?: boolean,
+    scopedMuteLaunchAudio?: boolean
   ): void {
     const preset =
       FIREWORK_PRESETS.find((p) => p.id === type) ?? FIREWORK_PRESETS[0];
+    // Feature 023 (T027): strict precedence — scoped decision (when present) beats global.
+    const hideVisualsEffective =
+      scopedHideAscentVisuals ?? this.hideAscentVisuals;
+    const muteAudioEffective = scopedMuteLaunchAudio ?? this.muteLaunchAudio;
     const usesSurfaceOrigin = trajectory?.usesSurfaceOrigin ?? false;
     const visualScale =
       trajectory?.visualScale !== undefined &&
@@ -361,7 +370,7 @@ export class RocketSystem {
           ? GOLD_WARM
           : { r: 1.0, g: 0.76, b: 0.36 };
 
-    if (usesSurfaceOrigin && !this.hideAscentVisuals && !scopedHideAscentVisuals) {
+    if (usesSurfaceOrigin && !hideVisualsEffective) {
       trajectory?.onSurfaceLaunchFlash?.(
         startX,
         startY + 0.45,
@@ -410,18 +419,19 @@ export class RocketSystem {
       pan,
       particleTimeScale,
       trailColor,
-      // Feature 023 (T007): effective per-rocket gates resolved at launch time
-      // (global feature-019 flags OR scoped overrides); update-loop gates read these.
-      hideVisualsEffective: this.hideAscentVisuals || scopedHideAscentVisuals,
-      muteAudioEffective: this.muteLaunchAudio || scopedMuteLaunchAudio,
+      // Feature 023 (T027): effective per-rocket gates resolved at launch time with
+      // STRICT precedence (scoped decision wins; undefined inherits the global);
+      // update-loop gates read these.
+      hideVisualsEffective,
+      muteAudioEffective,
       // Feature 023 (T008): the same effective gate skips this rocket's ascent light.
-      hideAscentVisual: this.hideAscentVisuals || scopedHideAscentVisuals,
+      hideAscentVisual: hideVisualsEffective,
     });
 
     // Feature 019 (T007/R3): muteLaunchAudio suppresses ONLY the mortar/whistle ascent event;
     // bursts, the Mine continuous jet and the silent-per-cue flag stay orthogonal.
-    // Feature 023 (T007): the scoped per-rocket override joins the global gate here.
-    if (!silent && !this.muteLaunchAudio && !scopedMuteLaunchAudio) {
+    // Feature 023 (T027): strict precedence — the scoped decision wins when present.
+    if (!silent && !muteAudioEffective) {
       audio?.onLaunch(
         pan,
         preset.ascentStyle,

@@ -81,8 +81,8 @@ function launchScoped(
       visibleFloorY: 0,
       launchDist3D: 70,
     },
-    scoped.hideVisuals ?? false, // hideAscentVisuals (por-foguete) — RED até T007
-    scoped.muteAudio ?? false, // muteLaunchAudio (por-foguete) — RED até T007
+    scoped.hideVisuals, // hideAscentVisuals por-foguete — undefined = herdar o global (T027)
+    scoped.muteAudio, // muteLaunchAudio por-foguete — undefined = herdar o global (T027)
   ];
   (h.rs.launch as (...a: unknown[]) => void)(...args);
 }
@@ -144,5 +144,35 @@ describe('Feature 023 — gates de apresentação por-foguete (T006 / research R
     runUntilEmpty(h);
     expect(h.sparks.spawn.mock.calls.length).toBe(0);
     expect(h.detonations.length).toBe(1);
+  });
+
+  it('override explícito false vence o global true (T027, FR-003/SC-003): visual, áudio e luz ativos', () => {
+    const h = makeHarness();
+    h.rs.hideAscentVisuals = true; // global esconde
+    h.rs.muteLaunchAudio = true; // global silencia
+    launchScoped(h, 30, { hideVisuals: false, muteAudio: false }); // cue força mostrar+audível
+    const rocket = h.rs.rockets[0];
+    expect(rocket.hideVisualsEffective).toBe(false);
+    expect(rocket.muteAudioEffective).toBe(false);
+    expect(rocket.hideAscentVisual).toBe(false); // luz dinâmica de subida ativa
+    runUntilEmpty(h);
+    expect(h.detonations.length).toBe(1);
+    // Subida visível: sparks nascem perto de x≈30.
+    const spawnXs = h.sparks.spawn.mock.calls.map((c) => c[0] as number);
+    expect(spawnXs.some((x) => Math.abs(x - 30) < 6)).toBe(true);
+    // Áudio de subida audível.
+    expect(h.onLaunch.mock.calls.length).toBe(1);
+  });
+
+  it('undefined herda o global em ambos os canais (canais independentes)', () => {
+    const h = makeHarness();
+    h.rs.hideAscentVisuals = true;
+    launchScoped(h, 30, {}); // sem override em nenhum canal => ambos globais
+    const rocket = h.rs.rockets[0];
+    expect(rocket.hideVisualsEffective).toBe(true);
+    expect(rocket.muteAudioEffective).toBe(false);
+    runUntilEmpty(h);
+    expect(h.sparks.spawn.mock.calls.length).toBe(0);
+    expect(h.onLaunch.mock.calls.length).toBe(1); // áudio não foi silencioso
   });
 });
