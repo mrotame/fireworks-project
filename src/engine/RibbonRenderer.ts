@@ -110,6 +110,7 @@ export class RibbonRenderer {
         uWaterEnabled: { value: 0 },
         uWaterY: { value: -2.0 },
         uSoftScale: { value: 0.35 },
+        uFireworkColorAdjust: { value: new THREE.Vector3(1, 1, 1) },
       },
       transparent: true,
       depthWrite: false,
@@ -143,6 +144,10 @@ export class RibbonRenderer {
 
   public setDepthTestEnabled(enabled: boolean): void {
     this.mat.depthTest = enabled;
+  }
+
+  public setFireworkColorAdjust(adjust: THREE.Vector3): void {
+    (this.mat.uniforms.uFireworkColorAdjust.value as THREE.Vector3).copy(adjust);
   }
 
   public isDepthTestEnabled(): boolean {

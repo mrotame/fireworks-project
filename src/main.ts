@@ -85,6 +85,7 @@ import {
 import { SettingsModal } from './ui/SettingsModal';
 import { SandboxAscentPanel } from './ui/SandboxAscentPanel';
 import { Sidebar } from './ui/Sidebar';
+import { SandboxVisualPanel } from './ui/SandboxVisualPanel';
 import { SkyStageOverlay } from './ui/SkyStageOverlay';
 import { TimelineView } from './ui/TimelineView';
 import { ToastOverlay } from './ui/ToastOverlay';
@@ -115,6 +116,12 @@ const sandboxCameraBtn = document.getElementById(
 const sandboxCameraResetBtn = document.getElementById(
   'sandbox-camera-reset-btn'
 ) as HTMLButtonElement | null;
+const sandboxVisualBtn = document.getElementById(
+  'sandbox-visual-btn'
+) as HTMLButtonElement | null;
+const sandboxVisualPopover = document.getElementById(
+  'sandbox-visual-popover'
+);
 
 const audio = new FireworkAudio();
 // Feature 014 / T010 — music playback engine scaffold (decode-on-import,
@@ -1643,6 +1650,16 @@ sandboxCameraResetBtn?.addEventListener('click', () => {
   cameraController.resetToDefault();
 });
 
+const sandboxVisualPanel = new SandboxVisualPanel({
+  toggleBtn: sandboxVisualBtn,
+  panelEl: sandboxVisualPopover,
+  onChange: (grade) => {
+    if (appMode === 'sandbox') {
+      sceneRenderer.setVisualColorAdjust(grade.rocket, grade.firework);
+    }
+  },
+});
+
 let sidebarDragPayload: { type: FireworkTypeId; color: ColorPaletteId } | null = null;
 
 function getBuilderPlayheadSec(): number {
@@ -1925,6 +1942,13 @@ function setAppMode(next: AppMode): void {
     closeAllEditorPopovers();
     // Feature 020 — heatmap is builder-only (FR-008); local state is preserved.
     heatmapOverlay.setVisible(false);
+  }
+  if (next === 'sandbox') {
+    const grade = sandboxVisualPanel.getGrade();
+    sceneRenderer.setVisualColorAdjust(grade.rocket, grade.firework);
+  } else {
+    sandboxVisualPanel.close();
+    sceneRenderer.resetVisualColorAdjust();
   }
   if (next === 'play-show') {
     cameraController.setActive(false);

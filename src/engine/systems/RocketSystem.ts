@@ -162,7 +162,8 @@ export interface SimpleGpuSpawner {
     gravScale: number,
     turbulence: number,
     flickerFreq: number,
-    flickerMode: number
+    flickerMode: number,
+    isRocket?: number
   ): boolean;
 }
 
@@ -520,10 +521,10 @@ export class RocketSystem {
             headLife,
             r.trailColor.r, r.trailColor.g, r.trailColor.b, 0,
             headSize, headBright, 1.0, headStreak,
-            0.02 / vScale, 0.2, 0.2 * vScale, 0, 0, 0
+            0.02 / vScale, 0.2, 0.2 * vScale, 0, 0, 0, 1
           )
         ) {
-          sparks.spawn(
+          const headIdx = sparks.spawn(
             x, y, z,
             vx * 0.85, vy * 0.85, vz * 0.85,
             headLife,
@@ -531,6 +532,7 @@ export class RocketSystem {
             headSize, headBright, 1.0, headStreak,
             0.02 / vScale, 0.2, 0.2 * vScale, 0
           );
+          if (headIdx >= 0 && sparks.isRocket) sparks.isRocket[headIdx] = 1;
         }
 
         const baseRate = isThickGold ? 175 : isCracklingTail ? 140 : isWhistle ? 120 : 105;
@@ -594,7 +596,7 @@ export class RocketSystem {
                 sx, sy, sz, svx, svy, svz, life,
                 col.r, col.g, col.b, tailCurve,
                 sSize, sBright, sHeat, sStreak,
-                0.22 / vScale, 1.8, sGrav, sTurb, fFreq, fMode
+                0.22 / vScale, 1.8, sGrav, sTurb, fFreq, fMode, 1
               )
             ) {
               const idx = sparks.spawn(
@@ -603,13 +605,13 @@ export class RocketSystem {
                 sSize, sBright, sHeat, sStreak,
                 0.22 / vScale, 1.8, sGrav, sTurb
               );
+              if (idx >= 0 && sparks.isRocket) sparks.isRocket[idx] = 1;
               if (fFreq > 0) sparks.setFlicker(idx, fFreq, fMode);
             }
           }
         }
 
         // Feature 019 (T005/R2): gate — zero launch smoke during ascent (accumulator untouched).
-        // Feature 023 (T007): the per-rocket effective gate replaces the global one here.
         if (!r.hideVisualsEffective) {
           r.smokeAccum += (isThickGold ? 16 : 9) * dt;
           while (r.smokeAccum >= 1) {

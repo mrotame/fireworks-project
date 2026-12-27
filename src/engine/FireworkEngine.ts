@@ -1185,9 +1185,10 @@ export class FireworkEngine {
       sb.size[i] = sp.size[i] * (0.45 + 0.55 * (1.0 - lifeRatio));
       sb.alpha[i] = sp.brightness[i] * fadeOut * fadeIn;
 
-      sb.flicker[i3] = sp.flickerFreq[i];
-      sb.flicker[i3 + 1] = sp.flickerPhase[i];
-      sb.flicker[i3 + 2] = sp.flickerMode[i];
+      sb.flicker[i4] = sp.flickerFreq[i];
+      sb.flicker[i4 + 1] = sp.flickerPhase[i];
+      sb.flicker[i4 + 2] = sp.flickerMode[i];
+      sb.flicker[i4 + 3] = sp.isRocket[i];
     }
 
     this.smoke.writeTo(this.renderer.smokeBuffers);

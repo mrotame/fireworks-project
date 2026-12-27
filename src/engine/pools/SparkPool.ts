@@ -69,6 +69,7 @@ export class SparkPool {
   public readonly flickerFreq: Float32Array;
   public readonly flickerPhase: Float32Array;
   public readonly flickerMode: Float32Array;
+  public readonly isRocket: Uint8Array;
 
   // Trail shedding (mother stars)
   public readonly shedRate: Float32Array;
@@ -155,6 +156,7 @@ export class SparkPool {
     this.flickerFreq = new Float32Array(capacity);
     this.flickerPhase = new Float32Array(capacity);
     this.flickerMode = new Float32Array(capacity);
+    this.isRocket = new Uint8Array(capacity);
 
     this.shedRate = new Float32Array(capacity);
     this.shedAccum = new Float32Array(capacity);
@@ -303,6 +305,7 @@ export class SparkPool {
     this.flickerFreq[i] = 0;
     this.flickerPhase[i] = rngNext() * Math.PI * 2;
     this.flickerMode[i] = 0;
+    this.isRocket[i] = 0;
 
     this.shedRate[i] = 0;
     this.shedAccum[i] = 0;
@@ -429,6 +432,7 @@ export class SparkPool {
       this.flickerFreq[i] = this.flickerFreq[last];
       this.flickerPhase[i] = this.flickerPhase[last];
       this.flickerMode[i] = this.flickerMode[last];
+      this.isRocket[i] = this.isRocket[last];
 
       this.shedRate[i] = this.shedRate[last];
       this.shedAccum[i] = this.shedAccum[last];

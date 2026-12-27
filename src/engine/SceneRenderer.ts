@@ -47,6 +47,43 @@ import {
 import { DEFAULT_SCENARIO_ID, ScenarioId } from '../show/ScenarioCatalog';
 import { SHOW_LIMITS } from '../show/ShowTypes';
 
+export interface VisualGradeValues {
+  brightnessPct: number;
+  contrastPct: number;
+  saturationPct: number;
+}
+
+export const DEFAULT_ROCKET_VISUAL_GRADE: Readonly<VisualGradeValues> = {
+  brightnessPct: 35,
+  contrastPct: 60,
+  saturationPct: 40,
+};
+
+export const DEFAULT_FIREWORK_VISUAL_GRADE: Readonly<VisualGradeValues> = {
+  brightnessPct: 100,
+  contrastPct: 40,
+  saturationPct: 100,
+};
+
+function visualGradeContrastPctToExp(pct: number): number {
+  const clamped = Math.max(0, Math.min(100, pct));
+  return clamped <= 50
+    ? 0.4 + (clamped / 50) * 0.6
+    : 1.0 + ((clamped - 50) / 50) * 1.2;
+}
+
+function visualGradePctToMul(pct: number): number {
+  return Math.max(0, Math.min(100, pct)) / 50;
+}
+
+function createVisualGradeVector(grade: Readonly<VisualGradeValues>): THREE.Vector3 {
+  return new THREE.Vector3(
+    visualGradePctToMul(grade.brightnessPct),
+    visualGradeContrastPctToExp(grade.contrastPct),
+    visualGradePctToMul(grade.saturationPct)
+  );
+}
+
 export const MAX_SPARKS = 55000;
 export const MAX_SMOKE = 480;
 export const MAX_FLASHES = 36;
@@ -181,6 +218,12 @@ export class SceneRenderer {
   private readonly lightColorUniform: THREE.Vector3[];
   private readonly lightMetaUniform: THREE.Vector4[];
   private readonly lightCountUniform: { value: number } = { value: 0 };
+  private readonly rocketColorAdjustUniform = {
+    value: createVisualGradeVector(DEFAULT_ROCKET_VISUAL_GRADE),
+  };
+  private readonly fireworkColorAdjustUniform = {
+    value: createVisualGradeVector(DEFAULT_FIREWORK_VISUAL_GRADE),
+  };
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly ndc = new THREE.Vector2();
@@ -418,6 +461,7 @@ export class SceneRenderer {
         uWaterEnabled: { value: 0 },
         uWaterY: { value: WATER_Y },
         uSoftScale: { value: SOFT_PARTICLE_SCALE },
+        uFireworkColorAdjust: this.fireworkColorAdjustUniform,
       },
       transparent: true,
       depthWrite: false,
@@ -435,6 +479,7 @@ export class SceneRenderer {
     // Layer 2: Continuous Camera-Oriented Ribbon Trails (M4)
     // ------------------------------------------------------------------
     this.ribbons = new RibbonRenderer(this.gradientLutTex, invFocal, viewportH);
+    this.ribbons.setFireworkColorAdjust(this.fireworkColorAdjustUniform.value);
     this.scene.add(this.ribbons.mesh);
 
     // ------------------------------------------------------------------
@@ -446,7 +491,7 @@ export class SceneRenderer {
       colorHeat: new Uint8Array(MAX_SPARKS * 4),
       size: new Float32Array(MAX_SPARKS),
       alpha: new Float32Array(MAX_SPARKS),
-      flicker: new Float32Array(MAX_SPARKS * 3),
+      flicker: new Float32Array(MAX_SPARKS * 4),
       lifeCurve: new Float32Array(MAX_SPARKS * 2),
     };
 
@@ -463,7 +508,7 @@ export class SceneRenderer {
     this.sparkColorHeatAttr.setUsage(THREE.DynamicDrawUsage);
     this.sparkSizeAttr = this.makeDynamicAttr(this.sparkBuffers.size, 1);
     this.sparkAlphaAttr = this.makeDynamicAttr(this.sparkBuffers.alpha, 1);
-    this.sparkFlickerAttr = this.makeDynamicAttr(this.sparkBuffers.flicker, 3);
+    this.sparkFlickerAttr = this.makeDynamicAttr(this.sparkBuffers.flicker, 4);
     this.sparkLifeCurveAttr = this.makeDynamicAttr(this.sparkBuffers.lifeCurve, 2);
 
     this.sparkGeo.setAttribute('aPos', this.sparkPosAttr);
@@ -485,6 +530,8 @@ export class SceneRenderer {
         uWaterEnabled: { value: 0 },
         uWaterY: { value: WATER_Y },
         uSoftScale: { value: SOFT_PARTICLE_SCALE },
+        uRocketColorAdjust: this.rocketColorAdjustUniform,
+        uFireworkColorAdjust: this.fireworkColorAdjustUniform,
       },
       transparent: true,
       depthWrite: false,
@@ -529,6 +576,8 @@ export class SceneRenderer {
         uWaterEnabled: { value: 0 },
         uWaterY: { value: WATER_Y },
         uSoftScale: { value: SOFT_PARTICLE_SCALE },
+        uRocketColorAdjust: this.rocketColorAdjustUniform,
+        uFireworkColorAdjust: this.fireworkColorAdjustUniform,
       },
       transparent: true,
       depthWrite: false,
@@ -556,6 +605,10 @@ export class SceneRenderer {
       SOFT_PARTICLE_SCALE
     );
     this.gpuSparks.setDepthTestEnabled(isNightBeach);
+    this.gpuSparks.setColorAdjust(
+      this.rocketColorAdjustUniform.value,
+      this.fireworkColorAdjustUniform.value
+    );
     this.gpuSparkPass = new GpuSparkRenderPass(sys, this.camera);
     // Insert between RenderPass (index 0) and EffectPass (index 1)
     this.composer.addPass(this.gpuSparkPass, 1);
@@ -636,6 +689,34 @@ export class SceneRenderer {
   public setWaterEnabled(enabled: boolean): void {
     this.legacyWaterEnabled = enabled;
     this.syncWaterVisibility();
+  }
+
+  public setVisualColorAdjust(
+    rocket: VisualGradeValues,
+    firework: VisualGradeValues
+  ): void {
+    this.rocketColorAdjustUniform.value.set(
+      visualGradePctToMul(rocket.brightnessPct),
+      visualGradeContrastPctToExp(rocket.contrastPct),
+      visualGradePctToMul(rocket.saturationPct)
+    );
+    this.fireworkColorAdjustUniform.value.set(
+      visualGradePctToMul(firework.brightnessPct),
+      visualGradeContrastPctToExp(firework.contrastPct),
+      visualGradePctToMul(firework.saturationPct)
+    );
+    this.ribbons.setFireworkColorAdjust(this.fireworkColorAdjustUniform.value);
+    this.gpuSparks?.setColorAdjust(
+      this.rocketColorAdjustUniform.value,
+      this.fireworkColorAdjustUniform.value
+    );
+  }
+
+  public resetVisualColorAdjust(): void {
+    this.setVisualColorAdjust(
+      DEFAULT_ROCKET_VISUAL_GRADE,
+      DEFAULT_FIREWORK_VISUAL_GRADE
+    );
   }
 
   private syncWaterVisibility(): void {
@@ -919,7 +1000,7 @@ export class SceneRenderer {
       this.sparkAlphaAttr.needsUpdate = true;
 
       this.sparkFlickerAttr.clearUpdateRanges();
-      this.sparkFlickerAttr.addUpdateRange(0, sparkCount * 3);
+      this.sparkFlickerAttr.addUpdateRange(0, sparkCount * 4);
       this.sparkFlickerAttr.needsUpdate = true;
 
       this.sparkLifeCurveAttr.clearUpdateRanges();

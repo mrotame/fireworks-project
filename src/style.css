@@ -1314,6 +1314,133 @@ select:focus-visible,
   border-color: rgba(240, 164, 41, 0.78);
 }
 
+/* Sandbox Visual Grade Popover (Brilho / Contraste / Saturação) */
+.sandbox-visual-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 268px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  border-top-color: var(--border-top-rim);
+  background: rgba(16, 16, 19, 0.88);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 30;
+}
+
+.sandbox-visual-popover[hidden] {
+  display: none !important;
+}
+
+.sandbox-visual-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-divider);
+}
+
+.sandbox-visual-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.01em;
+}
+
+.sandbox-visual-reset-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.sandbox-visual-reset-btn:hover {
+  background: var(--surface-control-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.sandbox-visual-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sandbox-visual-group + .sandbox-visual-group {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-divider);
+}
+
+.sandbox-visual-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sandbox-visual-group-title {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sandbox-visual-group-title strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sandbox-visual-group-title span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.sandbox-visual-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sandbox-visual-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.sandbox-visual-row-top label {
+  cursor: default;
+  user-select: none;
+}
+
+.sandbox-visual-readout {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text-primary);
+  min-width: 34px;
+  text-align: right;
+}
+
+.sandbox-visual-slider {
+  width: 100%;
+  height: 4px;
+  margin: 2px 0;
+  accent-color: #f0a429;
+  cursor: pointer;
+}
+
 /* =========================================================================
    Sky Stage Overlay (Playhead-Gated 2D Target Markers in Builder Mode)
    ========================================================================= */

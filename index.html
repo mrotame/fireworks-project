@@ -84,6 +84,24 @@
 
       <div id="sandbox-controls" class="sandbox-controls" aria-label="Controles do Modo Teste">
         <button
+          id="sandbox-visual-btn"
+          class="sandbox-pill-btn"
+          type="button"
+          aria-expanded="false"
+          aria-controls="sandbox-visual-popover"
+          title="Ajustar brilho, contraste e saturação de foguetes e fogos"
+        >
+          <svg class="tb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+            <circle cx="9" cy="6" r="2" fill="currentColor"></circle>
+            <circle cx="15" cy="12" r="2" fill="currentColor"></circle>
+            <circle cx="11" cy="18" r="2" fill="currentColor"></circle>
+          </svg>
+          <span>Imagem</span>
+        </button>
+        <button
           id="sandbox-camera-btn"
           class="sandbox-pill-btn"
           type="button"
@@ -113,6 +131,13 @@
         >
           ← Voltar ao Planejador
         </button>
+        <div
+          id="sandbox-visual-popover"
+          class="sandbox-visual-popover"
+          role="dialog"
+          aria-label="Ajustes de imagem de foguetes e fogos"
+          hidden
+        ></div>
       </div>
 
       <div

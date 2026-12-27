@@ -107,6 +107,8 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
   private waterY = -2.0;
   private softScale = 0.35;
   private depthTestEnabled = false;
+  private rocketColorAdjust = new THREE.Vector3(1, 1, 1);
+  private fireworkColorAdjust = new THREE.Vector3(1, 1, 1);
 
   private readonly staging = new Float32Array(SPAWN_STAGING_MAX * STRIDE_FLOATS);
   private pendingCount = 0;
@@ -138,6 +140,8 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
   private readonly uRdWaterEnabled: WebGLUniformLocation | null;
   private readonly uRdWaterY: WebGLUniformLocation | null;
   private readonly uRdSoftScale: WebGLUniformLocation | null;
+  private readonly uRdRocketColorAdj: WebGLUniformLocation | null;
+  private readonly uRdFireworkColorAdj: WebGLUniformLocation | null;
 
   public static isSupported(renderer: THREE.WebGLRenderer): boolean {
     const ctx = renderer.getContext();
@@ -250,6 +254,8 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     this.uRdWaterEnabled = gl.getUniformLocation(rdProg, 'uWaterEnabled');
     this.uRdWaterY = gl.getUniformLocation(rdProg, 'uWaterY');
     this.uRdSoftScale = gl.getUniformLocation(rdProg, 'uSoftScale');
+    this.uRdRocketColorAdj = gl.getUniformLocation(rdProg, 'uRocketColorAdjust');
+    this.uRdFireworkColorAdj = gl.getUniformLocation(rdProg, 'uFireworkColorAdjust');
 
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -391,6 +397,11 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     this.depthTestEnabled = enabled;
   }
 
+  public setColorAdjust(rocket: THREE.Vector3, firework: THREE.Vector3): void {
+    this.rocketColorAdjust.copy(rocket);
+    this.fireworkColorAdjust.copy(firework);
+  }
+
   public queueSpawn(
     x: number, y: number, z: number,
     vx: number, vy: number, vz: number,
@@ -399,7 +410,8 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     curveId: number,
     size: number, brightness: number, heat: number, streakTime: number,
     quadDrag: number, linDrag: number, gravScale: number, turbulence: number,
-    flickerFreq: number, flickerMode: number
+    flickerFreq: number, flickerMode: number,
+    isRocket = 0
   ): boolean {
     if (this.pendingCount >= SPAWN_STAGING_MAX) return false;
     const o = this.pendingCount++ * STRIDE_FLOATS;
@@ -410,7 +422,7 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     s[o + 8] = quadDrag; s[o + 9] = linDrag; s[o + 10] = gravScale; s[o + 11] = turbulence;
     s[o + 12] = r; s[o + 13] = g; s[o + 14] = b; s[o + 15] = (curveId + 0.5) / 8.0;
     s[o + 16] = size; s[o + 17] = brightness; s[o + 18] = heat; s[o + 19] = streakTime;
-    s[o + 20] = flickerFreq; s[o + 21] = Math.random() * Math.PI * 2; s[o + 22] = flickerMode; s[o + 23] = 0;
+    s[o + 20] = flickerFreq; s[o + 21] = Math.random() * Math.PI * 2; s[o + 22] = flickerMode; s[o + 23] = isRocket;
 
     const endTime = this.elapsedTime + maxLife + 0.08;
     if (endTime > this.maxEndTime) {
@@ -568,6 +580,18 @@ export class GpuSparkSystem implements SimpleGpuSpawner {
     gl.uniform1f(this.uRdWaterEnabled, waterEnabled);
     gl.uniform1f(this.uRdWaterY, waterY);
     gl.uniform1f(this.uRdSoftScale, softScale);
+    gl.uniform3f(
+      this.uRdRocketColorAdj,
+      this.rocketColorAdjust.x,
+      this.rocketColorAdjust.y,
+      this.rocketColorAdjust.z
+    );
+    gl.uniform3f(
+      this.uRdFireworkColorAdj,
+      this.fireworkColorAdjust.x,
+      this.fireworkColorAdjust.y,
+      this.fireworkColorAdjust.z
+    );
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.lutGlTex);

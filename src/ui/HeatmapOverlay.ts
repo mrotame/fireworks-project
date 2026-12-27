@@ -22,11 +22,11 @@ interface RampStop {
 
 const RAMP: readonly RampStop[] = [
   { t: 0.0, r: 0, g: 0, b: 0, a: 0 },
-  { t: 0.08, r: 30, g: 90, b: 255, a: 0.4 }, // azul (frio)
-  { t: 0.22, r: 150, g: 40, b: 230, a: 0.55 }, // roxo
-  { t: 0.42, r: 255, g: 210, b: 40, a: 0.66 }, // amarelo
-  { t: 0.62, r: 255, g: 140, b: 20, a: 0.74 }, // laranja
-  { t: 0.85, r: 255, g: 40, b: 10, a: 0.85 }, // vermelho (mais quente)
+  { t: 0.05, r: 30, g: 90, b: 255, a: 0.42 }, // azul (frio)
+  { t: 0.16, r: 150, g: 40, b: 230, a: 0.58 }, // roxo
+  { t: 0.32, r: 255, g: 210, b: 40, a: 0.7 }, // amarelo
+  { t: 0.5, r: 255, g: 140, b: 20, a: 0.78 }, // laranja
+  { t: 0.72, r: 255, g: 40, b: 10, a: 0.88 }, // vermelho (mais quente)
 ];
 
 function rampColor(t: number): { r: number; g: number; b: number; a: number } {
@@ -49,20 +49,23 @@ function rampColor(t: number): { r: number; g: number; b: number; a: number } {
 }
 
 /**
- * UI-only sensitivity curve (user feedback 2026-12-26): under the normMax
- * floor most cells cluster near t=0.25, painting everything cold. This curve
- * keeps the Q6 invariant EXACTLY (t <= 0.25 stays untouched => isolated
- * bursts remain blue/purple) and steepens everything above it, so real
- * clusters/concentrations reach yellow/orange/red. Grid data and the MCP
- * payload are untouched — only rendering uses this.
+ * UI-only sensitivity curve (user feedback 2026-12-26, boosted 2026-12-27):
+ * gently lifts low values (`t < 0.25`) with a continuous exponent so secondary
+ * clusters next to a dominant peak stay readable, and steepens everything above
+ * `0.25` (+47% over the previous 1.9 boost) so concentrations reach
+ * yellow/orange/red readily. Grid data and the MCP payload are untouched — only
+ * rendering uses this.
  */
 const RAMP_COLD_T = 0.25;
-const RAMP_BOOST = 1.9;
+const RAMP_COLD_EXP = 0.8;
+const RAMP_BOOST = 2.8;
 
 function rampIntensity(heat: number, normMax: number): number {
   const t = heat / Math.max(1e-6, normMax);
   if (t <= 0) return 0;
-  if (t <= RAMP_COLD_T) return t;
+  if (t <= RAMP_COLD_T) {
+    return Math.pow(t / RAMP_COLD_T, RAMP_COLD_EXP) * RAMP_COLD_T;
+  }
   return Math.min(1, RAMP_COLD_T + (t - RAMP_COLD_T) * RAMP_BOOST);
 }
 
