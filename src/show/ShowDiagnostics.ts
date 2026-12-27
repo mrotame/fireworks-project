@@ -82,6 +82,11 @@ export interface InspectShowOptions {
   toSec?: number;
   limit?: number;
   /**
+   * Feature 024 — teto de `limit` aceito pelo chamador (padrão 500; o modo
+   * `"compact"` do MCP sobe para 2500). Clampado a [1, maxLimit].
+   */
+  maxLimit?: number;
+  /**
    * Feature 016 — audio blob registry (from `store.getAudioBlobs()`), used to
    * expose `hasContent` per stash item and include `audioCues[]` summaries.
    */
@@ -413,7 +418,7 @@ export function inspectShow(
   };
 
   if (options.includeCues) {
-    const limit = Math.max(1, Math.min(500, Math.round(options.limit ?? 100)));
+    const limit = Math.max(1, Math.min(options.maxLimit ?? 500, Math.round(options.limit ?? 100)));
     // Feature 023 — layer lookup for per-cue cascade resolution.
     const layerByIdCues = new Map(project.layers.map((l) => [l.id, l]));
     const filtered = entries.filter((e) => {

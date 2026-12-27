@@ -24,8 +24,10 @@ import {
 import { McpShowSession, validateLaunchDepthCmOrThrow } from './ShowSession';
 import {
   BatchStepResult,
+  CUE_DETAIL_CANONICAL_FIELDS,
   ResponseMode,
   batchResultEnvelope,
+  compactCueTable,
   summarizeWriteResult,
 } from './ToolSummarizers';
 
@@ -1454,24 +1456,77 @@ export function createPyroLabMcpServer(
         layerId: z.string().optional().describe('Filtra cues por ID da camada (quando includeCues=true)'),
         fromSec: z.number().optional().describe('Filtra cues a partir deste instante em segundos'),
         toSec: z.number().optional().describe('Filtra cues até este instante em segundos'),
-        limit: z.number().int().optional().describe('Máximo de cues detalhados retornados (padrão 100, máx 500)'),
+        limit: z.number().int().optional().describe('Máximo de cues detalhados retornados (padrão 100; máx 500 em "json", máx 2500 em "compact")'),
+        format: z
+          .enum(['json', 'compact'])
+          .optional()
+          .describe('Modo de serialização dos cues: "json" (padrão, lista de objetos) ou "compact" (tabela colunar {columns, rows} com teto de limit 2500)'),
+        fields: z
+          .array(z.string())
+          .optional()
+          .describe('Projeção de campos dos cues (colunas na ordem pedida em "compact"; propriedades filtradas em "json"); campo fora da lista canônica é recusado'),
       },
     },
     async (args) => {
+      // Feature 024 — validação de `fields` ANTES da leitura (nada serializado em erro).
+      if (args.fields !== undefined) {
+        const unknown = (args.fields as string[]).filter(
+          (f: string) => !CUE_DETAIL_CANONICAL_FIELDS.includes(f)
+        );
+        if (unknown.length > 0) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `Campo(s) desconhecido(s) em fields: ${unknown.join(', ')}.`,
+            `Campos válidos: ${CUE_DETAIL_CANONICAL_FIELDS.join(', ')}.`
+          );
+        }
+      }
 
-        const summary = inspectShow(session.getProject(), {
-          sourceFilePath: session.lastSavedPath,
-          isDirty: session.isDirty(),
-          bucketSec: args.bucketSec,
-          includeCues: args.includeCues,
-          layerId: args.layerId,
-          fromSec: args.fromSec,
-          toSec: args.toSec,
-          limit: args.limit,
-          audioBlobs: session.store.getAudioBlobs(),
-        });
-        return summary;
-      
+      const format = args.format === 'compact' ? 'compact' : 'json';
+      // Feature 024 — teto de limit por formato (R5): compact 2500, json 500.
+      if (format === 'compact' && args.limit !== undefined && args.limit > 2500) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `limit ${args.limit} excede o teto de 2500 cues do format "compact".`,
+          'Use limit ≤ 2500 em compact ou 500 em json.'
+        );
+      }
+
+      const summary = inspectShow(session.getProject(), {
+        sourceFilePath: session.lastSavedPath,
+        isDirty: session.isDirty(),
+        bucketSec: args.bucketSec,
+        includeCues: args.includeCues,
+        layerId: args.layerId,
+        fromSec: args.fromSec,
+        toSec: args.toSec,
+        limit: args.limit,
+        maxLimit: format === 'compact' ? 2500 : 500,
+        audioBlobs: session.store.getAudioBlobs(),
+      });
+
+      // Feature 024 — projeção/serialização de cues conforme format e fields.
+      if (summary.cues !== undefined) {
+        if (format === 'compact') {
+          const table = compactCueTable(
+            summary.cues as unknown as Array<Record<string, unknown>>,
+            args.fields
+          );
+          (summary as { cues?: unknown }).cues = table;
+        } else if (args.fields !== undefined) {
+          summary.cues = summary.cues.map((cue) => {
+            const source = cue as unknown as Record<string, unknown>;
+            const projected: Record<string, unknown> = {};
+            for (const field of args.fields!) {
+              if (source[field] !== undefined) {
+                projected[field] = source[field];
+              }
+            }
+            return projected as unknown as (typeof summary.cues)[number];
+          });
+        }
+      }
+      return summary;
     }
   );
 
