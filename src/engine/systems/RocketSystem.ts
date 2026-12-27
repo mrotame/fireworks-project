@@ -513,7 +513,7 @@ export class RocketSystem {
             0.02 / vScale, 0.2, 0.2 * vScale, 0, 0, 0
           )
         ) {
-          const headIdx = sparks.spawn(
+          sparks.spawn(
             x, y, z,
             vx * 0.85, vy * 0.85, vz * 0.85,
             headLife,

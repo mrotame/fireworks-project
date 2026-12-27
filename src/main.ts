@@ -24,6 +24,7 @@ import {
   resolveProjectBurstDepth,
 } from './show/BurstDepth';
 import { getScenarioDefinition } from './show/ScenarioCatalog';
+import { resolveAscentPresentation } from './show/AscentCascade';
 import {
   FwFileError,
   decodeFwFileWithBlobs,
@@ -549,6 +550,14 @@ const resolveCueDepthForProject = (cue: ShowCue) => {
   };
 };
 
+// Feature 023 (T010): presentation cascade resolver — cue → camada do cue → projeto.
+const resolveAscentForProject = (cue: ShowCue) => {
+  const project = store.getProject();
+  const track = project.tracks.find((t) => t.id === cue.trackId);
+  const layer = track ? (project.layers.find((l) => l.id === track.layerId) ?? undefined) : undefined;
+  return resolveAscentPresentation(cue, layer, project.settings);
+};
+
 function resolveSkyDropDepthForProject() {
   const project = store.getProject();
   const targetLayer =
@@ -576,7 +585,7 @@ function syncBuilderSkyToPlayhead(forceRebuild = false): void {
   if (previewOverrideCueId) {
     const cue = project.cues.find((c) => c.id === previewOverrideCueId);
     if (cue) {
-      engine.previewSingleCue(cue, undefined, resolveCueDepthForProject);
+      engine.previewSingleCue(cue, undefined, resolveCueDepthForProject, resolveAscentForProject);
       return;
     }
     previewOverrideCueId = null;
@@ -590,7 +599,8 @@ function syncBuilderSkyToPlayhead(forceRebuild = false): void {
     getPreviewVisibleCues(project),
     targetSec,
     forceRebuild,
-    resolveCueDepthForProject
+    resolveCueDepthForProject,
+    resolveAscentForProject
   );
 }
 
@@ -651,6 +661,7 @@ const playback = new ShowPlayback({
     if (playback.getMode() === 'preview' && isCuePreviewHidden(cue)) return;
     const timing = resolveCueTiming(cue);
     const depth = resolveCueDepthForProject(cue);
+    const ascent = resolveAscentForProject(cue);
     engine.launchAtNormalizedPoint(cue.x, cue.y, cue.type, cue.colorPalette, {
       ascentSec: timing.hasAscent ? timing.ascentSec : undefined,
       particleTimeScale: timing.particleTimeScale,
@@ -665,6 +676,9 @@ const playback = new ShowPlayback({
       burstDepthCm: depth.burstDepthCm,
       // Feature 015 (T017): per-cue explosion scale (25..400) — detonation-only.
       explosionScalePct: cue.explosionScalePct,
+      // Feature 023 (T010): effective cascade-resolved ascent gates (FR-008: immediate on next launches).
+      hideVisuals: ascent.hideVisuals,
+      muteAudio: ascent.muteAudio,
     });
   },
   onAudioBlockStart: (cue, offsetSec) => {
@@ -1892,7 +1906,8 @@ function handlePlayPreviewToggle(): void {
       getPreviewVisibleCues(project),
       playback.getCurrentTime(),
       false,
-      resolveCueDepthForProject
+      resolveCueDepthForProject,
+      resolveAscentForProject
     );
     playback.resume(project);
     return;
@@ -1918,7 +1933,7 @@ function handlePlayPreviewToggle(): void {
   // cues starting exactly at startAt will fire with audio via startPreview()
   const priorCues = visibleCues.filter((c) => c.startTime < startAt - 1e-6);
   if (priorCues.length > 0) {
-    engine.seekShowToTime(priorCues, startAt, true, resolveCueDepthForProject);
+    engine.seekShowToTime(priorCues, startAt, true, resolveCueDepthForProject, resolveAscentForProject);
   } else {
     engine.reset(Math.round(startAt / FIXED_SIM_DT) * FIXED_SIM_DT);
   }
@@ -2062,7 +2077,7 @@ function handlePlayShowSeekBy(deltaSec: number): void {
   const target = Math.max(0, Math.min(playback.getCurrentTime() + deltaSec, totalSec));
   playback.seekShow(target);
   simAccumulator = 0;
-  engine.seekShowToTime(getVisibleShowCues(project), target, false);
+  engine.seekShowToTime(getVisibleShowCues(project), target, false, undefined, resolveAscentForProject);
 }
 
 /** Live preview de volume durante arrastos (dock do Play Show E dropdown da
@@ -2105,7 +2120,7 @@ function handlePlayShowScrubMove(timeSec: number): void {
   const project = store.getProject();
   playback.seekShow(timeSec); // clamp + consumo silencioso de cues passados
   simAccumulator = 0;
-  engine.seekShowToTime(getVisibleShowCues(project), timeSec, false);
+  engine.seekShowToTime(getVisibleShowCues(project), timeSec, false, undefined, resolveAscentForProject);
   playShowBar?.syncTime(playback.getCurrentTime(), project);
 }
 
@@ -2775,7 +2790,8 @@ function handleMcpPreviewCommand(
       getPreviewVisibleCues(project),
       target,
       false,
-      resolveCueDepthForProject
+      resolveCueDepthForProject,
+      resolveAscentForProject
     );
     return {
       applied: true,
@@ -2832,7 +2848,7 @@ function handleMcpPreviewCommand(
   const visibleCues = getPreviewVisibleCues(project);
   const priorCues = visibleCues.filter((c) => c.startTime < startAt - 1e-6);
   if (priorCues.length > 0) {
-    engine.seekShowToTime(priorCues, startAt, true, resolveCueDepthForProject);
+    engine.seekShowToTime(priorCues, startAt, true, resolveCueDepthForProject, resolveAscentForProject);
   } else {
     engine.reset(Math.round(startAt / FIXED_SIM_DT) * FIXED_SIM_DT);
   }
