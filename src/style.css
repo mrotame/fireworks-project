@@ -4289,6 +4289,22 @@ select:focus-visible,
   cursor: pointer;
 }
 
+/* Feature 023 (T012): per-layer ascent tri-state selectors. */
+.settings-check-row select.settings-select {
+  margin-left: auto;
+  background: #1a1a1a;
+  color: var(--text-primary);
+  border: 1px solid #2e2e2e;
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.settings-check-row select.settings-select:focus {
+  outline: 1px solid var(--accent-amber);
+}
+
 .settings-help code,
 .depth-visual-hint code {
   padding: 1px 4px;

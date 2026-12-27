@@ -1412,6 +1412,26 @@ const settingsModal = new SettingsModal({
     );
     store.updateSettings({ muteLaunchAudio: enabled });
   },
+  // Feature 023 (T012): per-layer ascent overrides via setLayerAscent — one undo
+  // entry per real change; null returns the layer to "herdar do projeto".
+  onChangeLayerAscentVisuals: (layerId, value) => {
+    const current =
+      store.getProject().layers.find((l) => l.id === layerId)?.hideAscentVisuals;
+    if (current === (value ?? undefined)) return; // Sem mudança real → no-op.
+    captureGestureEdit(
+      value === null ? 'herdar ocultação de subida da camada' : value ? 'ocultar subida na camada' : 'exibir subida na camada'
+    );
+    store.setLayerAscent(layerId, { hideAscentVisuals: value });
+  },
+  onChangeLayerMuteLaunchAudio: (layerId, value) => {
+    const current =
+      store.getProject().layers.find((l) => l.id === layerId)?.muteLaunchAudio;
+    if (current === (value ?? undefined)) return; // Sem mudança real → no-op.
+    captureGestureEdit(
+      value === null ? 'herdar mudo de subida da camada' : value ? 'silenciar subida na camada' : 'reativar áudio de subida na camada'
+    );
+    store.setLayerAscent(layerId, { muteLaunchAudio: value });
+  },
 });
 
 // Feature 012 / T013 (FR-008/R2): a visual depth session counts as ONE undo

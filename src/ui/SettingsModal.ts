@@ -46,6 +46,10 @@ export interface SettingsModalCallbacks {
   onChangeHideAscentVisuals?(enabled: boolean): void;
   /** Feature 019 (T009): toggle the project ascent-audio muting option. */
   onChangeMuteLaunchAudio?(enabled: boolean): void;
+  /** Feature 023 (T012): per-layer ascent visual override; null ⇒ herdar do projeto. */
+  onChangeLayerAscentVisuals?(layerId: string, value: boolean | null): void;
+  /** Feature 023 (T012): per-layer ascent audio override; null ⇒ herdar do projeto. */
+  onChangeLayerMuteLaunchAudio?(layerId: string, value: boolean | null): void;
   onClose?(): void;
 }
 
@@ -156,7 +160,15 @@ export class SettingsModal {
         s.muteLaunchAudio ?? false,
       ],
       l: layer
-        ? [layer.id, layer.name, layer.kind ?? 'fireworks', layer.launchDepthCm ?? null, layer.burstDepthCm ?? null]
+        ? [
+            layer.id,
+            layer.name,
+            layer.kind ?? 'fireworks',
+            layer.launchDepthCm ?? null,
+            layer.burstDepthCm ?? null,
+            layer.hideAscentVisuals ?? null,
+            layer.muteLaunchAudio ?? null,
+          ]
         : null,
     });
   }
@@ -465,6 +477,67 @@ export class SettingsModal {
         .addEventListener('change', (e) => {
           this.callbacks.onChangeMuteLaunchAudio?.(
             (e.target as HTMLInputElement).checked
+          );
+        });
+    }
+
+    // Feature 023 (T012): per-layer ascent tri-state selectors — ONLY in the
+    // layer block (ShowLayer fields; cue-level lives in CueContextMenu/inspector).
+    if (isLayer && layer) {
+      const section = document.createElement('section');
+      section.className = 'settings-section';
+      const visVal =
+        layer.hideAscentVisuals === undefined
+          ? 'inherit'
+          : layer.hideAscentVisuals
+            ? 'true'
+            : 'false';
+      const audVal =
+        layer.muteLaunchAudio === undefined
+          ? 'inherit'
+          : layer.muteLaunchAudio
+            ? 'true'
+            : 'false';
+      section.innerHTML = `
+        <div class="settings-section-head">
+          <span class="settings-section-title">Apresentação da subida</span>
+        </div>
+        <p class="settings-help">Decisões <strong>desta camada</strong>: Herdar segue o projeto; cada estado é um override local (undo por mudança).</p>
+        <label class="settings-check-row">
+          <span>Esconder subida (visual)</span>
+          <select id="settings-layer-ascent-visuals" class="settings-select">
+            <option value="inherit"${visVal === 'inherit' ? ' selected' : ''}>Herdar do projeto</option>
+            <option value="true"${visVal === 'true' ? ' selected' : ''}>Ativo</option>
+            <option value="false"${visVal === 'false' ? ' selected' : ''}>Inativo</option>
+          </select>
+        </label>
+        <label class="settings-check-row">
+          <span>Silenciar subida (áudio)</span>
+          <select id="settings-layer-ascent-audio" class="settings-select">
+            <option value="inherit"${audVal === 'inherit' ? ' selected' : ''}>Herdar do projeto</option>
+            <option value="true"${audVal === 'true' ? ' selected' : ''}>Ativo</option>
+            <option value="false"${audVal === 'false' ? ' selected' : ''}>Inativo</option>
+          </select>
+        </label>
+      `;
+      const footer = this.root.querySelector<HTMLElement>('.settings-footer')!;
+      this.root.querySelector('.settings-card')!.insertBefore(section, footer);
+      const parseVal = (raw: string): boolean | null =>
+        raw === 'inherit' ? null : raw === 'true';
+      section
+        .querySelector<HTMLSelectElement>('#settings-layer-ascent-visuals')!
+        .addEventListener('change', (e) => {
+          this.callbacks.onChangeLayerAscentVisuals?.(
+            layer.id,
+            parseVal((e.target as HTMLSelectElement).value)
+          );
+        });
+      section
+        .querySelector<HTMLSelectElement>('#settings-layer-ascent-audio')!
+        .addEventListener('change', (e) => {
+          this.callbacks.onChangeLayerMuteLaunchAudio?.(
+            layer.id,
+            parseVal((e.target as HTMLSelectElement).value)
           );
         });
     }
