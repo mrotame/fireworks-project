@@ -754,7 +754,7 @@ export function encodeFwFile(
   out[2] = MAGIC[2];
   out[3] = MAGIC[3];
 
-  // Header metadata bytes 4..11 — the writer always emits v11 (feature 021).
+  // Header metadata bytes 4..11 — the writer always emits v12 (feature 023).
   headerView.setUint16(4, FORMAT_VERSION_V12, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);

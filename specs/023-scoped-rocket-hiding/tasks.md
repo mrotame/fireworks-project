@@ -102,7 +102,7 @@
 ## Phase 6: Polish & Cross-Cutting Concerns
 
 - [ ] T025 Executar a validação do quickstart.md em lote (gates automatizados: suite completa, `npm run build`, par MCP, smoke stdio) e registrar a seção datada `## Registro de validação` mapeando cada cenário SC-001..SC-008 ao mecanismo que o verificou (automação/sessão de navegador/pendência honesta do que restar manual); não marcar `[X]` o que não foi exercitado.
-- [ ] T026 [P] Sincronizar documentação: uma linha na descrição da feature em `AGENTS.md` (seção de features + contagens se aplicável) e grep de drift de versões/contagens citadas (v11→v12 nos docs tocados pela feature — corrigir apenas ocorrências desta feature, reportar as demais).
+- [X] T026 [P] Sincronizar documentação: uma linha na descrição da feature em `AGENTS.md` (seção de features + contagens se aplicável) e grep de drift de versões/contagens citadas (v11→v12 nos docs tocados pela feature — corrigir apenas ocorrências desta feature, reportar as demais).
 
 ---
 
