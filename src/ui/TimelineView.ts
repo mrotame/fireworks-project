@@ -15,6 +15,10 @@ import {
   sanitizeLaunchDepthCm,
 } from '../show/LaunchDepth';
 import { resolveCueTrajectory } from '../show/RocketTrajectory';
+import {
+  invertAscentOverride,
+  resolveAscentPresentation,
+} from '../show/AscentCascade';
 import { resolveLayerBurstDepth } from '../show/BurstDepth';
 import { getSnapStepSec, snapTime } from '../show/ShowStore';
 import {
@@ -122,6 +126,12 @@ interface TimelineRow {
   topPx: number;
   heightPx: number;
 }
+
+/** Feature 023 (T014/FR-013): status icon glyphs + omission threshold. */
+const ASCENT_ICONS_MIN_WIDTH_PX = 64;
+const ASCENT_VISUAL_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3c2.6 2.2 4 5.2 4 8.6L12 15l-4-3.4C8 8.2 9.4 5.2 12 3z"/><path d="M9.5 13.5 7.5 19l3.4-1.8"/><path d="m14.5 13.5 2 5.5-3.4-1.8"/></svg>`;
+const ASCENT_AUDIO_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h3l5 4V5L7 9H4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18 6a8.5 8.5 0 0 1 0 12"/></svg>`;
+const ASCENT_AUDIO_MUTED_ICON_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h3l5 4V5L7 9H4z"/><line x1="16" y1="9" x2="21" y2="14"/><line x1="21" y1="9" x2="16" y2="14"/></svg>`;
 
 const PRESET_MAP = new Map(FIREWORK_PRESETS.map((p) => [p.id, p]));
 const TRACK_ROW_HEIGHT = 46;
@@ -2386,13 +2396,61 @@ export class TimelineView {
       ? `${preset?.name ?? cue.type} · Início: ${cue.startTime.toFixed(2)}s · Subida: ${resolved.ascentSec.toFixed(2)}s · Partículas: ${resolved.afterglowSec.toFixed(2)}s · Total: ${resolved.totalDurationSec.toFixed(1)}s`
       : `${preset?.name ?? cue.type} · Início: ${cue.startTime.toFixed(2)}s · Total: ${resolved.totalDurationSec.toFixed(1)}s`;
 
+    // Feature 023 (T014/FR-013): effective ascent status quick-toggle icons.
+    // Omitted for Mine (no ascent) and for narrow clips (name ellipsis wins first).
+    const clipProject = this.currentProject;
+    const cueTrack = clipProject?.tracks.find((t) => t.id === cue.trackId);
+    const cueLayer = cueTrack
+      ? clipProject?.layers.find((l) => l.id === cueTrack.layerId)
+      : undefined;
+    const ascentResolved = resolveAscentPresentation(
+      cue,
+      cueLayer,
+      clipProject?.settings ?? ({ hideAscentVisuals: false, muteLaunchAudio: false } as never)
+    );
+    const showStatusIcons = resolved.hasAscent && widthPx >= ASCENT_ICONS_MIN_WIDTH_PX;
+
     const header = document.createElement('div');
     header.className = 'tl-clip-header';
+    const statusButtonsHtml = showStatusIcons
+      ? (() => {
+          const visOn = ascentResolved.hideVisuals;
+          const audOn = ascentResolved.muteAudio;
+          return `
+        <button type="button" class="tl-ascent-status${visOn ? ' tl-ascent-status-off' : ''}" data-ascent="visual" title="${visOn ? 'Mostrar subida' : 'Esconder subida'}" aria-label="${visOn ? 'Mostrar subida' : 'Esconder subida'}">${ASCENT_VISUAL_ICON_SVG}</button>
+        <button type="button" class="tl-ascent-status${audOn ? ' tl-ascent-status-off' : ''}" data-ascent="audio" title="${audOn ? 'Tornar subida audível' : 'Silenciar subida'}" aria-label="${audOn ? 'Tornar subida audível' : 'Silenciar subida'}">${audOn ? ASCENT_AUDIO_MUTED_ICON_SVG : ASCENT_AUDIO_ICON_SVG}</button>`;
+        })()
+      : '';
     header.innerHTML = `
       <span class="tl-clip-icon" aria-hidden="true">${FIREWORK_ICONS[cue.type]}</span>
+      ${statusButtonsHtml}
       <span class="tl-clip-name">${preset?.name ?? cue.type}</span>
       <span class="tl-clip-dur">${profile.totalDurationSec.toFixed(1)}s</span>
     `;
+
+    if (showStatusIcons) {
+      // Quick toggle: invert LOCAL override vs current effective state, one undo
+      // entry per click. pointerdown guarded so the clip drag never starts.
+      const quickToggle = (e: Event): void => {
+        e.stopPropagation();
+        e.preventDefault();
+        const channel = (e.currentTarget as HTMLElement).dataset.ascent;
+        if (channel === 'visual') {
+          this.callbacks.onChangeCueAscentVisuals?.(
+            cue.id,
+            invertAscentOverride(ascentResolved.hideVisuals)
+          );
+        } else if (channel === 'audio') {
+          this.callbacks.onChangeCueMuteLaunchAudio?.(
+            cue.id,
+            invertAscentOverride(ascentResolved.muteAudio)
+          );
+        }
+      };
+      header.querySelectorAll<HTMLButtonElement>('.tl-ascent-status').forEach((btn) => {
+        btn.addEventListener('pointerdown', quickToggle);
+      });
+    }
 
     // Waveform canvas showing launch -> prominent explosion peak(s) -> afterglow
     const wfCanvas = document.createElement('canvas');

@@ -4312,6 +4312,27 @@ select:focus-visible,
   flex-wrap: wrap;
 }
 
+/* Feature 023 (T014/FR-013): quick-toggle ascent status icons in clip headers. */
+.tl-ascent-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 1px;
+  border: none;
+  background: none;
+  color: #e8e8e8;
+  cursor: pointer;
+  flex: none;
+}
+
+.tl-ascent-status svg {
+  width: 11px;
+  height: 11px;
+}
+
+.tl-ascent-status-off {
+  color: #ff5a5a;
+}
+
 /* Feature 023 (T012): per-layer ascent tri-state selectors. */
 .settings-check-row select.settings-select {
   margin-left: auto;
