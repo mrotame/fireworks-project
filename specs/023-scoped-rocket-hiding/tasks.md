@@ -156,3 +156,9 @@ Task T011 "SandboxAscentPanel.ts + wiring de sessão"   (após T005/T009)
 - [X] T029 Implementar paridade MCP completa: ação `set_ascent` e campos em `create`/`add_cues`/`update_cues` em `src/mcp/ShowSession.ts` e `src/mcp/createMcpServer.ts`, bloco `ascent` (`hideVisuals`, `muteAudio`, `hideVisualsEffective`, `muteAudioEffective`) por camada/cue em `src/show/ShowDiagnostics.ts`, cobertura em `tests/unit/mcp-server-tools.test.ts` e smoke stdio com `--expect-tools 20` per FR-011, US3/AC1, SC-007 (missing)
 - [X] T030 Adicionar testes de round-trip e validação de `hideAscentVisuals`/`muteLaunchAudio` (3 estados em payloads `cues` e `layer`, e rejeição em camada de áudio/tipo inválido) em `tests/unit/show-clipboard.test.ts` per FR-010 (partial)
 - [X] T031 Executar o gate de navegador de persistência/clipboard/duplicação (T020), preencher `## Registro de validação` em `specs/023-scoped-rocket-hiding/quickstart.md` (T025) e atualizar referências `.fw` `v11` → `v12` e resumo da feature 023 em `AGENTS.md` (T026) per SC-004, plan: persistência `.fw` v12 (partial)
+
+## Phase 8: Convergence
+
+- [ ] T032 Repassar `hideAscentVisuals` e `muteLaunchAudio` em `pasteCuesEnvelope` (`src/show/ShowStore.ts`) ao chamar `this.addCue(...)` e adicionar teste em `tests/unit/show-store.test.ts` cobrindo os 3 estados (`true`, `false`, `undefined`) nos dois canais per FR-010 (missing)
+- [ ] T033 Repassar `hideAscentVisuals` e `muteLaunchAudio` em `duplicateCue` (`src/show/ShowStore.ts`) ao chamar `this.addCue(...)` e adicionar teste em `tests/unit/show-store.test.ts` preservando os overrides na duplicação de cue (Ctrl+D / menu contextual) per FR-010 (partial)
+- [ ] T034 Medir taxa de quadros do Play Preview com escondimentos ativos vs configuração clássica (queda ≤ 5%) e registrar a evidência em `## Registro de validação` de `specs/023-scoped-rocket-hiding/quickstart.md` per SC-006 (partial)
