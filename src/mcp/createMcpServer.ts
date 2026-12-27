@@ -23,7 +23,9 @@ import {
 } from './McpError';
 import { McpShowSession, validateLaunchDepthCmOrThrow } from './ShowSession';
 import {
+  BatchStepResult,
   ResponseMode,
+  batchResultEnvelope,
   summarizeWriteResult,
 } from './ToolSummarizers';
 
@@ -1576,6 +1578,144 @@ export function createPyroLabMcpServer(
         return session.getHeatmap({ view, includeHiddenLayers, cueIds, timeRangeSec })
         ;
       
+    }
+  );
+
+  // =========================================================================
+  // Feature 024 (US2) — batch_execute: encadeia até 100 operações de
+  // domínio/arquivo/catálogo em uma única requisição (contracts/mcp-batch-execute.md).
+  // Allowlist estática (research.md R3): ferramentas de ponte e a própria
+  // recursão são recusadas ANTES de qualquer mutação.
+  // =========================================================================
+
+  const BATCHABLE_TOOLS: ReadonlySet<string> = new Set([
+    'create_show',
+    'update_show_settings',
+    'manage_layer',
+    'duplicate_layer',
+    'manage_track',
+    'manage_audio',
+    'add_cues',
+    'update_cues',
+    'remove_cues',
+    'compose_choreography',
+    'inspect_show',
+    'diagnose_show',
+    'get_heatmap',
+    'open_fw_show',
+    'save_fw_show',
+    'get_pyrolab_catalog',
+  ]);
+
+  const WRITE_TOOLS_WITH_RESPONSE_MODE: ReadonlySet<string> = new Set([
+    'add_cues',
+    'update_cues',
+    'remove_cues',
+    'compose_choreography',
+  ]);
+
+  registerWrappedTool(
+    'batch_execute',
+    {
+      title: 'Executar Lote de Operações',
+      description:
+        'Encadeia até 100 operações (domínio do show, arquivos .fw/.fwc e catálogo) em uma única requisição, executadas sequencialmente na ordem da lista com os mesmos validadores/erros das tools individuais. Ferramentas de ponte (sync_to_browser, pull_from_browser, control_browser_preview, get_live_bridge_status) e batch_execute aninhado são recusadas antes de qualquer mutação. stopOnError padrão true: no primeiro erro as etapas anteriores permanecem aplicadas e as posteriores NÃO executam; false continua marcando falhas. responseMode do lote é o padrão dos passos; um responseMode explícito no passo prevalece.',
+      inputSchema: {
+        operations: z
+          .array(
+            z.object({
+              tool: z.string().describe('Nome da tool a executar (allowlist de 16 tools)'),
+              args: z.record(z.string(), z.unknown()).optional().describe('Argumentos da tool'),
+              responseMode: z
+                .enum(['summary', 'full'])
+                .optional()
+                .describe('Modo de resposta deste passo; prevalece sobre o responseMode do lote'),
+            })
+          )
+          .describe('Lista ordenada de 1..100 operações (validada no handler com mensagem citando o limite)'),
+        stopOnError: z
+          .boolean()
+          .optional()
+          .describe('Padrão true: para no primeiro erro (anteriores permanecem aplicadas)'),
+        responseMode: z
+          .enum(['summary', 'full'])
+          .optional()
+          .describe('Padrão dos passos de escrita do lote ("summary" por padrão)'),
+      },
+    },
+    async (args) => {
+      const operations = (args.operations ?? []) as Array<{
+        tool: string;
+        args?: Record<string, unknown>;
+        responseMode?: 'summary' | 'full';
+      }>;
+
+      // Validação PRÉ-MUTAÇÃO: tamanho e allowlist estrita.
+      if (operations.length === 0) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          'batch_execute exige ao menos 1 operação em operations.',
+          'Informe operations: [{ tool, args }, …] com 1..100 itens.'
+        );
+      }
+      if (operations.length > 100) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `batch_execute aceita no máximo 100 operações por chamada (recebido: ${operations.length}).`,
+          'Divida o lote em até 100 operações por requisição.'
+        );
+      }
+      for (let i = 0; i < operations.length; i++) {
+        const op = operations[i];
+        if (!BATCHABLE_TOOLS.has(op.tool)) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `Operação #${i}: tool "${op.tool}" não é permitida em batch_execute.`,
+            'Use as 16 tools de domínio/arquivo/catálogo permitidas; batch_execute aninhado e ferramentas de ponte (sync_to_browser, pull_from_browser, control_browser_preview, get_live_bridge_status) são recusados.'
+          );
+        }
+      }
+
+      const stopOnError = args.stopOnError !== false;
+      const batchMode: 'summary' | 'full' =
+        args.responseMode === 'full' ? 'full' : 'summary';
+      const results: BatchStepResult[] = [];
+
+      for (let i = 0; i < operations.length; i++) {
+        const op = operations[i];
+        const invoke = toolInvokers.get(op.tool);
+        if (!invoke) {
+          // Inalcançável após a allowlist, mas defensivo.
+          throw new McpDomainError('INTERNAL_ERROR', `Invocador ausente para "${op.tool}".`);
+        }
+        const baseArgs = op.args ?? {};
+        // Prevalece: responseMode do passo (nível da operação ou dentro de args) > padrão do lote.
+        const explicitStepMode =
+          op.responseMode ??
+          (baseArgs.responseMode === 'full' || baseArgs.responseMode === 'summary'
+            ? baseArgs.responseMode
+            : undefined);
+        const stepMode = explicitStepMode ?? batchMode;
+        const stepArgs = WRITE_TOOLS_WITH_RESPONSE_MODE.has(op.tool)
+          ? { ...baseArgs, responseMode: stepMode }
+          : baseArgs;
+        try {
+          const data = await invoke(stepArgs);
+          results.push({ index: i, ok: true, result: data });
+        } catch (err) {
+          const payload =
+            err instanceof McpDomainError
+              ? { code: err.code, message: err.message }
+              : {
+                  code: 'INTERNAL_ERROR',
+                  message: err instanceof Error ? err.message : String(err),
+                };
+          results.push({ index: i, ok: false, error: payload });
+          if (stopOnError) break;
+        }
+      }
+
+      return batchResultEnvelope(operations.length, results);
     }
   );
 

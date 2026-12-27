@@ -1292,7 +1292,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
 
   it('supports structural audio layers while refusing fireworks content and launch depth (feature 014 / T027)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(20);
+    expect(tools.tools).toHaveLength(21);
 
     await client.callTool({
       name: 'create_show',
@@ -1357,9 +1357,9 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(inspected.layers.find((l) => l.id === dupLayer.id)?.kind).toBe('audio');
   });
 
-  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (20 tools)', async () => {
+  it('Feature 015: burst depth & explosion scale parity across catalog, settings, layers, cues, duplication and inspect (21 tools)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(20);
+    expect(tools.tools).toHaveLength(21);
 
     // 1. Catalog exposes both new ranges alongside launchDepthCm
     const catalog = parseToolJson(
@@ -1619,9 +1619,9 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
       expect(inspected.settings?.volumePct).toBe(100);
     });
 
-    it('keeps the tool count at 20 (no new tool)', async () => {
+    it('keeps the tool count at 21 (feature 024 adicionou batch_execute)', async () => {
       const tools = await client.listTools();
-      expect(tools.tools.length).toBe(20);
+      expect(tools.tools.length).toBe(21);
     });
   });
 
@@ -2119,7 +2119,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
 
   it('Feature 019 (T012): ascent presentation options in create_show, update_show_settings, inspect_show and legacy open', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(20);
+    expect(tools.tools).toHaveLength(21);
 
     // 1. create_show aceita as duas opções no bloco settings e reporta EFETIVAS.
     const created = parseToolJson(
@@ -2208,9 +2208,9 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
     expect(decodedFull.settings.muteLaunchAudio).toBe(true);
   });
 
-  it('Feature 020 (T008): get_heatmap returns sparse grid parity with the pure module and refuses invalid inputs (20 tools)', async () => {
+  it('Feature 020 (T008): get_heatmap returns sparse grid parity with the pure module and refuses invalid inputs (21 tools)', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(20);
+    expect(tools.tools).toHaveLength(21);
     const names = tools.tools.map((tool) => tool.name);
     expect(names).toContain('get_heatmap');
 
@@ -2335,7 +2335,7 @@ describe('PyroLab MCP Server Tools, Resources & Prompts (US1–US4)', () => {
 
   it('Feature 023 (T021): manage_layer set_ascent, create com campos, add/update_cues tri-state e inspect reporta efetivos', async () => {
     const tools = await client.listTools();
-    expect(tools.tools).toHaveLength(20); // contagem inalterada (R5)
+    expect(tools.tools).toHaveLength(21); // contagem atualizada pela feature 024 (batch_execute)
 
     await client.callTool({
       name: 'create_show',
