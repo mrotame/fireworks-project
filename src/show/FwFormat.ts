@@ -41,6 +41,7 @@ const FORMAT_VERSION_V8 = 8;
 const FORMAT_VERSION_V9 = 9;
 const FORMAT_VERSION_V10 = 10;
 const FORMAT_VERSION_V11 = 11;
+const FORMAT_VERSION_V12 = 12;
 // v10 (feature 019 / T011): presentation flags appendix byte — bits 0x01/0x02,
 // reserved bits must be 0 on encode and are tolerated on decode.
 const PRESENTATION_FLAG_HIDE_ASCENT_VISUALS = 0x01;
@@ -70,6 +71,9 @@ const LAYER_FLAG_CUSTOM_LAUNCH_DEPTH = 0x04;
 const LAYER_FLAG_KIND_AUDIO = 0x08;
 // v9: per-layer burst depth override — never emitted for audio layers.
 const LAYER_FLAG_CUSTOM_BURST_DEPTH = 0x10;
+// Feature 023 (contracts/fw-format-v12.md §2): presence bit for the tri-state
+// ascent byte (hideAscentVisuals / muteLaunchAudio). Never emitted for audio layers.
+const LAYER_FLAG_APEX_EXT = 0x20;
 const LAYER_FLAGS_V6_MASK =
   LAYER_FLAG_COLLAPSED | LAYER_FLAG_VISIBLE | LAYER_FLAG_CUSTOM_LAUNCH_DEPTH;
 const LAYER_FLAGS_V8_MASK = LAYER_FLAGS_V6_MASK | LAYER_FLAG_KIND_AUDIO;
@@ -83,6 +87,8 @@ const CUE_FLAG_CUSTOM_LAUNCH_ANGLE = 0x10;
 const CUE_FLAG_CUSTOM_SWAY = 0x20;
 // v9: manual explosion scale factor (integer percent, 25..400).
 const CUE_FLAG_EXPLOSION_SCALE = 0x40;
+// Feature 023 (§2): same scheme at cue level.
+const CUE_FLAG_APEX_EXT = 0x80;
 const CUE_FLAGS_V3_MASK =
   CUE_FLAG_CUSTOM_ASCENT | CUE_FLAG_CUSTOM_AFTERGLOW | CUE_FLAG_CUSTOM_COLOR;
 const CUE_FLAGS_V4_MASK =
@@ -91,6 +97,31 @@ const CUE_FLAGS_V4_MASK =
   CUE_FLAG_CUSTOM_LAUNCH_ANGLE |
   CUE_FLAG_CUSTOM_SWAY;
 const CUE_FLAGS_V9_MASK = CUE_FLAGS_V4_MASK | CUE_FLAG_EXPLOSION_SCALE;
+// Feature 023: reserved pair 11 decodes as undefined (inherit), symmetric to the
+// reserved-bit tolerance of the v10 global presentation byte.
+function encodeApexByte(
+  hideVisuals: boolean | undefined,
+  muteAudio: boolean | undefined
+): number {
+  let byte = 0;
+  if (hideVisuals === true) byte |= 0b01;
+  else if (hideVisuals === false) byte |= 0b10;
+  if (muteAudio === true) byte |= 0b0100;
+  else if (muteAudio === false) byte |= 0b1000;
+  return byte;
+}
+
+function decodeApexByte(byte: number): {
+  hideVisuals: boolean | undefined;
+  muteAudio: boolean | undefined;
+} {
+  const visBits = byte & 0b11;
+  const audBits = (byte >> 2) & 0b11;
+  return {
+    hideVisuals: visBits === 0b01 ? true : visBits === 0b10 ? false : undefined,
+    muteAudio: audBits === 0b01 ? true : audBits === 0b10 ? false : undefined,
+  };
+}
 
 export type FwFileErrorCode =
   | 'INVALID_SIZE'
@@ -509,12 +540,23 @@ export function encodeFwFile(
       layerFlags |= LAYER_FLAG_CUSTOM_BURST_DEPTH;
     }
     if (isAudioLayer) layerFlags |= LAYER_FLAG_KIND_AUDIO;
+    // Feature 023 (§3): never emitted for audio layers.
+    const hasLayerApexExt =
+      !isAudioLayer &&
+      (layer.hideAscentVisuals !== undefined || layer.muteLaunchAudio !== undefined);
+    if (hasLayerApexExt) layerFlags |= LAYER_FLAG_APEX_EXT;
     payload.writeUint8(layerFlags);
     if (!isAudioLayer && layer.launchDepthCm !== undefined) {
       payload.writeFloat64(layer.launchDepthCm);
     }
     if (!isAudioLayer && layer.burstDepthCm !== undefined) {
       payload.writeFloat64(layer.burstDepthCm);
+    }
+    // Feature 023 (§2): tri-state apex byte right after the record's conditionals.
+    if (hasLayerApexExt) {
+      payload.writeUint8(
+        encodeApexByte(layer.hideAscentVisuals, layer.muteLaunchAudio)
+      );
     }
   }
 
@@ -589,6 +631,11 @@ export function encodeFwFile(
     if (cue.explosionScalePct !== undefined) {
       cueFlags |= CUE_FLAG_EXPLOSION_SCALE;
     }
+    // Feature 023 (§2/§3): mines MAY persist decisions (no simulation effect);
+    // the decoder preserves the round-trip.
+    const hasCueApexExt =
+      cue.hideAscentVisuals !== undefined || cue.muteLaunchAudio !== undefined;
+    if (hasCueApexExt) cueFlags |= CUE_FLAG_APEX_EXT;
     payload.writeUint8(cueFlags);
 
     if (cue.customAscentSec !== undefined) {
@@ -615,6 +662,10 @@ export function encodeFwFile(
     // v9: explosion scale float64 goes AFTER the trajectory conditionals (§3.3).
     if (cue.explosionScalePct !== undefined) {
       payload.writeFloat64(cue.explosionScalePct);
+    }
+    // Feature 023 (§2): tri-state apex byte after the cue's conditionals.
+    if (hasCueApexExt) {
+      payload.writeUint8(encodeApexByte(cue.hideAscentVisuals, cue.muteLaunchAudio));
     }
   }
 
@@ -704,7 +755,7 @@ export function encodeFwFile(
   out[3] = MAGIC[3];
 
   // Header metadata bytes 4..11 — the writer always emits v11 (feature 021).
-  headerView.setUint16(4, FORMAT_VERSION_V11, true);
+  headerView.setUint16(4, FORMAT_VERSION_V12, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -864,7 +915,8 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V8
     | typeof FORMAT_VERSION_V9
     | typeof FORMAT_VERSION_V10
-    | typeof FORMAT_VERSION_V11,
+    | typeof FORMAT_VERSION_V11
+    | typeof FORMAT_VERSION_V12,
   audioBlobsOut: Map<string, Uint8Array>
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
@@ -876,6 +928,7 @@ function decodePayloadV2OrHigher(
   const hasV9Fields = version >= FORMAT_VERSION_V9;
   const hasV10Fields = version >= FORMAT_VERSION_V10;
   const hasV11Fields = version >= FORMAT_VERSION_V11;
+  const hasV12Fields = version >= FORMAT_VERSION_V12;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -975,8 +1028,16 @@ function decodePayloadV2OrHigher(
     let layerLaunchDepthCm: number | undefined;
     let layerBurstDepthCm: number | undefined;
     const isAudioLayer = hasV8Fields && (layerFlags & LAYER_FLAG_KIND_AUDIO) !== 0;
+    // Feature 023 (§2/§4): the APEX_EXT bit is presence-driven, not version-gated
+    // beyond "writer only emits it in v12" — tolerate-and-read for v12+.
+    const hasLayerApexBit =
+      hasV12Fields && (layerFlags & LAYER_FLAG_APEX_EXT) !== 0;
     if (hasV9Fields) {
-      assertData((layerFlags & ~LAYER_FLAGS_V9_MASK) === 0);
+      assertData(
+        (layerFlags &
+          ~(LAYER_FLAGS_V9_MASK | (hasLayerApexBit ? LAYER_FLAG_APEX_EXT : 0))) ===
+          0
+      );
       if ((layerFlags & LAYER_FLAG_CUSTOM_LAUNCH_DEPTH) !== 0) {
         const readDepth = reader.readFloat64();
         // Per contract §2: audio layer + CUSTOM_LAUNCH_DEPTH ignores depth.
@@ -1011,6 +1072,16 @@ function decodePayloadV2OrHigher(
         assertData(isValidLaunchDepthCm(layerLaunchDepthCm));
       }
     }
+    // Feature 023 (§3): audio layers tolerate-and-discard the apex byte.
+    let layerHideAscentVisuals: boolean | undefined;
+    let layerMuteLaunchAudio: boolean | undefined;
+    if (hasLayerApexBit) {
+      const apex = decodeApexByte(reader.readUint8());
+      if (!isAudioLayer) {
+        layerHideAscentVisuals = apex.hideVisuals;
+        layerMuteLaunchAudio = apex.muteAudio;
+      }
+    }
     layerIds.add(id);
     layers.push({
       id,
@@ -1023,6 +1094,12 @@ function decodePayloadV2OrHigher(
         : {}),
       ...(layerBurstDepthCm !== undefined
         ? { burstDepthCm: layerBurstDepthCm }
+        : {}),
+      ...(layerHideAscentVisuals !== undefined
+        ? { hideAscentVisuals: layerHideAscentVisuals }
+        : {}),
+      ...(layerMuteLaunchAudio !== undefined
+        ? { muteLaunchAudio: layerMuteLaunchAudio }
         : {}),
     });
   }
@@ -1085,8 +1162,18 @@ function decodePayloadV2OrHigher(
       Number.isFinite(y) && y >= SHOW_LIMITS.MIN_NORM_Y && y <= SHOW_LIMITS.MAX_NORM_Y
     );
     assertData(seed >= SHOW_LIMITS.MIN_SEED && seed <= SHOW_LIMITS.MAX_SEED);
+    // Feature 023 (§4): APEX_EXT tolerated in the mask for v12+.
+    const hasCueApexBit =
+      hasV12Fields && (cueFlags & CUE_FLAG_APEX_EXT) !== 0;
     if (hasV4Fields) {
-      assertData((cueFlags & ~(hasV9Fields ? CUE_FLAGS_V9_MASK : CUE_FLAGS_V4_MASK)) === 0);
+      assertData(
+        (cueFlags &
+          ~(
+            (hasV9Fields ? CUE_FLAGS_V9_MASK : CUE_FLAGS_V4_MASK) |
+            (hasCueApexBit ? CUE_FLAG_APEX_EXT : 0)
+          )) ===
+          0
+      );
     } else if (hasV3Fields) {
       assertData((cueFlags & ~CUE_FLAGS_V3_MASK) === 0);
     }
@@ -1149,6 +1236,15 @@ function decodePayloadV2OrHigher(
       explosionScalePct = Math.round(rawScale);
     }
 
+    // Feature 023 (§2): reserved pair (11) decodes as undefined (inherit).
+    let cueHideAscentVisuals: boolean | undefined;
+    let cueMuteLaunchAudio: boolean | undefined;
+    if (hasCueApexBit) {
+      const apex = decodeApexByte(reader.readUint8());
+      cueHideAscentVisuals = apex.hideVisuals;
+      cueMuteLaunchAudio = apex.muteAudio;
+    }
+
     validateCustomCueTiming(type, customAscentSec, customAfterglowSec);
     validateCustomCueTrajectory(type, launchX, launchAngleDeg, swayIntensity);
 
@@ -1170,6 +1266,8 @@ function decodePayloadV2OrHigher(
     if (launchAngleDeg !== undefined) cue.launchAngleDeg = launchAngleDeg;
     if (swayIntensity !== undefined) cue.swayIntensity = swayIntensity;
     if (explosionScalePct !== undefined) cue.explosionScalePct = explosionScalePct;
+    if (cueHideAscentVisuals !== undefined) cue.hideAscentVisuals = cueHideAscentVisuals;
+    if (cueMuteLaunchAudio !== undefined) cue.muteLaunchAudio = cueMuteLaunchAudio;
     cues.push(cue);
   }
 
@@ -1403,7 +1501,8 @@ export function decodeFwFileWithBlobs(buffer: ArrayBuffer): {
     version !== FORMAT_VERSION_V8 &&
     version !== FORMAT_VERSION_V9 &&
     version !== FORMAT_VERSION_V10 &&
-    version !== FORMAT_VERSION_V11
+    version !== FORMAT_VERSION_V11 &&
+    version !== FORMAT_VERSION_V12
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',
