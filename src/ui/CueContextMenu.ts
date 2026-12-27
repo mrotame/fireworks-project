@@ -12,6 +12,10 @@ export interface CueContextMenuCallbacks {
   onChangeLaunchX?(cueId: string, launchX: number | null): void;
   onChangeLaunchAngle?(cueId: string, launchAngleDeg: number | null): void;
   onChangeSway?(cueId: string, swayIntensity: number | null): void;
+  /** Feature 023 (T013): cue ascent-visual override; null ⇒ herdar. */
+  onChangeCueAscentVisuals?(cueId: string, value: boolean | null): void;
+  /** Feature 023 (T013): cue ascent-audio override; null ⇒ herdar. */
+  onChangeCueMuteLaunchAudio?(cueId: string, value: boolean | null): void;
   onDuplicate(cueId: string): void;
   onDelete(cueId: string): void;
   getCue(cueId: string): ShowCue | null;
@@ -103,6 +107,19 @@ export class CueContextMenu {
         <div class="ccm-traj-mine-note" id="ccm-mine-note" hidden>
           Mina de solo — sem fase de subida nem balanço lateral
         </div>
+        <div class="ccm-row ccm-traj-row" id="ccm-ascent-visual-row">
+          <label class="ccm-label" for="ccm-ascent-visuals">Subida</label>
+          <select id="ccm-ascent-visuals" class="ccm-select" aria-label="Esconder subida (visual)">
+            <option value="inherit">Visual: herdar</option>
+            <option value="true">Visual: ocultar</option>
+            <option value="false">Visual: exibir</option>
+          </select>
+          <select id="ccm-ascent-audio" class="ccm-select" aria-label="Silenciar subida (áudio)">
+            <option value="inherit">Áudio: herdar</option>
+            <option value="true">Áudio: silenciar</option>
+            <option value="false">Áudio: ativo</option>
+          </select>
+        </div>
       </div>
       <div class="ccm-row ccm-color-row">
         <span class="ccm-label">Cor</span>
@@ -126,6 +143,10 @@ export class CueContextMenu {
     const typeSel = q<HTMLSelectElement>('#ccm-type');
     const range = q<HTMLInputElement>('#ccm-seed-range');
     const num = q<HTMLInputElement>('#ccm-seed-num');
+
+    const ascentVisualRow = q<HTMLDivElement>('#ccm-ascent-visual-row');
+    const ascentVisualSel = q<HTMLSelectElement>('#ccm-ascent-visuals');
+    const ascentAudioSel = q<HTMLSelectElement>('#ccm-ascent-audio');
 
     const launchRow = q<HTMLDivElement>('#ccm-launch-row');
     const angleRow = q<HTMLDivElement>('#ccm-angle-row');
@@ -153,6 +174,14 @@ export class CueContextMenu {
       angleRow.hidden = !traj.hasAscent;
       swayRow.hidden = !traj.hasAscent;
       mineNote.hidden = traj.hasAscent;
+      // Feature 023 (T013): ascent presentation rows only when there IS an ascent.
+      ascentVisualRow.hidden = !traj.hasAscent;
+      if (traj.hasAscent) {
+        const toSel = (v: boolean | undefined): string =>
+          v === undefined ? 'inherit' : v ? 'true' : 'false';
+        ascentVisualSel.value = toSel(current.hideAscentVisuals);
+        ascentAudioSel.value = toSel(current.muteLaunchAudio);
+      }
 
       if (!traj.hasAscent) return;
 
@@ -179,6 +208,21 @@ export class CueContextMenu {
     };
 
     syncTrajectoryFields();
+
+    // Feature 023 (T013): tri-state ascent overrides on the cue.
+    const commitAscent = (
+      sel: HTMLSelectElement,
+      cb?: (cueId: string, value: boolean | null) => void
+    ): void => {
+      const raw = sel.value;
+      cb?.(cueId, raw === 'inherit' ? null : raw === 'true');
+    };
+    ascentVisualSel.addEventListener('change', () =>
+      commitAscent(ascentVisualSel, this.callbacks.onChangeCueAscentVisuals)
+    );
+    ascentAudioSel.addEventListener('change', () =>
+      commitAscent(ascentAudioSel, this.callbacks.onChangeCueMuteLaunchAudio)
+    );
 
     const commitSeed = (raw: unknown): void => {
       const seed = sanitizeSeed(raw, cue.seed);

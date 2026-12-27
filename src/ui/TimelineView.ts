@@ -67,6 +67,10 @@ export interface TimelineViewCallbacks {
   onChangeCueSway?(cueId: string, swayIntensity: number | null): void;
   /** Feature 015 (T019): per-cue explosion scale in % (25..400); null ⇒ restore to 100%. */
   onChangeCueExplosionScale?(cueId: string, scalePct: number | null): void;
+  /** Feature 023 (T013): cue ascent-visual override; null ⇒ herdar. */
+  onChangeCueAscentVisuals?(cueId: string, value: boolean | null): void;
+  /** Feature 023 (T013): cue ascent-audio override; null ⇒ herdar. */
+  onChangeCueMuteLaunchAudio?(cueId: string, value: boolean | null): void;
   onOpenCueContextMenu?(cueId: string, clientX: number, clientY: number): void;
   onDuplicateCue(cueId: string, cueDurationSec: number): void;
   onDeleteCue(cueId: string): void;
@@ -1549,6 +1553,24 @@ export class TimelineView {
     const scalePct =
       cue.explosionScalePct ?? SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
     const scaleIsCustom = scalePct !== SHOW_LIMITS.DEFAULT_EXPLOSION_SCALE_PCT;
+    // Feature 023 (T013): tri-state ascent overrides (only for cues with an ascent).
+    const toSelVal = (v: boolean | undefined): string =>
+      v === undefined ? 'inherit' : v ? 'true' : 'false';
+    const ascentPresentationHtml = `
+      <div class="tl-insp-ascent" role="group" aria-label="Apresentação da subida">
+        <select id="tl-cue-ascent-visuals" class="tl-mini-select" title="Esconder a subida deste foguete (herda da camada/projeto)">
+          <option value="inherit"${toSelVal(cue.hideAscentVisuals) === 'inherit' ? ' selected' : ''}>Visual: herdar</option>
+          <option value="true"${toSelVal(cue.hideAscentVisuals) === 'true' ? ' selected' : ''}>Visual: ocultar</option>
+          <option value="false"${toSelVal(cue.hideAscentVisuals) === 'false' ? ' selected' : ''}>Visual: exibir</option>
+        </select>
+        <select id="tl-cue-ascent-audio" class="tl-mini-select" title="Silenciar o áudio de subida deste foguete (herda da camada/projeto)">
+          <option value="inherit"${toSelVal(cue.muteLaunchAudio) === 'inherit' ? ' selected' : ''}>Áudio: herdar</option>
+          <option value="true"${toSelVal(cue.muteLaunchAudio) === 'true' ? ' selected' : ''}>Áudio: silenciar</option>
+          <option value="false"${toSelVal(cue.muteLaunchAudio) === 'false' ? ' selected' : ''}>Áudio: ativo</option>
+        </select>
+      </div>
+    `;
+
     const explosionScaleHtml = `
       <label class="tl-field tl-field-traj ${scaleIsCustom ? 'is-fixed' : ''}" title="Escala da explosão: ${SHOW_LIMITS.MIN_EXPLOSION_SCALE_PCT}%–${SHOW_LIMITS.MAX_EXPLOSION_SCALE_PCT}% do tamanho natural (${scaleIsCustom ? 'personalizada' : 'padrão 100%'})">
         <span>Explosão</span>
@@ -1602,6 +1624,8 @@ export class TimelineView {
       ${trajectoryControlsHtml}
 
       ${explosionScaleHtml}
+
+      ${traj.hasAscent ? ascentPresentationHtml : ''}
 
       <div class="tl-insp-swatches" role="group" aria-label="Cor do evento">${swatchesHtml}${customSwatchHtml}</div>
 
@@ -1688,6 +1712,18 @@ export class TimelineView {
       e.preventDefault();
       e.stopPropagation();
       this.callbacks.onChangeCueExplosionScale?.(cue.id, null);
+    });
+
+    // Feature 023 (T013): tri-state ascent overrides commit.
+    const ascentVisualSel = document.getElementById('tl-cue-ascent-visuals') as HTMLSelectElement | null;
+    ascentVisualSel?.addEventListener('change', () => {
+      const raw = ascentVisualSel.value;
+      this.callbacks.onChangeCueAscentVisuals?.(cue.id, raw === 'inherit' ? null : raw === 'true');
+    });
+    const ascentAudioSel = document.getElementById('tl-cue-ascent-audio') as HTMLSelectElement | null;
+    ascentAudioSel?.addEventListener('change', () => {
+      const raw = ascentAudioSel.value;
+      this.callbacks.onChangeCueMuteLaunchAudio?.(cue.id, raw === 'inherit' ? null : raw === 'true');
     });
 
     const customInput = document.getElementById('tl-cue-custom-color') as HTMLInputElement | null;

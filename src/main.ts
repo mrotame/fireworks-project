@@ -470,6 +470,40 @@ function editCueExplosionScale(cueId: string, scalePct: number | null): void {
   }
 }
 
+// Feature 023 (T013): tri-state cue ascent overrides shared by the inspector and
+// the context menu — one undo entry per real change; null ⇒ herdar.
+function editCueAscentVisuals(cueId: string, value: boolean | null): void {
+  const cue = findCueById(cueId);
+  if (!cue) return;
+  if ((cue.hideAscentVisuals ?? undefined) === (value ?? undefined)) return;
+  const captured = captureGestureEdit(
+    value === null
+      ? 'herdar ocultação de subida do evento'
+      : value
+        ? 'ocultar subida do evento'
+        : 'exibir subida do evento'
+  );
+  if (!store.updateCue(cueId, { hideAscentVisuals: value })) {
+    discardGestureCapture(captured);
+  }
+}
+
+function editCueMuteLaunchAudio(cueId: string, value: boolean | null): void {
+  const cue = findCueById(cueId);
+  if (!cue) return;
+  if ((cue.muteLaunchAudio ?? undefined) === (value ?? undefined)) return;
+  const captured = captureGestureEdit(
+    value === null
+      ? 'herdar mudo de subida do evento'
+      : value
+        ? 'silenciar subida do evento'
+        : 'reativar áudio de subida do evento'
+  );
+  if (!store.updateCue(cueId, { muteLaunchAudio: value })) {
+    discardGestureCapture(captured);
+  }
+}
+
 new FileDropOverlay({
   isDropEnabled: () => appMode === 'builder',
   onDropFwFile: (file) => {
@@ -841,6 +875,13 @@ const timeline = new TimelineView({
   onChangeCueExplosionScale: (cueId, scalePct) => {
     editCueExplosionScale(cueId, scalePct);
   },
+  // Feature 023 (T013): inspector tri-state ascent overrides.
+  onChangeCueAscentVisuals: (cueId, value) => {
+    editCueAscentVisuals(cueId, value);
+  },
+  onChangeCueMuteLaunchAudio: (cueId, value) => {
+    editCueMuteLaunchAudio(cueId, value);
+  },
   onOpenCueContextMenu: (cueId, clientX, clientY) => {
     if (appMode !== 'builder') return;
     const cue = store.getProject().cues.find((c) => c.id === cueId);
@@ -1103,6 +1144,13 @@ const cueContextMenu = new CueContextMenu({
   },
   onChangeSway: (cueId, swayIntensity) => {
     editCueSway(cueId, swayIntensity);
+  },
+  // Feature 023 (T013): context-menu tri-state ascent overrides.
+  onChangeCueAscentVisuals: (cueId, value) => {
+    editCueAscentVisuals(cueId, value);
+  },
+  onChangeCueMuteLaunchAudio: (cueId, value) => {
+    editCueMuteLaunchAudio(cueId, value);
   },
   onDuplicate: (cueId) => {
     const cue = findCueById(cueId);
