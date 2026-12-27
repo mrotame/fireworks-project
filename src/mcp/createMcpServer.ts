@@ -1052,7 +1052,40 @@ export function createPyroLabMcpServer(
               .describe('Decisão local do fogo sobre o áudio de subida/morteiro (true/false) ou null para voltar a herdar camada/projeto'),
             targetLayerId: z.string().optional(),
           })
+          // Feature 024 — opcional no schema: o modo `updates` não envia patch único;
+          // a obrigatoriedade (patch OU updates) é validada no domínio com mensagem acionável.
+          .optional()
           .describe('Campos a modificar nos fogos selecionados (use null em customAscentSec/customAfterglowSec/launchX/launchAngleDeg/swayIntensity/explosionScalePct para restaurar automático)'),
+        updates: z
+          .array(
+            z.object({
+              cueId: z.string().describe('ID do fogo a atualizar'),
+              patch: z
+                .object({
+                  type: z.string().optional(),
+                  colorPalette: z.string().optional(),
+                  customColorHex: z.string().optional(),
+                  seed: z.number().int().optional(),
+                  startTime: z.number().optional(),
+                  burstTime: z.number().optional(),
+                  shiftTimeSec: z.number().optional(),
+                  x: z.number().optional(),
+                  y: z.number().optional(),
+                  customAscentSec: z.number().nullable().optional(),
+                  customAfterglowSec: z.number().nullable().optional(),
+                  launchX: z.number().nullable().optional(),
+                  launchAngleDeg: z.number().nullable().optional(),
+                  swayIntensity: z.number().nullable().optional(),
+                  explosionScalePct: z.number().nullable().optional(),
+                  hideAscentVisuals: z.boolean().nullable().optional(),
+                  muteLaunchAudio: z.boolean().nullable().optional(),
+                  targetLayerId: z.string().optional(),
+                })
+                .describe('Campos a modificar neste fogo (mesmas regras do patch único)'),
+            })
+          )
+          .optional()
+          .describe('Lista heterogênea de 1..500 pares {cueId, patch} aplicados em uma única chamada atômica; não pode ser misturada com cueIds/filter/patch'),
         responseMode: z
           .enum(['summary', 'full'])
           .optional()

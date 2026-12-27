@@ -297,10 +297,18 @@ export interface McpUpdateCuePatch {
   targetLayerId?: string;
 }
 
+/** Feature 024 (US3) — par heterogêneo `{cueId, patch}` do modo `updates` (≤500, atômico). */
+export interface McpCueUpdateItem {
+  cueId: string;
+  patch: McpUpdateCuePatch;
+}
+
 export interface McpUpdateCuesInput {
   cueIds?: string[];
   filter?: McpCueFilter;
-  patch: McpUpdateCuePatch;
+  patch?: McpUpdateCuePatch;
+  /** Feature 024 — modo lista: alternativo a cueIds/filter+patch; mistura é recusada. */
+  updates?: McpCueUpdateItem[];
 }
 
 export interface McpRemoveCuesInput {
@@ -2186,19 +2194,26 @@ export class McpShowSession {
     });
   }
 
-  public updateCues(input: McpUpdateCuesInput): {
-    revision: number;
-    updatedCount: number;
-    updatedCueIds: string[];
-    warnings?: string[];
+  /**
+   * Feature 024 (T012/R4) — validação de patch reutilizável (legado e modo updates).
+   * Lança McpDomainError no primeiro campo inválido; não muta nada.
+   */
+  private validatePatchFields(patch: McpUpdateCuePatch): {
+    patchType?: FireworkTypeId;
+    patchColor?: ColorPaletteId;
+    patchX?: number;
+    patchSeed?: number;
+    patchCustomHex?: string;
+    patchY?: number;
+    patchLaunchX: number | null | undefined;
+    patchLaunchAngleDeg: number | null | undefined;
+    patchSwayIntensity: number | null | undefined;
+    patchExplosionScalePct: number | null | undefined;
+    patchHideAscentVisuals: boolean | null | undefined;
+    patchMuteLaunchAudio: boolean | null | undefined;
   } {
-    const targets = this.selectCuesByIdsOrFilter(input.cueIds, input.filter);
-    const patch = input.patch;
-
     const patchType =
-      patch.type !== undefined
-        ? validateFireworkTypeOrThrow(patch.type)
-        : undefined;
+      patch.type !== undefined ? validateFireworkTypeOrThrow(patch.type) : undefined;
     const patchColor =
       patch.colorPalette !== undefined
         ? validateColorPaletteOrThrow(patch.colorPalette)
@@ -2275,183 +2290,229 @@ export class McpShowSession {
       );
     }
 
-    if (targets.length === 0) {
-      return { revision: this.revision, updatedCount: 0, updatedCueIds: [] };
+    return {
+      patchType,
+      patchColor,
+      patchX,
+      patchSeed,
+      patchCustomHex,
+      patchY,
+      patchLaunchX,
+      patchLaunchAngleDeg,
+      patchSwayIntensity,
+      patchExplosionScalePct,
+      patchHideAscentVisuals,
+      patchMuteLaunchAudio,
+    };
+  }
+
+  /** Feature 024 (T012) — computation per-cue extraída do caminho legado. */
+  private computeCueUpdatePlan(
+    cue: ShowCue,
+    patch: McpUpdateCuePatch,
+    v: ReturnType<McpShowSession['validatePatchFields']>
+  ): {
+    cueId: string;
+    nextSeed: number | undefined;
+    destLayerHint: string | undefined;
+    [key: string]: unknown;
+  } {
+    const {
+      patchType,
+      patchColor,
+      patchX,
+      patchY,
+      patchLaunchX,
+      patchLaunchAngleDeg,
+      patchSwayIntensity,
+      patchExplosionScalePct,
+      patchHideAscentVisuals,
+      patchMuteLaunchAudio,
+    } = v;
+
+    const nextType = patchType ?? cue.type;
+    const nextY = patchY ?? cue.y;
+    const nextX = patchX ?? cue.x;
+    const nextColor = patchColor ?? cue.colorPalette;
+
+    let nextCustomAscent: number | undefined = cue.customAscentSec;
+    if (patch.customAscentSec === null) {
+      nextCustomAscent = undefined;
+    } else if (patch.customAscentSec !== undefined) {
+      nextCustomAscent = patch.customAscentSec;
+    } else if (nextType === 'mine' && nextCustomAscent !== undefined) {
+      nextCustomAscent = 0;
     }
 
-    // Pre-validate every resulting cue before mutating (snapshot rollback safety)
-    const computedPlan = targets.map((cue) => {
-      const nextType = patchType ?? cue.type;
-      const nextY = patchY ?? cue.y;
-      const nextX = patchX ?? cue.x;
-      const nextColor = patchColor ?? cue.colorPalette;
+    let nextCustomAfterglow: number | undefined = cue.customAfterglowSec;
+    if (patch.customAfterglowSec === null) {
+      nextCustomAfterglow = undefined;
+    } else if (patch.customAfterglowSec !== undefined) {
+      nextCustomAfterglow = patch.customAfterglowSec;
+    }
 
-      let nextCustomAscent: number | undefined = cue.customAscentSec;
-      if (patch.customAscentSec === null) {
-        nextCustomAscent = undefined;
-      } else if (patch.customAscentSec !== undefined) {
-        nextCustomAscent = patch.customAscentSec;
-      } else if (nextType === 'mine' && nextCustomAscent !== undefined) {
-        nextCustomAscent = 0;
-      }
+    const validatedTiming = validateCustomTimingOrThrow(
+      nextType,
+      nextY,
+      nextCustomAscent,
+      nextCustomAfterglow
+    );
 
-      let nextCustomAfterglow: number | undefined = cue.customAfterglowSec;
-      if (patch.customAfterglowSec === null) {
-        nextCustomAfterglow = undefined;
-      } else if (patch.customAfterglowSec !== undefined) {
-        nextCustomAfterglow = patch.customAfterglowSec;
-      }
-
-      const validatedTiming = validateCustomTimingOrThrow(
-        nextType,
-        nextY,
-        nextCustomAscent,
-        nextCustomAfterglow
-      );
-
-      const resolved = resolveCueTiming({
-        type: nextType,
-        y: nextY,
-        customAscentSec: validatedTiming.customAscentSec,
-        customAfterglowSec: validatedTiming.customAfterglowSec,
-      });
-
-      let nextStartTime = cue.startTime;
-      if (patch.startTime !== undefined) {
-        if (
-          !Number.isFinite(patch.startTime) ||
-          patch.startTime < 0 ||
-          patch.startTime > SHOW_LIMITS.MAX_DURATION_SEC
-        ) {
-          throw new McpDomainError(
-            'INVALID_INPUT',
-            `startTime inválido (${patch.startTime}s).`
-          );
-        }
-        nextStartTime = round3(patch.startTime);
-      } else if (patch.burstTime !== undefined) {
-        if (
-          !Number.isFinite(patch.burstTime) ||
-          patch.burstTime < 0 ||
-          patch.burstTime > SHOW_LIMITS.MAX_DURATION_SEC
-        ) {
-          throw new McpDomainError(
-            'INVALID_INPUT',
-            `burstTime inválido (${patch.burstTime}s).`
-          );
-        }
-        nextStartTime = round3(Math.max(0, patch.burstTime - resolved.ascentSec));
-      } else if (patch.shiftTimeSec !== undefined) {
-        if (!Number.isFinite(patch.shiftTimeSec)) {
-          throw new McpDomainError(
-            'INVALID_INPUT',
-            'shiftTimeSec deve ser um número finito.'
-          );
-        }
-        nextStartTime = round3(
-          Math.max(
-            0,
-            Math.min(SHOW_LIMITS.MAX_DURATION_SEC, cue.startTime + patch.shiftTimeSec)
-          )
-        );
-      }
-
-      const hasAscent = hasRocketAscent(nextType);
-      const ignoredAscentFields: string[] = [];
-      let nextLaunchX: number | undefined = hasAscent ? cue.launchX : undefined;
-      let nextLaunchAngleDeg: number | undefined = hasAscent ? cue.launchAngleDeg : undefined;
-      let nextSwayIntensity: number | undefined = hasAscent ? cue.swayIntensity : undefined;
-
-      if (patchLaunchX === null) {
-        nextLaunchX = undefined;
-      } else if (patchLaunchX !== undefined) {
-        if (hasAscent) nextLaunchX = patchLaunchX;
-        else ignoredAscentFields.push('launchX');
-      }
-      if (patchLaunchAngleDeg === null) {
-        nextLaunchAngleDeg = undefined;
-      } else if (patchLaunchAngleDeg !== undefined) {
-        if (hasAscent) nextLaunchAngleDeg = patchLaunchAngleDeg;
-        else ignoredAscentFields.push('launchAngleDeg');
-      }
-      if (patchSwayIntensity === null) {
-        nextSwayIntensity = undefined;
-      } else if (patchSwayIntensity !== undefined) {
-        if (hasAscent) nextSwayIntensity = patchSwayIntensity;
-        else ignoredAscentFields.push('swayIntensity');
-      }
-
-      // Feature 015 — explosion scale is NOT ascent-gated (mine included).
-      let nextExplosionScalePct: number | undefined = cue.explosionScalePct;
-      if (patchExplosionScalePct === null) {
-        nextExplosionScalePct = undefined;
-      } else if (patchExplosionScalePct !== undefined) {
-        nextExplosionScalePct = patchExplosionScalePct;
-      }
-
-      // Feature 023 — ascent overrides ride with any type (mine included, FR-012).
-      let nextHideAscentVisuals: boolean | undefined = cue.hideAscentVisuals;
-      if (patchHideAscentVisuals === null) {
-        nextHideAscentVisuals = undefined;
-      } else if (patchHideAscentVisuals !== undefined) {
-        nextHideAscentVisuals = patchHideAscentVisuals;
-      }
-      let nextMuteLaunchAudio: boolean | undefined = cue.muteLaunchAudio;
-      if (patchMuteLaunchAudio === null) {
-        nextMuteLaunchAudio = undefined;
-      } else if (patchMuteLaunchAudio !== undefined) {
-        nextMuteLaunchAudio = patchMuteLaunchAudio;
-      }
-
-      return {
-        cueId: cue.id,
-        originalTrackId: cue.trackId,
-        nextType,
-        nextColor,
-        nextX,
-        nextY,
-        nextStartTime,
-        customAscentSec: validatedTiming.customAscentSec,
-        customAfterglowSec: validatedTiming.customAfterglowSec,
-        nextLaunchX,
-        nextLaunchAngleDeg,
-        nextSwayIntensity,
-        nextExplosionScalePct,
-        nextHideAscentVisuals,
-        nextMuteLaunchAudio,
-        ignoredAscentFields,
-        totalDurationSec: resolved.totalDurationSec,
-      };
+    const resolved = resolveCueTiming({
+      type: nextType,
+      y: nextY,
+      customAscentSec: validatedTiming.customAscentSec,
+      customAfterglowSec: validatedTiming.customAfterglowSec,
     });
 
-    // Apply updates directly onto a cloned project and re-allocate non-overlapping tracks
-    // within each cue's layer whenever timing, duration, or targetLayerId changes.
+    let nextStartTime = cue.startTime;
+    if (patch.startTime !== undefined) {
+      if (
+        !Number.isFinite(patch.startTime) ||
+        patch.startTime < 0 ||
+        patch.startTime > SHOW_LIMITS.MAX_DURATION_SEC
+      ) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `startTime inválido (${patch.startTime}s).`
+        );
+      }
+      nextStartTime = round3(patch.startTime);
+    } else if (patch.burstTime !== undefined) {
+      if (
+        !Number.isFinite(patch.burstTime) ||
+        patch.burstTime < 0 ||
+        patch.burstTime > SHOW_LIMITS.MAX_DURATION_SEC
+      ) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `burstTime inválido (${patch.burstTime}s).`
+        );
+      }
+      nextStartTime = round3(Math.max(0, patch.burstTime - resolved.ascentSec));
+    } else if (patch.shiftTimeSec !== undefined) {
+      if (!Number.isFinite(patch.shiftTimeSec)) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          'shiftTimeSec deve ser um número finito.'
+        );
+      }
+      nextStartTime = round3(
+        Math.max(
+          0,
+          Math.min(SHOW_LIMITS.MAX_DURATION_SEC, cue.startTime + patch.shiftTimeSec)
+        )
+      );
+    }
+
+    const hasAscent = hasRocketAscent(nextType);
+    const ignoredAscentFields: string[] = [];
+    let nextLaunchX: number | undefined = hasAscent ? cue.launchX : undefined;
+    let nextLaunchAngleDeg: number | undefined = hasAscent ? cue.launchAngleDeg : undefined;
+    let nextSwayIntensity: number | undefined = hasAscent ? cue.swayIntensity : undefined;
+
+    if (patchLaunchX === null) {
+      nextLaunchX = undefined;
+    } else if (patchLaunchX !== undefined) {
+      if (hasAscent) nextLaunchX = patchLaunchX;
+      else ignoredAscentFields.push('launchX');
+    }
+    if (patchLaunchAngleDeg === null) {
+      nextLaunchAngleDeg = undefined;
+    } else if (patchLaunchAngleDeg !== undefined) {
+      if (hasAscent) nextLaunchAngleDeg = patchLaunchAngleDeg;
+      else ignoredAscentFields.push('launchAngleDeg');
+    }
+    if (patchSwayIntensity === null) {
+      nextSwayIntensity = undefined;
+    } else if (patchSwayIntensity !== undefined) {
+      if (hasAscent) nextSwayIntensity = patchSwayIntensity;
+      else ignoredAscentFields.push('swayIntensity');
+    }
+
+    // Feature 015 — explosion scale is NOT ascent-gated (mine included).
+    let nextExplosionScalePct: number | undefined = cue.explosionScalePct;
+    if (patchExplosionScalePct === null) {
+      nextExplosionScalePct = undefined;
+    } else if (patchExplosionScalePct !== undefined) {
+      nextExplosionScalePct = patchExplosionScalePct;
+    }
+
+    // Feature 023 — ascent overrides ride with any type (mine included, FR-012).
+    let nextHideAscentVisuals: boolean | undefined = cue.hideAscentVisuals;
+    if (patchHideAscentVisuals === null) {
+      nextHideAscentVisuals = undefined;
+    } else if (patchHideAscentVisuals !== undefined) {
+      nextHideAscentVisuals = patchHideAscentVisuals;
+    }
+    let nextMuteLaunchAudio: boolean | undefined = cue.muteLaunchAudio;
+    if (patchMuteLaunchAudio === null) {
+      nextMuteLaunchAudio = undefined;
+    } else if (patchMuteLaunchAudio !== undefined) {
+      nextMuteLaunchAudio = patchMuteLaunchAudio;
+    }
+
+    return {
+      cueId: cue.id,
+      originalTrackId: cue.trackId,
+      nextType,
+      nextColor,
+      nextX,
+      nextY,
+      nextStartTime,
+      customAscentSec: validatedTiming.customAscentSec,
+      customAfterglowSec: validatedTiming.customAfterglowSec,
+      nextLaunchX,
+      nextLaunchAngleDeg,
+      nextSwayIntensity,
+      nextExplosionScalePct,
+      nextHideAscentVisuals,
+      nextMuteLaunchAudio,
+      ignoredAscentFields,
+      totalDurationSec: resolved.totalDurationSec,
+      // Feature 024 — campos de patch carregados no plano (modo updates).
+      nextSeed: v.patchSeed,
+      nextCustomHex: v.patchCustomHex,
+      destLayerHint: patch.targetLayerId,
+    };
+  }
+
+  /**
+   * Feature 024 (T012) — aplicação shared em project clonado com realocação de
+   * faixas não sobrepostas; retorna ids atualizados + avisos. Nenhuma mutação
+   * no store real até o chamador fazer loadProject.
+   */
+  private applyUpdatePlans(plans: Array<Record<string, any>>): {
+    updatedCueIds: string[];
+    warnings: string[];
+    finalProject: ShowProject;
+  } {
     const nextProject = cloneShowProject(this.store.getProject());
     const tempStore = new ShowStore(nextProject);
     const updatedCueIds: string[] = [];
     const warnings: string[] = [];
 
-    for (const plan of computedPlan) {
+    for (const plan of plans) {
       const cue = tempStore.getProject().cues.find((c) => c.id === plan.cueId);
       if (!cue) continue;
 
-      if (plan.ignoredAscentFields.length > 0) {
+      if ((plan.ignoredAscentFields as string[]).length > 0) {
         warnings.push(
-          `Fogo "${cue.id}" (tipo "${plan.nextType}") não possui fase de subida: parâmetro(s) ${plan.ignoredAscentFields.join(', ')} ignorado(s).`
+          `Fogo "${cue.id}" (tipo "${plan.nextType}") não possui fase de subida: parâmetro(s) ${(plan.ignoredAscentFields as string[]).join(', ')} ignorado(s).`
         );
       }
 
       const currentTrack = tempStore.getTrackById(cue.trackId);
       const destLayerId =
-        patch.targetLayerId ??
+        plan.destLayerHint ??
         currentTrack?.layerId ??
         tempStore.getProject().layers[0].id;
 
       cue.type = plan.nextType;
       cue.colorPalette = plan.nextColor;
-      if (patchSeed !== undefined) cue.seed = patchSeed;
+      if (plan.nextSeed !== undefined) cue.seed = plan.nextSeed;
       if (cue.colorPalette === 'custom') {
-        cue.customColorHex = patchCustomHex ?? cue.customColorHex ?? DEFAULT_CUSTOM_COLOR_HEX;
+        cue.customColorHex = plan.nextCustomHex ?? cue.customColorHex ?? DEFAULT_CUSTOM_COLOR_HEX;
       } else {
         delete cue.customColorHex;
       }
@@ -2548,11 +2609,134 @@ export class McpShowSession {
       updatedCueIds.push(cue.id);
     }
 
-    const finalProject = tempStore.getProject();
+    return { updatedCueIds, warnings, finalProject: tempStore.getProject() };
+  }
+
+  public updateCues(input: McpUpdateCuesInput): {
+    revision: number;
+    updatedCount: number;
+    updatedCueIds: string[];
+    warnings?: string[];
+  } {
+    // Feature 024 (US3) — modo lista heterogêneo `updates` (≤500, atômico).
+    if (input.updates !== undefined) {
+      if (
+        input.cueIds !== undefined ||
+        input.filter !== undefined ||
+        input.patch !== undefined
+      ) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          'updates não pode ser misturado com cueIds, filter ou patch.',
+          'Escolha um modo: updates (lista de {cueId, patch}) OU cueIds/filter + patch único.'
+        );
+      }
+      const items = input.updates;
+      if (!Array.isArray(items) || items.length === 0) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          'Informe ao menos 1 par {cueId, patch} em updates.',
+          'updates aceita de 1 a 500 itens.'
+        );
+      }
+      if (items.length > 500) {
+        throw new McpDomainError(
+          'INVALID_INPUT',
+          `Máximo de 500 pares por chamada de update_cues updates (recebido: ${items.length}).`,
+          'Divida a atualização em lotes menores de até 500 pares.'
+        );
+      }
+
+      // Fase 1: validar TODOS os pares antes de qualquer mutação (atômico).
+      const seenCueIds = new Map<string, number>();
+      const plans: Array<Record<string, any>> = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (!item || typeof item.cueId !== 'string' || item.cueId.length === 0) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `updates[${i}]: cueId deve ser uma string não vazia.`
+          );
+        }
+        if (seenCueIds.has(item.cueId)) {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `cueId duplicado na lista updates: "${item.cueId}" (índices ${seenCueIds.get(item.cueId)} e ${i}).`,
+            'Cada cueId deve aparecer uma única vez em updates.'
+          );
+        }
+        seenCueIds.set(item.cueId, i);
+        const cue = this.store.getProject().cues.find((c) => c.id === item.cueId);
+        if (!cue) {
+          throw new McpDomainError(
+            'CUE_NOT_FOUND',
+            `updates[${i}]: fogo "${item.cueId}" não encontrado.`,
+            'Use inspect_show com includeCues: true para verificar os IDs válidos.'
+          );
+        }
+        if (!item.patch || typeof item.patch !== 'object') {
+          throw new McpDomainError(
+            'INVALID_INPUT',
+            `updates[${i}] (${item.cueId}): patch é obrigatório e deve ser um objeto.`
+          );
+        }
+        try {
+          const v = this.validatePatchFields(item.patch);
+          plans.push(this.computeCueUpdatePlan(cue, item.patch, v));
+        } catch (err) {
+          if (err instanceof McpDomainError) {
+            throw new McpDomainError(
+              err.code,
+              `updates[${i}] (${item.cueId}): ${err.message}`,
+              err.hint,
+              err.details
+            );
+          }
+          throw err;
+        }
+      }
+
+      // Fase 2: aplicar sobre clone (zero mutação em caso de falha na fase 1).
+      const { updatedCueIds, warnings, finalProject } = this.applyUpdatePlans(plans);
+      finalProject.updatedAt = new Date().toISOString();
+      this.store.loadProject(finalProject);
+      this.store.updateView({ playheadSec: finalProject.view.playheadSec }, false);
+      const revision = this.bumpRevision('mcp');
+      return {
+        revision,
+        updatedCount: updatedCueIds.length,
+        updatedCueIds,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
+    }
+
+    if (input.patch === undefined) {
+      throw new McpDomainError(
+        'INVALID_INPUT',
+        'Informe patch (com cueIds/filter) ou a lista updates.',
+        'update_cues aceita dois modos: cueIds/filter + patch único OU updates: [{cueId, patch}].'
+      );
+    }
+
+    const targets = this.selectCuesByIdsOrFilter(input.cueIds, input.filter);
+    const patch = input.patch;
+    const v = this.validatePatchFields(patch);
+
+    if (targets.length === 0) {
+      return { revision: this.revision, updatedCount: 0, updatedCueIds: [] };
+    }
+
+    // Pre-validate every resulting cue before mutating (snapshot rollback safety)
+    const computedPlan = targets.map((cue) =>
+      this.computeCueUpdatePlan(cue, patch, v)
+    );
+
+    const { updatedCueIds, warnings, finalProject } = this.applyUpdatePlans(
+      computedPlan as Array<Record<string, any>>
+    );
     finalProject.updatedAt = new Date().toISOString();
     this.store.loadProject(finalProject);
-    // loadProject resets dirty to false; touch via updateSettings/title? Better: keep clean dirty via store
-    // Mark store dirty by updating updatedAt/view? Actually we can preserve dirty semantics cleanly:
+    // loadProject resets dirty to false; touch via updateView to preserve dirty semantics.
     this.store.updateView({ playheadSec: finalProject.view.playheadSec }, false);
     const revision = this.bumpRevision('mcp');
     return {
