@@ -152,18 +152,25 @@ export class SkyStageOverlay {
   }
 
   private getStageDimensions(): { rect: DOMRect; w: number; h: number } {
+    // Feature 022 / US5 (T023): the stage region (#stage-viewport) may be
+    // smaller than the window in builder mode — measure the overlay's own
+    // rect and fall back to the window only when it is degenerate.
     const rect = this.container.getBoundingClientRect();
-    const w = Math.max(rect.width, window.innerWidth, 1);
-    const h = Math.max(rect.height, window.innerHeight, 1);
+    const w = rect.width > 0 ? rect.width : Math.max(window.innerWidth, 1);
+    const h = rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1);
     return { rect, w, h };
   }
 
-  private getVisibleBaseY(h: number): number {
+  private getVisibleBaseY(h: number, rectTop: number): number {
     const dock = document.getElementById('timeline-dock');
     if (dock) {
       const dockRect = dock.getBoundingClientRect();
-      if (dockRect.height > 0 && dockRect.top > 80 && dockRect.top < h) {
-        return Math.max(80, dockRect.top - 18);
+      // Convert to overlay-local coordinates (rect.top may be > 0 in builder).
+      // When the dock sits OUTSIDE the stage region (builder mode), fall back
+      // to the stage bottom so markers stay anchored inside the viewport.
+      const dockTopLocal = dockRect.top - rectTop;
+      if (dockRect.height > 0 && dockTopLocal > 80 && dockTopLocal < h) {
+        return Math.max(80, dockTopLocal - 18);
       }
     }
     return Math.max(80, h - 28);
@@ -310,7 +317,7 @@ export class SkyStageOverlay {
       burst.worldZ,
       rect,
       w,
-      Math.max(rect.height, window.innerHeight, 1)
+      rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1)
     );
     const centerX = projected.x;
     const centerY = projected.y;
@@ -662,7 +669,7 @@ export class SkyStageOverlay {
 
     const selectedIds = new Set(project.view.selectedCueIds);
     const { rect, w, h } = this.getStageDimensions();
-    const visibleBaseY = this.getVisibleBaseY(h);
+    const visibleBaseY = this.getVisibleBaseY(h, rect.top);
 
     for (const { cue, layerVisible } of entries) {
       const isSelected = selectedIds.has(cue.id);

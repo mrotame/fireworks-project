@@ -121,11 +121,11 @@ description: "Task list for Desempenho e Fluidez da Interface do Planejador"
 
 ### Implementation for User Story 5
 
-- [ ] T020 [US5] Adicionar o container `#stage-viewport` em `index.html` envolvendo `#fireworks-canvas`, `#sky-stage-overlay` e overlays do palco (`#launch-depth-overlay`), preservando critical CSS escuro sem FOUC
-- [ ] T021 [US5] Atualizar `src/style.css` para posicionar `#app.mode-builder` em CSS Grid de regiões independentes (`#sidebar`, `#top-bar`, `#stage-viewport` ocupando o espaço restante livre sem barras pretas fixas, `#timeline-dock`) e expandir `#stage-viewport` para `100vw × 100vh` em `#app.mode-play-show` e `#app.mode-sandbox`, ajustando posicionamento de `#sidebar-toggle` e `#heatmap-overlay`
-- [ ] T022 [P] [US5] Atualizar todas as medições de dimensões/projeção em `src/engine/SceneRenderer.ts` (linhas ~1147, 1283–1284, 1388–1389, 1497–1498, 1525, 1560–1561, 1609–1610) para usar `rect.width`/`rect.height` do próprio canvas (fallback para `window.innerWidth/Height` apenas quando `rect` for `0`) e coordenadas locais `clientX - rect.left`/`clientY - rect.top`
-- [ ] T023 [P] [US5] Atualizar `src/ui/SkyStageOverlay.ts` (linhas ~156–157, 313 e conversões de drag/pointer) para usar o retângulo do próprio `#stage-viewport` / overlay em vez de `window.innerWidth/Height`
-- [ ] T024 [US5] Conectar `ResizeObserver` em `#stage-viewport` em `src/main.ts` para chamar `sceneRenderer.resize(width, height)` e `skyOverlay.render(store.getProject())` ao redimensionar timeline, recolher/expandir sidebar, alternar modo ou redimensionar janela
+- [X] T020 [US5] Adicionar o container `#stage-viewport` em `index.html` envolvendo `#fireworks-canvas`, `#sky-stage-overlay` e overlays do palco (`#launch-depth-overlay`), preservando critical CSS escuro sem FOUC
+- [X] T021 [US5] Atualizar `src/style.css` para posicionar `#app.mode-builder` em CSS Grid de regiões independentes (`#sidebar`, `#top-bar`, `#stage-viewport` ocupando o espaço restante livre sem barras pretas fixas, `#timeline-dock`) e expandir `#stage-viewport` para `100vw × 100vh` em `#app.mode-play-show` e `#app.mode-sandbox`, ajustando posicionamento de `#sidebar-toggle` e `#heatmap-overlay`
+- [X] T022 [P] [US5] Atualizar todas as medições de dimensões/projeção em `src/engine/SceneRenderer.ts` (linhas ~1147, 1283–1284, 1388–1389, 1497–1498, 1525, 1560–1561, 1609–1610) para usar `rect.width`/`rect.height` do próprio canvas (fallback para `window.innerWidth/Height` apenas quando `rect` for `0`) e coordenadas locais `clientX - rect.left`/`clientY - rect.top`
+- [X] T023 [P] [US5] Atualizar `src/ui/SkyStageOverlay.ts` (linhas ~156–157, 313 e conversões de drag/pointer) para usar o retângulo do próprio `#stage-viewport` / overlay em vez de `window.innerWidth/Height`
+- [X] T024 [US5] Conectar `ResizeObserver` em `#stage-viewport` em `src/main.ts` para chamar `sceneRenderer.resize(width, height)` e `skyOverlay.render(store.getProject())` ao redimensionar timeline, recolher/expandir sidebar, alternar modo ou redimensionar janela
 
 **Checkpoint**: US5 completa — canvas separado dos painéis no modo planejador e tela cheia preservada em `Play Show` / `sandbox`.
 

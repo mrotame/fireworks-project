@@ -1234,7 +1234,11 @@ const heatmapState = {
   includeHiddenLayers: false,
 };
 const heatmapBuffer = new Float32Array(HEATMAP_GRID_W * HEATMAP_GRID_H);
-const heatmapOverlay = new HeatmapOverlay(appEl);
+// Feature 022 / US5 (T021): the heatmap front canvas tracks the STAGE region
+// (#stage-viewport), not the whole window, so it stays aligned with the 3D canvas.
+const heatmapOverlay = new HeatmapOverlay(
+  document.getElementById('stage-viewport') as HTMLElement
+);
 
 function heatmapScopeFromProject(project: ShowProject): HeatmapScope {
   const selected = project.view.selectedCueIds;
@@ -4143,12 +4147,38 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('resize', () => {
-  sceneRenderer.resize(window.innerWidth, window.innerHeight);
+  // Feature 022 / US5 (T024): measure the stage region, not the window — in
+  // builder mode the canvas only covers the free space between panels.
+  const stageRect = stageViewport.getBoundingClientRect();
+  sceneRenderer.resize(
+    stageRect.width > 0 ? stageRect.width : window.innerWidth,
+    stageRect.height > 0 ? stageRect.height : window.innerHeight
+  );
   topBar.syncMeasuredHeight();
   currentTimelineHeightPx = timeline.reclampTimelineHeight();
   syncDebugOverlayOffset();
   skyOverlay.refreshLayout();
 });
+
+// Feature 022 / US5 (T024): ResizeObserver on #stage-viewport keeps the WebGL
+// canvas and sky markers in sync when the timeline dock is dragged, the
+// sidebar collapses/expands, the app mode switches or the window resizes.
+const stageViewport = document.getElementById('stage-viewport') as HTMLElement;
+let lastStageWidth = -1;
+let lastStageHeight = -1;
+const stageResizeObserver = new ResizeObserver((entries) => {
+  const rect = entries[0]?.contentRect;
+  if (!rect) return;
+  const w = Math.round(rect.width);
+  const h = Math.round(rect.height);
+  if (w === lastStageWidth && h === lastStageHeight) return;
+  lastStageWidth = w;
+  lastStageHeight = h;
+  if (w <= 0 || h <= 0) return;
+  sceneRenderer.resize(w, h);
+  skyOverlay.render(store.getProject());
+});
+stageResizeObserver.observe(stageViewport);
 
 window.addEventListener('beforeunload', () => {
   mcpBridge.disconnect(true);

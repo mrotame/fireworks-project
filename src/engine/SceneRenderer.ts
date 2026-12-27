@@ -1144,7 +1144,7 @@ export class SceneRenderer {
 
   public getStageBottomWorldY(planeZ = 0): number {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const h = Math.max(rect.height, window.innerHeight, 1);
+    const h = rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1);
     const bottomNy = 1.0 + 24 / h;
     return this.normalizedStageToWorld(0.5, bottomNy, planeZ).y;
   }
@@ -1280,8 +1280,8 @@ export class SceneRenderer {
   ): number | null {
     const SKY_MIRROR_SCALE = 2.0;
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const w = Math.max(rect.width, window.innerWidth, 1);
-    const h = Math.max(rect.height, window.innerHeight, 1);
+    const w = rect.width > 0 ? rect.width : Math.max(window.innerWidth, 1);
+    const h = rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1);
     const sx = (clientX - rect.left) / w;
     const sy = (clientY - rect.top) / h;
 
@@ -1385,8 +1385,8 @@ export class SceneRenderer {
     fallbackDepthCm: number
   ): number | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const w = Math.max(rect.width, window.innerWidth, 1);
-    const h = Math.max(rect.height, window.innerHeight, 1);
+    const w = rect.width > 0 ? rect.width : Math.max(window.innerWidth, 1);
+    const h = rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1);
     const sx = (clientX - rect.left) / w;
     const sy = (clientY - rect.top) / h;
 
@@ -1494,8 +1494,8 @@ export class SceneRenderer {
     }
     this.tmpVec3B.copy(world).project(this.camera);
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const w = Math.max(rect.width, window.innerWidth, 1);
-    const h = Math.max(rect.height, window.innerHeight, 1);
+    const w = rect.width > 0 ? rect.width : Math.max(window.innerWidth, 1);
+    const h = rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1);
     const x = rect.left + (this.tmpVec3B.x * 0.5 + 0.5) * w;
     const y = rect.top + (-this.tmpVec3B.y * 0.5 + 0.5) * h;
     const visible = this.tmpVec3B.z >= -1 && this.tmpVec3B.z <= 1;
@@ -1522,7 +1522,7 @@ export class SceneRenderer {
    */
   public stagePixelsPerMeter(planeZ = 0, nx = 0.5, ny = 0.5): number {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const h = Math.max(rect.height, window.innerHeight, 1);
+    const h = rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1);
     const center = this.normalizedStageToWorld(nx, ny, planeZ);
     // Camera right vector is parallel to the image plane (constant depth), so
     // the projected pixel-per-meter ratio scales linearly for any sphere radius.
@@ -1557,8 +1557,8 @@ export class SceneRenderer {
     planeZ = 0
   ): StagePickResult {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const w = Math.max(rect.width, window.innerWidth, 1);
-    const h = Math.max(rect.height, window.innerHeight, 1);
+    const w = rect.width > 0 ? rect.width : Math.max(window.innerWidth, 1);
+    const h = rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1);
     const sx = (clientX - rect.left) / w;
     const sy = (clientY - rect.top) / h;
 
@@ -1606,8 +1606,8 @@ export class SceneRenderer {
     originPlaneZ?: number
   ): { target: THREE.Vector3; bottomY: number } {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const w = Math.max(rect.width, window.innerWidth, 1);
-    const h = Math.max(rect.height, window.innerHeight, 1);
+    const w = rect.width > 0 ? rect.width : Math.max(window.innerWidth, 1);
+    const h = rect.height > 0 ? rect.height : Math.max(window.innerHeight, 1);
     const sx = (clientX - rect.left) / w;
     const sy = (clientY - rect.top) / h;
 
