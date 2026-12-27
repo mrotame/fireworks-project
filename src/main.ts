@@ -83,6 +83,7 @@ import {
   extractAndStripMcpParamsFromUrl,
 } from './ui/McpBridgeClient';
 import { SettingsModal } from './ui/SettingsModal';
+import { SandboxAscentPanel } from './ui/SandboxAscentPanel';
 import { Sidebar } from './ui/Sidebar';
 import { SkyStageOverlay } from './ui/SkyStageOverlay';
 import { TimelineView } from './ui/TimelineView';
@@ -1565,6 +1566,11 @@ sandboxCameraBtn?.addEventListener('click', () => {
   cameraController.toggle();
 });
 
+// Feature 023 (T011): Modo Teste session-only ascent toggles (FR-007) — nunca tocam o show.
+const sandboxAscentPanel = new SandboxAscentPanel('#sandbox-controls', () => {
+  // state is read per launch (triggerSandboxLaunch); no engine sync needed here.
+});
+
 sandboxCameraResetBtn?.addEventListener('click', () => {
   cameraController.resetToDefault();
 });
@@ -1860,8 +1866,15 @@ function setAppMode(next: AppMode): void {
   // authentic acoustic lag. Distance attenuation is unaffected either way.
   audio.setAcousticDelayCap(next === 'play-show' ? ACOUSTIC_MAX_DELAY : null);
   engine.setDeterministicMode(next !== 'sandbox');
-  // Feature 019 (T008): reapply ascent gates on every mode switch (sandbox included — FR-006).
-  syncAscentPresentationToEngine();
+  // Feature 023 (T011/FR-007): sandbox ignores project/layer/cue ascent decisions —
+  // always start visible+audible with session-only toggles; other modes keep the
+  // feature-019 global sync.
+  if (next === 'sandbox') {
+    sandboxAscentPanel.resetToDefaults();
+    engine.setAscentPresentation({ hideVisuals: false, muteAudio: false });
+  } else {
+    syncAscentPresentationToEngine();
+  }
   appEl.classList.remove('mode-builder', 'mode-sandbox', 'mode-play-show');
   appEl.classList.add(`mode-${next}`);
   sidebar.setMode(next);
@@ -3689,6 +3702,7 @@ function triggerSandboxLaunch(clientX: number, clientY: number): void {
   // engine keeps the legacy behavior (burst on the launch plane with jitter);
   // free launches always run at 100% scale (no explosionScalePct here).
   const projectBurst = resolveProjectBurstDepth(projectSettings);
+  const sandboxAscent = sandboxAscentPanel.getState();
   engine.launchAtScreenPoint(clientX, clientY, activeType, activeColor, {
     seed: generateRandomSeed(),
     customColorHex: activeColor === 'custom' ? activeCustomColorHex : undefined,
@@ -3697,6 +3711,10 @@ function triggerSandboxLaunch(clientX: number, clientY: number): void {
     usesClassicScreenBase: projectDepth.usesClassicScreenBase,
     burstDepthCm:
       projectBurst.mode === 'fixed' ? projectBurst.effectiveCm : undefined,
+    // Feature 023 (T011/FR-007): session toggles only — project settings and
+    // layer/cue overrides are ignored in sandbox by construction.
+    hideVisuals: sandboxAscent.hideVisuals,
+    muteAudio: sandboxAscent.muteAudio,
   });
 }
 
