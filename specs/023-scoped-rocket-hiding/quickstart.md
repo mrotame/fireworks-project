@@ -37,4 +37,15 @@ Expectativas: suite verde sem edições na matriz legada de `.fw`; smoke stdio c
 
 ## Registro de validação
 
-_(preenchido na fase final de `/speckit-implement`, com data e mecanismo por cenário)_
+Preenchido em 27/12/2026 na fase final de `/speckit-implement` (feature 023). Mecanismo por cenário; o que não foi exercitado permanece como pendência manual honesta.
+
+- **SC-001/002/003 — cascata e precedência estrita**: Vitest `ascent-cascade.test.ts` + `ascent-scoped.test.ts` (resolver puro com os 8 estados por canal, incluindo cue `false` sob global `true`) + gates de engine por-foguete (T027: `RocketSystem` com precedência `??`). Automatizado.
+- **SC-004 — persistência**: Vitest `fw-format.test.ts` (round-trip v12 + matriz legada v1–v11 sem edições) e gate de navegador (sessão `pyrolab-023-gate`): save `.fw` v12 capturado com decisões (camada `true` + cue) ⇒ reabrir no browser preserva ícone/estado; `.fw` v11 legado gerado pré-feature ⇒ carrega sem erro com tudo "herdar" (modal e ícones). Automatizado + navegador.
+- **SC-005 — UI rápida**: exercitado no gate de navegador (modal `Configurações da camada…` define decisão por select; ícone do bloco inverte com 1 clique); cronometragem < 30 s não medida formalmente — aceito pela simplicidade do fluxo. Navegador.
+- **SC-006 — performance**: pendência manual (comparação de FPS do Play Preview com escondimentos ativos vs clássico). Não exercitado nesta fase.
+- **SC-007 — MCP**: `npm test` (mcp-server-tools: set_ascent/create/add_cues/update_cues/inspect) + `scripts/mcp-stdio-smoke.py --expect-tools 20` + par `typecheck:mcp`/`build:mcp`. Automatizado.
+- **SC-008 — ícones do bloco**: gate de navegador US1 (commit `b2fe6c0`: efetivo via cascata, quick-toggle com undo, Mine omite, bloco estreito oculta) reafirmado no gate de persistência desta fase. Navegador.
+- **FR-007 — Modo Teste**: gate de navegador US1 (`SandboxAscentPanel` reseta e não toca o show/undo/`.fw`, commit `b2fe6c0`) + testes de painel. Automatizado + navegador.
+- **FR-010 — clipboard/duplicação**: gate de navegador desta fase: Ctrl+C/Ctrl+V de cue preserva `hideAscentVisuals:false`; cópia e cola de camada preservam decisão da camada (bug no `pasteLayerEnvelope` descoberto pelo gate e corrigido no mesmo commit, com teste dedicado em `show-store.test.ts`); `duplicateLayer` preserva camada + cues (teste T019/T028 + verificação de clone no navegador). Automatizado + navegador.
+
+Suíte completa no fechamento: 607/607 (47 arquivos) verdes; `npm run build`, `typecheck:mcp`, `build:mcp` e smoke stdio OK. Evidência visual do reabertura v12: `~/.hermes/cache/scratch/023-t020-reopen-v12.png`.

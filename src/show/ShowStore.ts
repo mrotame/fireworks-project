@@ -3276,6 +3276,14 @@ export class ShowStore {
       Number.isFinite(payload.burstDepthCm)
         ? { burstDepthCm: sanitizeLaunchDepthCm(payload.burstDepthCm) }
         : {}),
+      // Feature 023 (T018/T030): pasted layer keeps its ascent-presentation
+      // decisions (parser guarantees fireworks-only + boolean values).
+      ...(typeof payload.hideAscentVisuals === 'boolean'
+        ? { hideAscentVisuals: payload.hideAscentVisuals }
+        : {}),
+      ...(typeof payload.muteLaunchAudio === 'boolean'
+        ? { muteLaunchAudio: payload.muteLaunchAudio }
+        : {}),
     };
     this.project.layers.splice(anchorIdx + 1, 0, newLayer);
 
@@ -3347,6 +3355,14 @@ export class ShowStore {
       // Feature 015 (T025): layer-format paste preserves the explosion scale.
       if (cp.explosionScalePct !== undefined) {
         cue.explosionScalePct = cp.explosionScalePct;
+      }
+      // Feature 023 (T018/T030): layer-format paste preserves per-cue ascent
+      // decisions (absent = herdar).
+      if (cp.hideAscentVisuals !== undefined) {
+        cue.hideAscentVisuals = cp.hideAscentVisuals;
+      }
+      if (cp.muteLaunchAudio !== undefined) {
+        cue.muteLaunchAudio = cp.muteLaunchAudio;
       }
       newCues.push(cue);
       this.ensureDurationFits(

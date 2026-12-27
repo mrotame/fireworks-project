@@ -1226,6 +1226,62 @@ describe('ShowStore pasteLayerEnvelope — full-layer paste (T028 / FR-019, Q2)'
     );
   }
 
+  it('Feature 023 (T018/T030): paste preserva decisões de subida da camada e dos cues', () => {
+    const src = new ShowStore();
+    src.addLayer('Decidida'); // layer-2 + track-2
+    src.setLayerAscent('layer-2', { hideAscentVisuals: true, muteLaunchAudio: false });
+    src.addCue({
+      trackId: 'track-2',
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 1.5,
+      hideAscentVisuals: false,
+      muteLaunchAudio: true,
+    });
+    const layer = src.getLayerById('layer-2')!;
+    const text = serializeLayerToClipboard(
+      layer,
+      src.getTracksInLayer(layer.id),
+      src.getProject().cues.filter((c) => c.trackId === 'track-2')
+    );
+
+    const store = new ShowStore();
+    const result = store.pasteLayerEnvelope(text);
+    expect(result.ok).toBe(true);
+
+    const p = store.getProject();
+    const newLayer = p.layers.find((l) => l.id === result.layerId)!;
+    expect(newLayer.hideAscentVisuals).toBe(true);
+    expect(newLayer.muteLaunchAudio).toBe(false);
+    const newTrackIds = new Set(
+      p.tracks.filter((t) => t.layerId === newLayer.id).map((t) => t.id)
+    );
+    const pastedCue = p.cues.find((c) => newTrackIds.has(c.trackId))!;
+    expect(pastedCue.hideAscentVisuals).toBe(false);
+    expect(pastedCue.muteLaunchAudio).toBe(true);
+
+    // Cue sem override continua herdando (ausência preservada).
+    const src2 = new ShowStore();
+    src2.addLayer('Simples');
+    src2.addCue({ trackId: 'track-2', type: 'peony', colorPalette: 'gold', startTime: 1 });
+    const layer2 = src2.getLayerById('layer-2')!;
+    const text2 = serializeLayerToClipboard(
+      layer2,
+      src2.getTracksInLayer(layer2.id),
+      src2.getProject().cues.filter((c) => c.trackId === 'track-2')
+    );
+    const store2 = new ShowStore();
+    const result2 = store2.pasteLayerEnvelope(text2);
+    expect(result2.ok).toBe(true);
+    const l2 = store2.getProject().layers.find((l) => l.id === result2.layerId)!;
+    expect(l2.hideAscentVisuals).toBeUndefined();
+    const t2Ids = new Set(
+      store2.getProject().tracks.filter((t) => t.layerId === l2.id).map((t) => t.id)
+    );
+    const cue2 = store2.getProject().cues.find((c) => t2Ids.has(c.trackId))!;
+    expect(cue2.hideAscentVisuals).toBeUndefined();
+  });
+
   it('creates a NEW layer after the ACTIVE tab with regenerated ids and verbatim authorial state', () => {
     const store = new ShowStore();
     store.addLayer('Camada 2');
