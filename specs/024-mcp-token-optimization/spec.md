@@ -8,6 +8,16 @@
 
 **Input**: User description: "Otimização do servidor MCP do PyroLab para redução drástica de consumo de tokens e número de requisições feitas por agentes de IA durante a criação, edição e inspeção de shows piromusicais, mantendo 100% de retrocompatibilidade com clientes existentes." (descrição completa com 4 grupos de requisitos funcionais, restrições não-funcionais e critérios de sucesso — ver Requirements e Success Criteria)
 
+## Clarifications
+
+### Session 2026-12-27
+
+- Q: Quais ferramentas do servidor MCP podem ser chamadas dentro de `batch_execute`? → A: Todas as ferramentas de domínio do show, arquivos locais e catálogo (`open_fw_show`, `save_fw_show`, `get_pyrolab_catalog`), bloqueando `batch_execute` (recursão) e as ferramentas de ponte com o navegador (`sync_to_browser`, `pull_from_browser`, `control_browser_preview`, `get_live_bridge_status`).
+- Q: O novo limite máximo de `limit` (2500 cues) em `inspect_show` deve valer apenas para `format: "compact"` ou também para `format: "json"`? → A: `limit` máximo de 2500 apenas em `format: "compact"`; `format: "json"` permanece limitado a 500 cues.
+- Q: Como `update_cues` deve tratar um mesmo `cueId` aparecendo mais de uma vez na lista `updates`? → A: Recusar toda a chamada antes de qualquer mutação, retornando erro que identifica o índice e o `cueId` duplicado.
+- Q: Quando uma operação dentro de `batch_execute` informa seu próprio `responseMode` diferente do `responseMode` do lote, qual deve prevalecer? → A: O `responseMode` explícito da operação individual prevalece sobre o `responseMode` do lote (que atua como padrão para as demais etapas).
+- Q: Qual deve ser o valor do campo de status geral retornado por `batch_execute` quando algumas operações falham e outras concluem? → A: Três estados explícitos: `"ok"` (todas concluíram), `"partial"` (pelo menos uma concluiu e pelo menos uma falhou) e `"error"` (nenhuma concluiu).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Retorno compacto nas operações de escrita (Priority: P1)
@@ -95,10 +105,10 @@ Clientes MCP já integrados (agentes, scripts, a ponte local) chamam as 20 tools
 
 - `add_cues` com mais de 500 cues: recusa com erro claro citando o limite (o limite máximo sobe de 200 para 500).
 - `updates` com mais de 500 itens, ou `operations` de `batch_execute` com mais de 100 itens: recusa com erro citando o limite.
-- `updates` com `cueId` duplicado na lista: comportamento definitivo a decidir no plano; requisito mínimo é validação atômica sem mutação parcial (nenhum estado pela metade em caso de erro de qualquer item).
+- `updates` com `cueId` duplicado na lista: recusado atomicamente antes de qualquer mutação, com erro identificando o índice e o `cueId` duplicado.
 - `batch_execute` com lista `operations` vazia: recusa com erro claro.
 - `batch_execute` dentro de `batch_execute` (qualquer profundidade de aninhamento): recursão proibida, recusada na validação antes de mutar.
-- Operação de escrita dentro de batch com `responseMode: "full"` no passo: o passo devolve formato detalhado, respeitando o modo solicitado no nível do batch.
+- Operação de escrita dentro de batch com `responseMode` explícito no passo (ex.: `"full"` em um lote `"summary"`): o modo explícito do passo prevalece sobre o padrão do lote.
 - `inspect_show` com `fields` em `format: "json"`: projeção aplicada também ao formato JSON (apenas as propriedades pedidas em cada cue) — ver Assumptions.
 - `inspect_show` com `format: "compact"` e `limit` acima de 2500: recusa citando o novo teto.
 - Chamada mista `updates` + `cueIds`/`filter`/`patch`: recusa por ambiguidade (FR-007).
@@ -118,22 +128,22 @@ Clientes MCP já integrados (agentes, scripts, a ponte local) chamam as 20 tools
 **Atualização heterogênea em lote (`update_cues`)**
 
 - **FR-005**: `update_cues` MUST aceitar, além do modo atual (`cueIds`/`filter` + `patch` único), uma lista `updates` de pares individuais `{ cueId, patch }`, com máximo de 500 itens por chamada.
-- **FR-006**: A validação de `updates` MUST ser atômica: todos os itens validados antes de qualquer mutação; item inválido ou `cueId` inexistente implica zero alteração no show e erro que identifica o índice e o `cueId` que falhou.
+- **FR-006**: A validação de `updates` MUST ser atômica: todos os itens validados antes de qualquer mutação; item inválido, `cueId` inexistente ou `cueId` duplicado na mesma lista implica zero alteração no show e erro que identifica o índice e o `cueId` que falhou.
 - **FR-007**: `update_cues` MUST rejeitar chamadas ambíguas que misturem `updates` com `cueIds`, `filter` ou `patch` na mesma requisição.
 
 **Execução encadeada em lote (`batch_execute`)**
 
 - **FR-008**: MUST existir a tool `batch_execute` aceitando uma lista ordenada `operations` (até 100 operações por chamada), onde cada item especifica `{ tool, args }`.
-- **FR-009**: `batch_execute` MUST aceitar `stopOnError` (booleano, padrão `true`) e `responseMode` (`"summary"` padrão ou `"full"`).
-- **FR-010**: `batch_execute` MUST suportar o encadeamento das tools de criação, configuração, edição, coreografia, inspeção e diagnóstico do show em uma única requisição.
+- **FR-009**: `batch_execute` MUST aceitar `stopOnError` (booleano, padrão `true`) e `responseMode` (`"summary"` padrão ou `"full"`), que atua como padrão para as operações do lote (prevalecendo o `responseMode` explícito informado em uma etapa individual).
+- **FR-010**: `batch_execute` MUST suportar o encadeamento das ferramentas de domínio do show (criação, configuração, edição, coreografia, inspeção, diagnóstico e mapa de calor), arquivos locais (`open_fw_show`, `save_fw_show`) e catálogo (`get_pyrolab_catalog`) em uma única requisição, recusando antes de qualquer mutação as ferramentas de ponte com o navegador (`sync_to_browser`, `pull_from_browser`, `control_browser_preview`, `get_live_bridge_status`).
 - **FR-011**: `batch_execute` MUST proibir recursão (`batch_execute` chamando `batch_execute`), recusando a chamada antes de qualquer mutação.
-- **FR-012**: O retorno de `batch_execute` MUST informar status geral, quantidade de operações concluídas vs. total e uma lista compacta de resultados indexados por passo (resumo de cada operação ou mensagem de erro exata da operação que falhou).
+- **FR-012**: O retorno de `batch_execute` MUST informar status geral em três estados (`"ok"` se todas concluíram, `"partial"` se pelo menos uma concluiu e pelo menos uma falhou, `"error"` se nenhuma concluiu), quantidade de operações concluídas vs. total e uma lista compacta de resultados indexados por passo (resumo de cada operação ou mensagem de erro exata da operação que falhou).
 
 **Leitura global compacta (`inspect_show`)**
 
 - **FR-013**: `inspect_show` MUST aceitar `format` com valores `"json"` (padrão, mantendo retrocompatibilidade) e `"compact"`.
 - **FR-014**: `inspect_show` MUST aceitar `fields` (lista opcional de nomes de campos de cue) retornando apenas as propriedades solicitadas, rejeitando campos desconhecidos com erro claro.
-- **FR-015**: No modo `"compact"`, os cues MUST ser serializados em formato tabular/colunar (`columns: string[]` + `rows: any[][]`), eliminando a repetição de chaves por objeto, e o limite máximo de `limit` MUST subir para até 2500 cues, permitindo leitura completa de shows extensos em uma única requisição.
+- **FR-015**: No modo `"compact"`, os cues MUST ser serializados em formato tabular/colunar (`columns: string[]` + `rows: any[][]`), eliminando a repetição de chaves por objeto, e o limite máximo de `limit` MUST subir para até 2500 cues (exclusivamente em `"compact"`; `"json"` permanece limitado a 500 cues), permitindo leitura completa de shows extensos em uma única requisição.
 
 **Retrocompatibilidade e documentação**
 
@@ -152,7 +162,7 @@ Clientes MCP já integrados (agentes, scripts, a ponte local) chamam as 20 tools
 
 ### Measurable Outcomes
 
-- **SC-001**: Fluxos típicos de criação de show com 500+ cues usando `responseMode: "summary"` retornam pelo menos 70% menos caracteres/tokens que o formato detalhado atual.
+- **SC-001**: Fluxos típicos de criação de show com 500+ cues usando `responseMode: "summary"` retornam pelo menos 70% menos caracteres JSON serializados (proxy determinístico de tokens) que o formato detalhado atual.
 - **SC-002**: A leitura completa de um show com 1000+ cues via `inspect_show` com `format: "compact"` e `fields` tem payload pelo menos 60% menor que a leitura equivalente no formato JSON atual.
 - **SC-003**: Um agente consegue aplicar atualizações individuais em 500 cues distintos em 1 única requisição via `update_cues(updates)`.
 - **SC-004**: Um agente consegue inicializar e estruturar um show completo (show + camadas + áudios + coreografias iniciais) em 1 única requisição via `batch_execute`.
@@ -167,5 +177,5 @@ Clientes MCP já integrados (agentes, scripts, a ponte local) chamam as 20 tools
 - "ID de referência" no summary significa primeiro e último ID afetado na ordem da chamada (ex.: primeiro/último `cueId` criado ou alterado); tools sem IDs de cue (ex.: `manage_layer`) usam seu identificador natural equivalente.
 - Ferramentas de leitura (`inspect_show`, `get_heatmap`, `inspect`/diagnóstico) dentro de um `batch_execute` retornam no modo solicitado pelo batch (`summary` → versão compacta quando existente, caso contrário o formato atual íntegro).
 - A mudança de contagem de tools (20 → 21 com `batch_execute`) e a atualização das asserções de contagem nos testes são consequência mecânica registrada em FR-017/FR-018.
-- O comportamento exato para `cueId` duplicado dentro de `updates` fica a critério do plano (aplicação sequencial determinística ou recusa); o invariante obrigatório é a atomicidade (FR-006).
+- `cueId` duplicado dentro de `updates` é sempre recusado atomicamente na validação (FR-006).
 - Sem mudanças no formato `.fw`, na camada pura `src/show/` além do necessário para as novas operações, e nenhum impacto no app web 100% client-side — paridade da ponte local `127.0.0.1` preservada por herança do contrato existente.
