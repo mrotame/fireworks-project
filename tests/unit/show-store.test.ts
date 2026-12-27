@@ -2235,3 +2235,67 @@ describe('ShowStore volumePct (feature 021 — T001 / FR-007)', () => {
     expect(store.getProject().settings.volumePct).toBeUndefined(); // voltou ao clássico
   });
 });
+
+describe('ShowStore — preservação dos overrides de subida em paste/duplicação de cue (feature 023 / T032-T033)', () => {
+  it('pasteCuesEnvelope preserva os 3 estados (true/false/undefined) nos dois canais', () => {
+    const store = new ShowStore();
+    const text = serializeCuesToClipboard([
+      makeCue({ id: 'cue-hide-visuals', startTime: 1.0, hideAscentVisuals: true }),
+      makeCue({ id: 'cue-mute-audio', trackId: 'track-2', startTime: 5.0, muteLaunchAudio: false }),
+      makeCue({ id: 'cue-clean', trackId: 'track-3', startTime: 9.0 }),
+    ]);
+    const result = store.pasteCuesEnvelope(text);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    // Ids são regenerados no paste: localizar por ordem (payload ordenado por startTime).
+    const sorted = [...result.cues].sort((a, b) => a.startTime - b.startTime);
+    expect(sorted[0].hideAscentVisuals).toBe(true);
+    expect(sorted[0].muteLaunchAudio).toBeUndefined();
+    expect(sorted[1].muteLaunchAudio).toBe(false); // false explícito sobrevive
+    expect(sorted[1].hideAscentVisuals).toBeUndefined();
+    expect(sorted[2].hideAscentVisuals).toBeUndefined();
+    expect(sorted[2].muteLaunchAudio).toBeUndefined();
+  });
+
+  it('duplicateCue preserva hideAscentVisuals e muteLaunchAudio explícitos', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const cue = store.addCue({
+      trackId: t1,
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 1.0,
+      hideAscentVisuals: true,
+      muteLaunchAudio: false,
+    })!;
+    const dup = store.duplicateCue(cue.id)!;
+    expect(dup.hideAscentVisuals).toBe(true);
+    expect(dup.muteLaunchAudio).toBe(false);
+  });
+
+  it('duplicateCue mantém undefined (herdar) quando o original não tem override', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const cue = store.addCue({
+      trackId: t1,
+      type: 'peony',
+      colorPalette: 'gold',
+      startTime: 1.0,
+    })!;
+    const dup = store.duplicateCue(cue.id)!;
+    expect(dup.hideAscentVisuals).toBeUndefined();
+    expect(dup.muteLaunchAudio).toBeUndefined();
+  });
+
+  it('duplicateCues (batch) preserva os overrides de cada original', () => {
+    const store = new ShowStore();
+    const t1 = store.getProject().tracks[0].id;
+    const a = store.addCue({ trackId: t1, type: 'peony', colorPalette: 'gold', startTime: 1.0, muteLaunchAudio: true })!;
+    const b = store.addCue({ trackId: t1, type: 'ring', colorPalette: 'gold', startTime: 6.0 })!;
+    const created = store.duplicateCues([a.id, b.id]);
+    expect(created[0].muteLaunchAudio).toBe(true);
+    expect(created[0].hideAscentVisuals).toBeUndefined();
+    expect(created[1].muteLaunchAudio).toBeUndefined();
+  });
+});

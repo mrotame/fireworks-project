@@ -159,6 +159,6 @@ Task T011 "SandboxAscentPanel.ts + wiring de sessão"   (após T005/T009)
 
 ## Phase 8: Convergence
 
-- [ ] T032 Repassar `hideAscentVisuals` e `muteLaunchAudio` em `pasteCuesEnvelope` (`src/show/ShowStore.ts`) ao chamar `this.addCue(...)` e adicionar teste em `tests/unit/show-store.test.ts` cobrindo os 3 estados (`true`, `false`, `undefined`) nos dois canais per FR-010 (missing)
-- [ ] T033 Repassar `hideAscentVisuals` e `muteLaunchAudio` em `duplicateCue` (`src/show/ShowStore.ts`) ao chamar `this.addCue(...)` e adicionar teste em `tests/unit/show-store.test.ts` preservando os overrides na duplicação de cue (Ctrl+D / menu contextual) per FR-010 (partial)
+- [X] T032 Repassar `hideAscentVisuals` e `muteLaunchAudio` em `pasteCuesEnvelope` (`src/show/ShowStore.ts`) ao chamar `this.addCue(...)` e adicionar teste em `tests/unit/show-store.test.ts` cobrindo os 3 estados (`true`, `false`, `undefined`) nos dois canais per FR-010 (missing)
+- [X] T033 Repassar `hideAscentVisuals` e `muteLaunchAudio` em `duplicateCue` (`src/show/ShowStore.ts`) ao chamar `this.addCue(...)` e adicionar teste em `tests/unit/show-store.test.ts` preservando os overrides na duplicação de cue (Ctrl+D / menu contextual) per FR-010 (partial)
 - [ ] T034 Medir taxa de quadros do Play Preview com escondimentos ativos vs configuração clássica (queda ≤ 5%) e registrar a evidência em `## Registro de validação` de `specs/023-scoped-rocket-hiding/quickstart.md` per SC-006 (partial)

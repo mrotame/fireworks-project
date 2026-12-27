@@ -2868,6 +2868,9 @@ export class ShowStore {
       swayIntensity: src.swayIntensity,
       // Feature 015 (T025): duplication preserves the manual explosion scale.
       explosionScalePct: src.explosionScalePct,
+      // Feature 023 (T033): duplication preserves the per-cue ascent overrides.
+      hideAscentVisuals: src.hideAscentVisuals,
+      muteLaunchAudio: src.muteLaunchAudio,
     });
   }
 
@@ -3164,6 +3167,9 @@ export class ShowStore {
           swayIntensity: payload.swayIntensity,
           // Feature 015 (T025): pasted cues carry the envelope's scale.
           explosionScalePct: payload.explosionScalePct,
+          // Feature 023 (T032): pasted cues carry the envelope's ascent overrides.
+          hideAscentVisuals: payload.hideAscentVisuals,
+          muteLaunchAudio: payload.muteLaunchAudio,
         });
         if (cue) created.push(cue);
       }
