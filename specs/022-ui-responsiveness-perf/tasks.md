@@ -135,9 +135,9 @@ description: "Task list for Desempenho e Fluidez da Interface do Planejador"
 
 **Purpose**: Limpeza final, redução de custos residuais de CSS e validação completa contra todos os critérios da spec.
 
-- [ ] T025 [P] Revisar e simplificar declarações `backdrop-filter` redundantes em `src/style.css` nos painéis que deixaram de se sobrepor ao canvas animado no modo `builder`, preservando integralmente a estética escura atual (FR-009, FR-011)
-- [ ] T026 Executar validação automatizada completa: `npm test`, `npm run build` e `npm run typecheck:mcp` (SC-006)
-- [ ] T027 Executar verificação manual/browser dos cenários V1–V6 de [quickstart.md](quickstart.md) (seleção, scrub, contagem de `.tl-tick`, autosave com áudio, layout de 3 regiões, drag-and-drop no céu, `Play Show` e cenário "Praia à Noite")
+- [X] T025 [P] Revisar e simplificar declarações `backdrop-filter` redundantes em `src/style.css` nos painéis que deixaram de se sobrepor ao canvas animado no modo `builder`, preservando integralmente a estética escura atual (FR-009, FR-011)
+- [X] T026 Executar validação automatizada completa: `npm test`, `npm run build` e `npm run typecheck:mcp` (SC-006)
+- [X] T027 Executar verificação manual/browser dos cenários V1–V6 de [quickstart.md](quickstart.md) (seleção, scrub, contagem de `.tl-tick`, autosave com áudio, layout de 3 regiões, drag-and-drop no céu, `Play Show` e cenário "Praia à Noite")
 
 ---
 
