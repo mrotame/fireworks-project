@@ -2976,3 +2976,123 @@ describe('Feature 024 US3: update_cues modo updates heterogêneo e atômico', ()
     expect(text).toContain('500');
   });
 });
+
+describe('Feature 024 US4: inspect_show format compact + projeção fields', () => {
+  let client: Client;
+  let serverClose: () => Promise<void>;
+
+  beforeEach(async () => {
+    const session = new McpShowSession();
+    const bridge = new LiveBridgeServer(session, { preferredPort: 0, ackTimeoutMs: 1500 });
+    const ctx = createPyroLabMcpServer({ session, liveBridge: bridge });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    client = new Client({ name: 'feature-024-us4', version: '1.0.0' });
+    await Promise.all([ctx.server.connect(serverTransport), client.connect(clientTransport)]);
+    serverClose = async () => {
+      await bridge.close();
+      await client.close();
+      await ctx.server.close();
+    };
+  });
+
+  afterEach(async () => {
+    await serverClose();
+  });
+
+  function call(name: string, args: Record<string, unknown>) {
+    return client.callTool({ name, arguments: args });
+  }
+
+  async function seedThousandCues(): Promise<void> {
+    await call('create_show', { title: 'Compacto', durationSec: 3600 });
+    // 2 lotes de 500 + 1 de 50 = 1050 cues
+    for (let batch = 0; batch < 3; batch++) {
+      const n = batch < 2 ? 500 : 50;
+      await call('add_cues', {
+        cues: Array.from({ length: n }, (_, i) => ({
+          type: 'peony',
+          colorPalette: 'gold',
+          startTime: (batch * 500 + i) * 3 + 1,
+        })),
+      });
+    }
+  }
+
+  it('show com 1000+ cues lido em 1 requisição via format compact + fields (SC-002 ≥60%)', async () => {
+    await seedThousandCues();
+
+    const compact = parseToolJson(
+      await call('inspect_show', { includeCues: true, limit: 2500, format: 'compact', fields: ['id', 'type', 'burstTime'] })
+    );
+    const table = compact.cues as { columns: string[]; rows: unknown[][] };
+    expect(table.columns).toEqual(['id', 'type', 'burstTime']);
+    expect(table.rows).toHaveLength(1050);
+
+    const jsonRes = await call('inspect_show', { includeCues: true, limit: 500 });
+    // comparação de payload: compact completo vs json no mesmo escopo exigiria 2 chamadas;
+    // SC-002 mede compact (1 req) vs o JSON integral equivalente — medimos por cue.
+    const compactText = JSON.stringify(compact);
+    const jsonOneCue = parseToolJson(
+      await call('inspect_show', { includeCues: true, limit: 1 })
+    );
+    const perCueJson = JSON.stringify((jsonOneCue.cues as unknown[])[0]).length;
+    const perCueCompact = compactText.length / table.rows.length;
+    // colunas canônicas teriam payload maior; com projeção de 3 campos deve ser ≥60% menor
+    expect(perCueCompact).toBeLessThan(perCueJson * 0.4);
+  });
+
+  it('limit > 2500 recusado só em compact; json mantém teto 500', async () => {
+    await seedThousandCues();
+    const tooBig = await call('inspect_show', { includeCues: true, limit: 2501, format: 'compact' });
+    expect(tooBig.isError).toBe(true);
+    const text = (tooBig.content as Array<{ text?: string }>)[0].text!;
+    expect(text).toContain('2500');
+
+    // json com limit 600 mantém o teto antigo (sem erro — clamp para 500)
+    const jsonRes = await call('inspect_show', { includeCues: true, limit: 600 });
+    expect(jsonRes.isError).toBeFalsy();
+    const parsed = parseToolJson(jsonRes);
+    expect((parsed.cues as unknown[]).length).toBe(500);
+  });
+
+  it('fields com campo desconhecido → erro citando o campo sem serializar nada', async () => {
+    await seedThousandCues();
+    const res = await call('inspect_show', { includeCues: true, fields: ['id', 'corFantasma'] });
+    expect(res.isError).toBe(true);
+    const text = (res.content as Array<{ text?: string }>)[0].text!;
+    expect(text).toContain('corFantasma');
+  });
+
+  it('fields em format json filtra propriedades por cue', async () => {
+    await seedThousandCues();
+    const parsed = parseToolJson(
+      await call('inspect_show', { includeCues: true, limit: 5, fields: ['id', 'type'] })
+    );
+    const cues = parsed.cues as Array<Record<string, unknown>>;
+    expect(cues.length).toBe(5);
+    for (const c of cues) {
+      expect(Object.keys(c).sort()).toEqual(['id', 'type']);
+    }
+  });
+
+  it('includeCues false omite columns/rows', async () => {
+    await seedThousandCues();
+    const parsed = parseToolJson(
+      await call('inspect_show', { includeCues: false, format: 'compact', fields: ['id'] })
+    );
+    expect(parsed.cues).toBeUndefined();
+  });
+
+  it('chamada legada (sem format/fields) permanece idêntica à atual', async () => {
+    await seedThousandCues();
+    const legacy = parseToolJson(await call('inspect_show', { includeCues: true, limit: 3 }));
+    expect(Array.isArray(legacy.cues)).toBe(true);
+    const first = (legacy.cues as Array<Record<string, unknown>>)[0];
+    // formato integral atual: chaves completas de InspectedCueDetail
+    expect(first.id).toBeTruthy();
+    expect(first.type).toBe('peony');
+    expect(typeof first.seed).toBe('number');
+    expect(first.ascent).toBeDefined();
+    expect(legacy.columns).toBeUndefined();
+  });
+});
