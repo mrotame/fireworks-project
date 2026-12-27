@@ -2695,3 +2695,172 @@ describe('Feature 024: responseMode summary/full nas escritas, limites e batch_e
     expect((composedFull.result as { cueCount: number }).cueCount).toBe(3);
   });
 });
+
+describe('Feature 024 US2: batch_execute', () => {
+  let client: Client;
+  let serverClose: () => Promise<void>;
+
+  beforeEach(async () => {
+    const session = new McpShowSession();
+    const bridge = new LiveBridgeServer(session, { preferredPort: 0, ackTimeoutMs: 1500 });
+    const ctx = createPyroLabMcpServer({ session, liveBridge: bridge });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    client = new Client({ name: 'feature-024-us2', version: '1.0.0' });
+    await Promise.all([
+      ctx.server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    serverClose = async () => {
+      await bridge.close();
+      await client.close();
+      await ctx.server.close();
+    };
+  });
+
+  afterEach(async () => {
+    await serverClose();
+  });
+
+  function call(name: string, args: Record<string, unknown>) {
+    return client.callTool({ name, arguments: args });
+  }
+
+  it('executa create_show + manage_layer + compose_choreography em uma requisição com status ok', async () => {
+    const res = parseToolJson(
+      await call('batch_execute', {
+        operations: [
+          { tool: 'create_show', args: { title: 'Batch US2', durationSec: 60 } },
+          { tool: 'manage_layer', args: { action: 'create', name: 'Ato 1' } },
+          {
+            tool: 'compose_choreography',
+            args: {
+              layerName: 'Ato 1',
+              pattern: 'salvo',
+              count: 3,
+              timeSec: 5,
+              types: ['peony'],
+              colors: ['gold'],
+            },
+          },
+        ],
+      })
+    );
+    expect(res.status).toBe('ok');
+    expect(res.completedCount).toBe(3);
+    expect(res.totalCount).toBe(3);
+    const results = res.results as Array<Record<string, unknown>>;
+    expect(results.map((r) => r.index)).toEqual([0, 1, 2]);
+    expect(results.every((r) => r.ok === true)).toBe(true);
+    // resultado do passo é o summary da tool (compose_choreography)
+    expect((results[2].result as { tool: string }).tool).toBe('compose_choreography');
+
+    // show idêntico ao passo a passo: inspeção reflete as 3 cues
+    const inspected = parseToolJson(await call('inspect_show', {}));
+    expect(inspected.totalCues).toBe(3);
+  });
+
+  it('stopOnError padrão true para no primeiro erro mantendo anteriores aplicadas e índice+mensagem exatos', async () => {
+    await call('batch_execute', {
+      operations: [{ tool: 'create_show', args: { title: 'Batch Parcial', durationSec: 30 } }],
+    });
+    const res = parseToolJson(
+      await call('batch_execute', {
+        operations: [
+          { tool: 'manage_layer', args: { action: 'create', name: 'Ok' } },
+          { tool: 'duplicate_layer', args: { layerId: 'layer-inexistente' } },
+          { tool: 'manage_layer', args: { action: 'create', name: 'Nunca' } },
+        ],
+      })
+    );
+    expect(res.status).toBe('partial'); // 1 concluiu + 1 falhou
+    expect(res.completedCount).toBe(1);
+    expect(res.totalCount).toBe(3);
+    const results = res.results as Array<Record<string, unknown>>;
+    expect(results).toHaveLength(2); // para no índice falho (0 ok + 1 erro)
+    expect(results[1].ok).toBe(false);
+    const err = results[1].error as { code: string; message: string };
+    expect(err.code).toBeTruthy();
+    expect(err.message.length).toBeGreaterThan(0);
+    // anteriores aplicadas; posteriores NÃO executam
+    const inspected = parseToolJson(await call('inspect_show', {}));
+    const names = (inspected.layers as Array<{ name: string }>).map((l) => l.name);
+    expect(names).toContain('Ok');
+    expect(names).not.toContain('Nunca');
+  });
+
+  it('stopOnError false executa todos e marca falhas (status error quando nenhuma conclui)', async () => {
+    const res = parseToolJson(
+      await call('batch_execute', {
+        stopOnError: false,
+        operations: [
+          { tool: 'duplicate_layer', args: { layerId: 'layer-x' } },
+          { tool: 'manage_track', args: { action: 'remove', trackId: 'track-y' } },
+        ],
+      })
+    );
+    expect(res.status).toBe('error');
+    expect(res.completedCount).toBe(0);
+    expect(res.totalCount).toBe(2);
+    const results = res.results as Array<Record<string, unknown>>;
+    expect(results.every((r) => r.ok === false)).toBe(true);
+  });
+
+  it('recusa lista vazia e >100 operações citando o limite', async () => {
+    const empty = await call('batch_execute', { operations: [] });
+    expect(empty.isError).toBe(true);
+    const emptyText = (empty.content as Array<{ text?: string }>)[0].text!;
+    expect(emptyText).toBeTruthy();
+
+    const ops = Array.from({ length: 101 }, () => ({ tool: 'get_pyrolab_catalog', args: {} }));
+    const tooMany = await call('batch_execute', { operations: ops });
+    expect(tooMany.isError).toBe(true);
+    const text = (tooMany.content as Array<{ text?: string }>)[0].text!;
+    expect(text).toContain('100');
+  });
+
+  it('recusa batch_execute aninhado e ferramentas de ponte antes de qualquer mutação', async () => {
+    const nested = await call('batch_execute', {
+      operations: [{ tool: 'batch_execute', args: { operations: [] } }],
+    });
+    expect(nested.isError).toBe(true);
+    const nestedText = (nested.content as Array<{ text?: string }>)[0].text!;
+    expect(nestedText).toContain('batch_execute');
+
+    for (const bridgeTool of ['sync_to_browser', 'pull_from_browser', 'control_browser_preview', 'get_live_bridge_status']) {
+      const res = await call('batch_execute', {
+        operations: [{ tool: bridgeTool, args: {} }],
+      });
+      expect(res.isError, bridgeTool).toBe(true);
+    }
+
+    // Nenhuma mutação ocorreu: show segue vazio
+    const inspected = parseToolJson(await call('inspect_show', {}));
+    expect(inspected.totalCues).toBe(0);
+  });
+
+  it('responseMode explícito do passo prevalece sobre o do lote', async () => {
+    await call('batch_execute', {
+      operations: [{ tool: 'create_show', args: { title: 'Batch Mode', durationSec: 30 } }],
+    });
+    const res = parseToolJson(
+      await call('batch_execute', {
+        responseMode: 'summary',
+        operations: [
+          {
+            tool: 'add_cues',
+            args: { cues: [{ type: 'peony', startTime: 1 }], responseMode: 'full' },
+          },
+          { tool: 'add_cues', args: { cues: [{ type: 'ring', startTime: 3 }] } },
+        ],
+      })
+    );
+    expect(res.status).toBe('ok');
+    const results = res.results as Array<Record<string, unknown>>;
+    // passo com responseMode explícito full => payload integral (createdCount)
+    expect((results[0].result as { createdCount: number }).createdCount).toBe(1);
+    expect((results[0].result as { ok?: boolean }).ok).toBeUndefined();
+    // passo sem responseMode explícito => herda summary do lote
+    expect((results[1].result as { tool: string }).tool).toBe('add_cues');
+    expect((results[1].result as { affectedCount: number }).affectedCount).toBe(1);
+  });
+});
