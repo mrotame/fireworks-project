@@ -54,6 +54,12 @@ PATH="$HOME/.local/node/bin:$PATH" npm run build:mcp
 PATH="$HOME/.local/node/bin:$PATH" npm run preview
 ```
 
+## Deploy (GitHub Pages)
+
+- **URL pública:** https://mrotame.github.io/fireworks-project/ (repo público; Settings → Pages → Source = "GitHub Actions").
+- **Workflow:** `.github/workflows/deploy-pages.yml` — dispara em `push` na `main` (+ `workflow_dispatch` manual), roda `npm test` como gate, builda e publica via `upload-pages-artifact` + `deploy-pages`; política latest-wins (`concurrency` com `cancel-in-progress`). Nenhuma outra branch/PR dispara pipeline.
+- **Validação ponta a ponta:** `specs/025-github-pages-deploy/quickstart.md` (cenários 1–6).
+
 ## Estrutura de Pastas
 
 | Caminho | Responsabilidade |
