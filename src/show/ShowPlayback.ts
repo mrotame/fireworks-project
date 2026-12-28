@@ -22,6 +22,16 @@ export interface ShowPlaybackCallbacks {
 }
 
 export const LOOP_CLEAR_DELAY_SEC = 3.0;
+export const MIN_FIREWORK_SYNC_OFFSET_MS = -5000;
+export const MAX_FIREWORK_SYNC_OFFSET_MS = 5000;
+
+export function clampFireworkSyncOffsetMs(offsetMs: number): number {
+  if (!Number.isFinite(offsetMs)) return 0;
+  return Math.max(
+    MIN_FIREWORK_SYNC_OFFSET_MS,
+    Math.min(MAX_FIREWORK_SYNC_OFFSET_MS, Math.round(offsetMs))
+  );
+}
 
 export function getVisibleShowCues(project: ShowProject): ShowCue[] {
   const visibleLayerIds = new Set(
@@ -149,6 +159,8 @@ export class ShowPlayback {
   private activeAudioIds = new Set<string>();
   private nextCueIndex = 0;
   private currentTimeSec = 0;
+  /** Live firework-vs-music sync offset in seconds ([-5, +5]): positive delays fireworks, negative advances them. */
+  private fireworkOffsetSec = 0;
   private previewOriginSec = 0;
   private durationSec = 30;
   private effectiveEndSec = 30;
@@ -175,6 +187,45 @@ export class ShowPlayback {
 
   public getCurrentTime(): number {
     return this.currentTimeSec;
+  }
+
+  public getFireworkOffsetMs(): number {
+    return Math.round(this.fireworkOffsetSec * 1000);
+  }
+
+  public getFireworkOffsetSec(): number {
+    return this.fireworkOffsetSec;
+  }
+
+  /** Effective firework timeline instant (`currentTimeSec - fireworkOffsetSec`). */
+  public getFireworkTimeSec(): number {
+    return this.currentTimeSec - this.fireworkOffsetSec;
+  }
+
+  /**
+   * Adjusts live firework synchronization offset in milliseconds (`[-5000, +5000]`):
+   * positive delays fireworks relative to music, negative advances them.
+   * Re-aligns `nextCueIndex` silently without touching music playback or wall clock.
+   * Returns the resulting firework timeline time in seconds.
+   */
+  public setFireworkOffsetMs(offsetMs: number): number {
+    const clampedMs = clampFireworkSyncOffsetMs(offsetMs);
+    this.fireworkOffsetSec = clampedMs / 1000;
+    const cueTime = this.getFireworkTimeSec();
+    this.realignNextCueIndex(cueTime, true);
+    return cueTime;
+  }
+
+  private realignNextCueIndex(cueTime: number, inclusive: boolean): void {
+    this.nextCueIndex = 0;
+    while (
+      this.nextCueIndex < this.sortedCues.length &&
+      (inclusive
+        ? this.sortedCues[this.nextCueIndex].startTime <= cueTime + 1e-6
+        : this.sortedCues[this.nextCueIndex].startTime < cueTime - 1e-6)
+    ) {
+      this.nextCueIndex++;
+    }
   }
 
   public isRunning(): boolean {
@@ -265,19 +316,14 @@ export class ShowPlayback {
     this.loopShow = false;
     this.previewOriginSec = effectiveStart;
     this.currentTimeSec = effectiveStart;
+    this.fireworkOffsetSec = 0;
     this.clearDelaySec = 0;
     this.pausedFromState = null;
     this.sortedCues = activeCues;
     this.sortedAudioCues = activeAudio;
     this.effectiveEndSec = this.computeEffectiveEndFromState();
     this.activeAudioIds.clear();
-    this.nextCueIndex = 0;
-    while (
-      this.nextCueIndex < this.sortedCues.length &&
-      this.sortedCues[this.nextCueIndex].startTime < effectiveStart - 1e-6
-    ) {
-      this.nextCueIndex++;
-    }
+    this.realignNextCueIndex(this.getFireworkTimeSec(), false);
 
     this.releaseWallClock();
     this.setState('playing');
@@ -303,7 +349,7 @@ export class ShowPlayback {
     this.sortedAudioCues = activeAudio;
     this.effectiveEndSec = this.computeEffectiveEndFromState();
     this.activeAudioIds.clear();
-    this.nextCueIndex = 0;
+    this.realignNextCueIndex(this.getFireworkTimeSec(), false);
 
     this.releaseWallClock();
     this.setState('playing');
@@ -343,13 +389,7 @@ export class ShowPlayback {
       this.sortedCues = this.prepareSortedCues(project);
       this.sortedAudioCues = getVisibleAudioCues(project);
       this.effectiveEndSec = this.computeEffectiveEndFromState();
-      this.nextCueIndex = 0;
-      while (
-        this.nextCueIndex < this.sortedCues.length &&
-        this.sortedCues[this.nextCueIndex].startTime <= this.currentTimeSec + 1e-6
-      ) {
-        this.nextCueIndex++;
-      }
+      this.realignNextCueIndex(this.getFireworkTimeSec(), true);
     }
     this.releaseWallClock();
     if (this.mode === 'play-show') {
@@ -377,13 +417,7 @@ export class ShowPlayback {
     const total = this.totalDurationFromState();
     const clamped = Math.max(0, Math.min(Number.isFinite(timeSec) ? timeSec : 0, total));
     this.currentTimeSec = clamped;
-    this.nextCueIndex = 0;
-    while (
-      this.nextCueIndex < this.sortedCues.length &&
-      this.sortedCues[this.nextCueIndex].startTime <= clamped + 1e-6
-    ) {
-      this.nextCueIndex++;
-    }
+    this.realignNextCueIndex(this.getFireworkTimeSec(), true);
     this.releaseWallClock();
     this.stopAllAudioBlocks();
     if (this.state === 'playing') {
@@ -402,7 +436,7 @@ export class ShowPlayback {
     if (this.mode !== 'play-show' || this.state !== 'finished-dark') return;
     this.pausedFromState = null;
     this.currentTimeSec = 0;
-    this.nextCueIndex = 0;
+    this.realignNextCueIndex(this.getFireworkTimeSec(), false);
     this.clearDelaySec = 0;
     this.activeAudioIds.clear();
     this.releaseWallClock();
@@ -436,13 +470,7 @@ export class ShowPlayback {
     }
     const clamped = Math.max(0, Math.min(timeSec, this.effectiveEndSec));
     this.currentTimeSec = clamped;
-    this.nextCueIndex = 0;
-    while (
-      this.nextCueIndex < this.sortedCues.length &&
-      this.sortedCues[this.nextCueIndex].startTime <= clamped + 1e-6
-    ) {
-      this.nextCueIndex++;
-    }
+    this.realignNextCueIndex(this.getFireworkTimeSec(), true);
     this.releaseWallClock();
     this.stopAllAudioBlocks();
     if (this.state === 'playing') {
@@ -466,9 +494,10 @@ export class ShowPlayback {
   }
 
   private fireDueCues(): void {
+    const cueTime = this.getFireworkTimeSec();
     while (
       this.nextCueIndex < this.sortedCues.length &&
-      this.sortedCues[this.nextCueIndex].startTime <= this.currentTimeSec + 1e-6
+      this.sortedCues[this.nextCueIndex].startTime <= cueTime + 1e-6
     ) {
       const cue = this.sortedCues[this.nextCueIndex++];
       this.callbacks.onFireCue(cue);
@@ -540,7 +569,7 @@ export class ShowPlayback {
       if (this.clearDelaySec >= LOOP_CLEAR_DELAY_SEC - 1e-6) {
         this.clearDelaySec = 0;
         this.currentTimeSec = 0;
-        this.nextCueIndex = 0;
+        this.realignNextCueIndex(this.getFireworkTimeSec(), false);
         this.activeAudioIds.clear();
         this.releaseWallClock();
         this.setState('playing');

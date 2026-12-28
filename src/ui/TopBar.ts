@@ -1,5 +1,11 @@
 import { PlaybackState, ScenarioId, ShowProject } from '../show/ShowTypes';
 import {
+  HEATMAP_DEFAULT_AREA_PCT,
+  HEATMAP_DEFAULT_SENSITIVITY_PCT,
+  HEATMAP_MAX_PCT,
+  HEATMAP_MIN_PCT,
+} from '../show/BurstHeatmap';
+import {
   DEFAULT_SCENARIO_ID,
   SCENARIO_CATALOG,
   getScenarioDefinition,
@@ -25,6 +31,8 @@ export interface TopBarCallbacks {
   onHeatmapEnabledChange(active: boolean): void;
   onHeatmapViewChange(view: 'front' | 'top'): void;
   onHeatmapScopeChange(includeHiddenLayers: boolean): void;
+  onHeatmapSensitivityChange(pct: number): void;
+  onHeatmapAreaChange(pct: number): void;
   onEnterSandbox(): void;
   onReturnToBuilder(): void;
   onNewShow(): void;
@@ -94,6 +102,10 @@ export class TopBar {
   private heatmapEnableButtons: HTMLButtonElement[] = [];
   private heatmapViewButtons: HTMLButtonElement[] = [];
   private heatmapScopeButtons: HTMLButtonElement[] = [];
+  private heatmapSensitivityInput!: HTMLInputElement;
+  private heatmapSensitivityReadout!: HTMLSpanElement;
+  private heatmapAreaInput!: HTMLInputElement;
+  private heatmapAreaReadout!: HTMLSpanElement;
   private heatmapEnabled = false;
   private heatmapPanelOpen = false;
 
@@ -370,6 +382,34 @@ export class TopBar {
                 <button type="button" class="tb-seg-btn" data-heatmap-scope="all" aria-pressed="false">Todas as camadas</button>
               </div>
             </div>
+            <div class="heatmap-panel-row heatmap-panel-slider-row">
+              <label class="heatmap-panel-label" for="tb-heatmap-sensitivity" title="Duplo clique para restaurar padrão (${HEATMAP_DEFAULT_SENSITIVITY_PCT}%)">Sensibilidade</label>
+              <input
+                id="tb-heatmap-sensitivity"
+                class="heatmap-slider"
+                type="range"
+                min="${HEATMAP_MIN_PCT}"
+                max="${HEATMAP_MAX_PCT}"
+                step="1"
+                value="${HEATMAP_DEFAULT_SENSITIVITY_PCT}"
+                aria-label="Sensibilidade do mapa de calor"
+              />
+              <span id="tb-heatmap-sensitivity-readout" class="heatmap-slider-readout">${HEATMAP_DEFAULT_SENSITIVITY_PCT}%</span>
+            </div>
+            <div class="heatmap-panel-row heatmap-panel-slider-row">
+              <label class="heatmap-panel-label" for="tb-heatmap-area" title="Duplo clique para restaurar padrão (${HEATMAP_DEFAULT_AREA_PCT}% — tamanho atual em relação à explosão)">Área</label>
+              <input
+                id="tb-heatmap-area"
+                class="heatmap-slider"
+                type="range"
+                min="${HEATMAP_MIN_PCT}"
+                max="${HEATMAP_MAX_PCT}"
+                step="1"
+                value="${HEATMAP_DEFAULT_AREA_PCT}"
+                aria-label="Área do mapa de calor"
+              />
+              <span id="tb-heatmap-area-readout" class="heatmap-slider-readout">${HEATMAP_DEFAULT_AREA_PCT}%</span>
+            </div>
           </div>
         </div>
       </div>
@@ -573,6 +613,16 @@ export class TopBar {
     this.heatmapScopeButtons = Array.from(
       this.heatmapPanel.querySelectorAll<HTMLButtonElement>('[data-heatmap-scope]')
     );
+    this.heatmapSensitivityInput = document.getElementById(
+      'tb-heatmap-sensitivity'
+    ) as HTMLInputElement;
+    this.heatmapSensitivityReadout = document.getElementById(
+      'tb-heatmap-sensitivity-readout'
+    ) as HTMLSpanElement;
+    this.heatmapAreaInput = document.getElementById('tb-heatmap-area') as HTMLInputElement;
+    this.heatmapAreaReadout = document.getElementById(
+      'tb-heatmap-area-readout'
+    ) as HTMLSpanElement;
 
     this.fileMenuBtn = document.getElementById('tb-file-btn') as HTMLButtonElement;
     this.fileMenu = document.getElementById('file-menu') as HTMLDivElement;
@@ -788,6 +838,28 @@ export class TopBar {
         this.callbacks.onHeatmapScopeChange(all);
       });
     }
+
+    this.heatmapSensitivityInput.addEventListener('input', () => {
+      const pct = Number(this.heatmapSensitivityInput.value);
+      this.syncHeatmapSensitivity(pct);
+      this.callbacks.onHeatmapSensitivityChange(pct);
+    });
+    const sensLabel = this.heatmapPanel.querySelector('label[for="tb-heatmap-sensitivity"]');
+    sensLabel?.addEventListener('dblclick', () => {
+      this.syncHeatmapSensitivity(HEATMAP_DEFAULT_SENSITIVITY_PCT);
+      this.callbacks.onHeatmapSensitivityChange(HEATMAP_DEFAULT_SENSITIVITY_PCT);
+    });
+
+    this.heatmapAreaInput.addEventListener('input', () => {
+      const pct = Number(this.heatmapAreaInput.value);
+      this.syncHeatmapArea(pct);
+      this.callbacks.onHeatmapAreaChange(pct);
+    });
+    const areaLabel = this.heatmapPanel.querySelector('label[for="tb-heatmap-area"]');
+    areaLabel?.addEventListener('dblclick', () => {
+      this.syncHeatmapArea(HEATMAP_DEFAULT_AREA_PCT);
+      this.callbacks.onHeatmapAreaChange(HEATMAP_DEFAULT_AREA_PCT);
+    });
 
     this.fileMenuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1107,6 +1179,18 @@ export class TopBar {
       btn.classList.toggle('active', selected);
       btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
     }
+  }
+
+  public syncHeatmapSensitivity(pct: number): void {
+    const clamped = Math.max(HEATMAP_MIN_PCT, Math.min(HEATMAP_MAX_PCT, Math.round(pct)));
+    this.heatmapSensitivityInput.value = String(clamped);
+    this.heatmapSensitivityReadout.textContent = `${clamped}%`;
+  }
+
+  public syncHeatmapArea(pct: number): void {
+    const clamped = Math.max(HEATMAP_MIN_PCT, Math.min(HEATMAP_MAX_PCT, Math.round(pct)));
+    this.heatmapAreaInput.value = String(clamped);
+    this.heatmapAreaReadout.textContent = `${clamped}%`;
   }
 
   public setMcpPopoverOpen(open: boolean): void {

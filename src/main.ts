@@ -2,7 +2,14 @@ import { ACOUSTIC_MAX_DELAY, FireworkAudio } from './audio/FireworkAudio';
 import { MusicPlayer } from './audio/MusicPlayer';
 import { PlayShowBar } from './ui/PlayShowBar';
 import { FIXED_SIM_DT, FireworkEngine } from './engine/FireworkEngine';
-import { computeBurstHeatmap, HEATMAP_GRID_H, HEATMAP_GRID_W } from './show/BurstHeatmap';
+import {
+  computeBurstHeatmap,
+  heatmapAreaPctToRadius,
+  HEATMAP_DEFAULT_AREA_PCT,
+  HEATMAP_DEFAULT_SENSITIVITY_PCT,
+  HEATMAP_GRID_H,
+  HEATMAP_GRID_W,
+} from './show/BurstHeatmap';
 import type { HeatmapScope } from './show/BurstHeatmap';
 import { SceneRenderer } from './engine/SceneRenderer';
 import { FULL_SPECTRUM_COLORS } from './engine/presets';
@@ -150,6 +157,12 @@ function ensurePlayShowBar(): void {
     scrubEnd: () => handlePlayShowScrubEnd(),
     toggleMute: () => handlePlayShowToggleMute(),
     setVolumePct: (pct: number, commit: boolean) => applyPlayShowVolume(pct, commit),
+    ...(import.meta.env.DEV
+      ? {
+          setSyncOffsetMs: (offsetMs: number, commit: boolean) =>
+            handlePlayShowSyncOffset(offsetMs, commit),
+        }
+      : {}),
   });
   playShowBar.mount(document.body);
 }
@@ -539,7 +552,17 @@ let lastY = 0;
 let holdTimer: number | null = null;
 let currentTimelineHeightPx: number = SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX;
 let simAccumulator = 0;
+let lastTime = performance.now();
 let previewOverrideCueId: string | null = null;
+
+/** Anchors playback wall-clock + frame timer synchronously at the exact instant
+ * audio starts/resumes/seeks so fullscreen transitions or heavy seeks never
+ * introduce a constant offset between music and fireworks. */
+function anchorPlaybackClockNow(): void {
+  const now = performance.now();
+  lastTime = now;
+  playback.syncToWallTime(now);
+}
 
 interface WritableFileHandleLike {
   name?: string;
@@ -771,7 +794,7 @@ const playback = new ShowPlayback({
   onLoopRestart: () => {
     simAccumulator = 0;
     musicPlayer.stopAllBlocks();
-    engine.reset(0);
+    rebuildPlayShowSky(store.getProject(), playback.getFireworkTimeSec());
   },
 });
 
@@ -925,6 +948,7 @@ const timeline = new TimelineView({
     // are gone.
     if (playback.getMode() === 'preview') {
       playback.seekPreview(timeSec, project);
+      anchorPlaybackClockNow();
     }
     store.updateView({ playheadSec: timeSec });
     // Edge: scrubbing onto the SAME second emits nothing — refresh the sky
@@ -1307,6 +1331,8 @@ const heatmapState = {
   enabled: false,
   view: 'front' as 'front' | 'top',
   includeHiddenLayers: false,
+  sensitivityPct: HEATMAP_DEFAULT_SENSITIVITY_PCT,
+  areaPct: HEATMAP_DEFAULT_AREA_PCT,
 };
 const heatmapBuffer = new Float32Array(HEATMAP_GRID_W * HEATMAP_GRID_H);
 // Feature 022 / US5 (T021): the heatmap front canvas tracks the STAGE region
@@ -1322,6 +1348,7 @@ function heatmapScopeFromProject(project: ShowProject): HeatmapScope {
     includeHiddenLayers: heatmapState.includeHiddenLayers,
     // Selection has priority and ignores layer visibility (US2#3); empty => global.
     cueIds: selected.length > 0 ? selected : undefined,
+    splatRadius: heatmapAreaPctToRadius(heatmapState.areaPct),
   };
 }
 
@@ -1466,6 +1493,25 @@ const settingsModal = new SettingsModal({
       enabled ? 'silenciar áudio de subida' : 'reativar áudio de subida'
     );
     store.updateSettings({ muteLaunchAudio: enabled });
+  },
+  getLightStackGain: () => sceneRenderer.getLightStackGain(),
+  onChangeLightStackGain: (gain) => {
+    const pct = Math.round(Math.max(0, Math.min(1, gain)) * 100);
+    sceneRenderer.setLightStackGain(pct / 100);
+    const current = store.getProject().settings.lightStackPct ?? 75;
+    if (current === pct) return;
+    store.updateSettings({ lightStackPct: pct });
+  },
+  onPreviewVisualGrade: (rocket, firework) => {
+    if (appMode !== 'sandbox') {
+      sceneRenderer.setVisualColorAdjust(rocket, firework);
+    }
+  },
+  onChangeVisualGrade: (rocket, firework) => {
+    if (appMode !== 'sandbox') {
+      sceneRenderer.setVisualColorAdjust(rocket, firework);
+    }
+    store.updateSettings({ rocketGrade: rocket, fireworkGrade: firework });
   },
   // Feature 023 (T012): per-layer ascent overrides via setLayerAscent — one undo
   // entry per real change; null returns the layer to "herdar do projeto".
@@ -1948,7 +1994,11 @@ function setAppMode(next: AppMode): void {
     sceneRenderer.setVisualColorAdjust(grade.rocket, grade.firework);
   } else {
     sandboxVisualPanel.close();
-    sceneRenderer.resetVisualColorAdjust();
+    const s = store.getProject().settings;
+    sceneRenderer.setVisualColorAdjust(
+      s.rocketGrade ?? { brightnessPct: 35, contrastPct: 60, saturationPct: 40 },
+      s.fireworkGrade ?? { brightnessPct: 120, contrastPct: 40, saturationPct: 120 }
+    );
   }
   if (next === 'play-show') {
     cameraController.setActive(false);
@@ -2015,6 +2065,7 @@ function handlePlayPreviewToggle(): void {
       resolveAscentForProject
     );
     playback.resume(project);
+    anchorPlaybackClockNow();
     return;
   }
 
@@ -2044,6 +2095,9 @@ function handlePlayPreviewToggle(): void {
   }
 
   const started = playback.startPreview(project, startAt);
+  if (started) {
+    anchorPlaybackClockNow();
+  }
   if (!started) {
     toast.showToast(
       'Todos os elementos (fogos e músicas) estão em camadas desativadas. Ative o ícone de olho de pelo menos uma camada.',
@@ -2093,12 +2147,14 @@ function startPlayShow(): void {
 
   preShowPlayheadSec = project.view.playheadSec;
   playback.stop();
+  playback.setFireworkOffsetMs(0);
   engine.reset();
   musicPlayer.stopPreview(); // FR-018: guided playback cancels isolated audition.
   audio.unlock();
   toast.setEscConfirmationVisible(false);
   escGuard.activate();
   ensurePlayShowBar(); // Feature 021 / T006: transport bar revealed on entry.
+  playShowBar?.syncOffset(0);
   setAppMode('play-show');
 
   if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
@@ -2108,6 +2164,7 @@ function startPlayShow(): void {
   }
 
   playback.startPlayShow(project);
+  anchorPlaybackClockNow();
 }
 
 function exitPlayShow(): void {
@@ -2115,6 +2172,7 @@ function exitPlayShow(): void {
   escGuard.deactivate();
   toast.setEscConfirmationVisible(false);
   playback.stop();
+  playback.setFireworkOffsetMs(0);
   engine.reset();
   disposePlayShowBar(); // Feature 021 / T006: bar is play-show-only.
   setAppMode('builder');
@@ -2156,19 +2214,50 @@ function handlePlayShowEscape(): void {
 // freeze lives in onStateChange (R3); finished-dark restart clears the sky.
 // ---------------------------------------------------------------------------
 
+/** Rebuilds the Play Show sky deterministically at the effective firework time. */
+function rebuildPlayShowSky(project: ShowProject, cueTimeSec: number): void {
+  if (cueTimeSec <= 0) {
+    engine.reset(0);
+    return;
+  }
+  engine.seekShowToTime(
+    getVisibleShowCues(project),
+    cueTimeSec,
+    true,
+    resolveCueDepthForProject,
+    resolveAscentForProject
+  );
+}
+
+let lastLiveSyncRebuildMs = 0;
+
+/** Live firework-vs-music sync offset (-5000..+5000 ms) from the Play Show dock.
+ * Music playback continues uninterrupted; only the firework timeline shifts. */
+function handlePlayShowSyncOffset(offsetMs: number, commit: boolean): void {
+  if (!import.meta.env.DEV || appMode !== 'play-show') return;
+  const cueTime = playback.setFireworkOffsetMs(offsetMs);
+  const now = performance.now();
+  if (!commit && now - lastLiveSyncRebuildMs < 75) return;
+  lastLiveSyncRebuildMs = now;
+  simAccumulator = 0;
+  rebuildPlayShowSky(store.getProject(), cueTime);
+}
+
 /** Toggle pause/resume; from finished-dark, Space/Play restarts at 0.0s (T008). */
 function handlePlayShowTogglePause(): void {
   if (appMode !== 'play-show') return;
   const state = playback.getState();
   if (state === 'finished-dark') {
     playback.restartFromStart();
+    anchorPlaybackClockNow();
     simAccumulator = 0;
-    engine.reset();
+    rebuildPlayShowSky(store.getProject(), playback.getFireworkTimeSec());
     audio.unlock();
     return;
   }
   if (state === 'paused') {
     playback.resume(store.getProject());
+    anchorPlaybackClockNow();
     return;
   }
   playback.pause();
@@ -2181,8 +2270,9 @@ function handlePlayShowSeekBy(deltaSec: number): void {
   const totalSec = computeTotalShowDurationSec(project);
   const target = Math.max(0, Math.min(playback.getCurrentTime() + deltaSec, totalSec));
   playback.seekShow(target);
+  anchorPlaybackClockNow();
   simAccumulator = 0;
-  engine.seekShowToTime(getVisibleShowCues(project), target, false, undefined, resolveAscentForProject);
+  rebuildPlayShowSky(project, playback.getFireworkTimeSec());
 }
 
 /** Live preview de volume durante arrastos (dock do Play Show E dropdown da
@@ -2225,7 +2315,7 @@ function handlePlayShowScrubMove(timeSec: number): void {
   const project = store.getProject();
   playback.seekShow(timeSec); // clamp + consumo silencioso de cues passados
   simAccumulator = 0;
-  engine.seekShowToTime(getVisibleShowCues(project), timeSec, false, undefined, resolveAscentForProject);
+  rebuildPlayShowSky(project, playback.getFireworkTimeSec());
   playShowBar?.syncTime(playback.getCurrentTime(), project);
 }
 
@@ -2238,6 +2328,7 @@ function handlePlayShowScrubEnd(): void {
   playShowBar?.setScrubbing(false);
   if (playShowScrub.wasPlaying) {
     playback.resume(store.getProject()); // retoma a fase + re-sync de blocos
+    anchorPlaybackClockNow();
   }
   simAccumulator = 0;
 }
@@ -2890,6 +2981,7 @@ function handleMcpPreviewCommand(
     skyOverlay.updatePlayhead(target);
     if (playback.getMode() === 'preview') {
       playback.seekPreview(target, project);
+      anchorPlaybackClockNow();
     }
     engine.seekShowToTime(
       getPreviewVisibleCues(project),
@@ -2962,6 +3054,9 @@ function handleMcpPreviewCommand(
   audio.unlock();
   const audioNeedsGesture = !audio.isUnlocked();
   const started = playback.startPreview(project, startAt);
+  if (started) {
+    anchorPlaybackClockNow();
+  }
   if (!started) {
     return {
       applied: false,
@@ -3176,6 +3271,15 @@ const topBar = new TopBar({
     heatmapState.includeHiddenLayers = includeHiddenLayers;
     refreshHeatmap();
   },
+  onHeatmapSensitivityChange: (pct) => {
+    heatmapState.sensitivityPct = pct;
+    heatmapOverlay.setSensitivity(pct);
+    refreshHeatmap();
+  },
+  onHeatmapAreaChange: (pct) => {
+    heatmapState.areaPct = pct;
+    refreshHeatmap();
+  },
   onEnterSandbox: () => {
     if (playback.isRunning()) {
       handleStopPreview();
@@ -3350,6 +3454,13 @@ store.subscribe((project, isDirty, changes) => {
   layerTabs.render(project);
   skyOverlay.render(project);
   settingsModal.syncProject(project);
+  sceneRenderer.setLightStackGain((project.settings.lightStackPct ?? 75) / 100);
+  if (appMode !== 'sandbox') {
+    sceneRenderer.setVisualColorAdjust(
+      project.settings.rocketGrade ?? { brightnessPct: 35, contrastPct: 60, saturationPct: 40 },
+      project.settings.fireworkGrade ?? { brightnessPct: 120, contrastPct: 40, saturationPct: 120 }
+    );
+  }
   if (launchDepthOverlay.isActive()) {
     launchDepthOverlay.refresh();
   }
@@ -4380,7 +4491,6 @@ window.addEventListener('beforeunload', () => {
 // =========================================================================
 // Main Animation Loop
 // =========================================================================
-let lastTime = performance.now();
 
 function animate(now: number): void {
   requestAnimationFrame(animate);
@@ -4432,6 +4542,9 @@ function animate(now: number): void {
     playShowBar?.syncState(playback.getState());
     const barSettings = store.getProject().settings;
     playShowBar?.syncVolume(barSettings.volumePct, barSettings.muted);
+    if (import.meta.env.DEV) {
+      playShowBar?.syncOffset(playback.getFireworkOffsetMs());
+    }
   } else {
     // Builder mode: advance simulation ONLY while Play Preview is actively playing.
     // When paused or stopped (editing), engine & uTime stay completely frozen!

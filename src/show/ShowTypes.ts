@@ -59,6 +59,18 @@ export interface ShowSettings {
   muteLaunchAudio?: boolean;
   /** Master volume level in integer percent [0, 100]; undefined = 100 (classic behavior). Muted remains an orthogonal gate — feature 021 */
   volumePct?: number;
+  /** Stacked firework illumination gain on beach/water in integer percent [0, 100]; undefined = 75 (-25% excess sum over single strongest light) — .fw v13 */
+  lightStackPct?: number;
+  /** Optional per-project visual grade for ascending rockets [0..200%]; undefined = default (35/60/40) — .fw v13 */
+  rocketGrade?: VisualGradeSettings;
+  /** Optional per-project visual grade for bursts & effects [0..200%]; undefined = default (120/40/120) — .fw v13 */
+  fireworkGrade?: VisualGradeSettings;
+}
+
+export interface VisualGradeSettings {
+  brightnessPct: number;
+  contrastPct: number;
+  saturationPct: number;
 }
 
 export interface ShowLayer {
@@ -367,6 +379,17 @@ export const SHOW_LIMITS = {
   MAX_VOLUME_PCT: 100,
   /** Default master volume level when `ShowSettings.volumePct` is absent (classic behavior) */
   DEFAULT_VOLUME_PCT: 100,
+  /** Minimum stacked firework illumination gain in percent (.fw v13) */
+  MIN_LIGHT_STACK_PCT: 0,
+  /** Maximum stacked firework illumination gain in percent (.fw v13) */
+  MAX_LIGHT_STACK_PCT: 100,
+  /** Default stacked firework illumination gain when `ShowSettings.lightStackPct` is absent */
+  DEFAULT_LIGHT_STACK_PCT: 75,
+  /** Visual grade slider range in percent (.fw v13) */
+  MIN_VISUAL_GRADE_PCT: 0,
+  MAX_VISUAL_GRADE_PCT: 200,
+  DEFAULT_ROCKET_GRADE: { brightnessPct: 35, contrastPct: 60, saturationPct: 40 },
+  DEFAULT_FIREWORK_GRADE: { brightnessPct: 120, contrastPct: 40, saturationPct: 120 },
 } as const;
 
 /**
@@ -380,5 +403,61 @@ export function sanitizeVolumePct(value: number): number {
       SHOW_LIMITS.MAX_VOLUME_PCT,
       Math.max(SHOW_LIMITS.MIN_VOLUME_PCT, value)
     )
+  );
+}
+
+/**
+ * Clamp a raw stacked-lighting gain to an integer in [MIN_LIGHT_STACK_PCT, MAX_LIGHT_STACK_PCT];
+ * non-finite values fall back to the default (75).
+ */
+export function sanitizeLightStackPct(value: number): number {
+  if (!Number.isFinite(value)) return SHOW_LIMITS.DEFAULT_LIGHT_STACK_PCT;
+  return Math.round(
+    Math.min(
+      SHOW_LIMITS.MAX_LIGHT_STACK_PCT,
+      Math.max(SHOW_LIMITS.MIN_LIGHT_STACK_PCT, value)
+    )
+  );
+}
+
+export function sanitizeVisualGradePct(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.round(
+    Math.min(
+      SHOW_LIMITS.MAX_VISUAL_GRADE_PCT,
+      Math.max(SHOW_LIMITS.MIN_VISUAL_GRADE_PCT, value)
+    )
+  );
+}
+
+export function sanitizeVisualGrade(
+  grade: Partial<VisualGradeSettings> | undefined,
+  defaults: Readonly<VisualGradeSettings>
+): VisualGradeSettings {
+  return {
+    brightnessPct: sanitizeVisualGradePct(
+      grade?.brightnessPct ?? defaults.brightnessPct,
+      defaults.brightnessPct
+    ),
+    contrastPct: sanitizeVisualGradePct(
+      grade?.contrastPct ?? defaults.contrastPct,
+      defaults.contrastPct
+    ),
+    saturationPct: sanitizeVisualGradePct(
+      grade?.saturationPct ?? defaults.saturationPct,
+      defaults.saturationPct
+    ),
+  };
+}
+
+export function isDefaultVisualGrade(
+  grade: VisualGradeSettings | undefined,
+  defaults: Readonly<VisualGradeSettings>
+): boolean {
+  if (!grade) return true;
+  return (
+    grade.brightnessPct === defaults.brightnessPct &&
+    grade.contrastPct === defaults.contrastPct &&
+    grade.saturationPct === defaults.saturationPct
   );
 }

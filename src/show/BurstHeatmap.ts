@@ -11,6 +11,25 @@ export const HEATMAP_GRID_H = 54;
 /** Integer splat radius: a symmetric 5x5 kernel deposits exactly weight 1.0 per cue. */
 export const HEATMAP_SPLAT_RADIUS = 2;
 
+/** Default UI slider values (feature 020 quick tweak). */
+export const HEATMAP_DEFAULT_SENSITIVITY_PCT = 85;
+export const HEATMAP_DEFAULT_AREA_PCT = 40;
+export const HEATMAP_MIN_PCT = 0;
+export const HEATMAP_MAX_PCT = 200;
+
+/**
+ * Map the UI "Área" slider (0–200%) to grid splat radius.
+ * At 40% (default), returns the original HEATMAP_SPLAT_RADIUS (2 cells).
+ * At 100%, returns 5 cells (~full typical firework burst radius).
+ * At 200%, returns 10 cells.
+ */
+export function heatmapAreaPctToRadius(areaPct: number): number {
+  const clamped = Number.isFinite(areaPct)
+    ? Math.max(HEATMAP_MIN_PCT, Math.min(HEATMAP_MAX_PCT, areaPct))
+    : HEATMAP_DEFAULT_AREA_PCT;
+  return (clamped / HEATMAP_DEFAULT_AREA_PCT) * HEATMAP_SPLAT_RADIUS;
+}
+
 /**
  * Central kernel weight of an isolated cue fully inside the grid (research R3/Q6):
  * `w(0,0) / sum(all weights)` with `w = max(0, 1 - dist / (R + 1))`.
@@ -69,6 +88,8 @@ export interface HeatmapScope {
   cueIds?: string[];
   /** Optional detonation-time window filter (R2). */
   timeRangeSec?: HeatmapTimeRange;
+  /** Optional continuous splat radius in grid cells (defaults to HEATMAP_SPLAT_RADIUS = 2). */
+  splatRadius?: number;
 }
 
 /** Reusable internal accumulation buffer (data-model §HeatmapGrid). */
@@ -175,29 +196,73 @@ function gridCellFor(view: HeatmapView, p: BurstPoint): { col: number; row: numb
 }
 
 /** Accumulate splats so each cue deposits exactly weight 1.0 (border renormalization). */
-function depositSplat(heat: Float32Array, col: number, row: number): void {
-  const r = HEATMAP_SPLAT_RADIUS;
+function depositSplat(
+  heat: Float32Array,
+  col: number,
+  row: number,
+  radius: number = HEATMAP_SPLAT_RADIUS
+): void {
+  if (radius <= 0) {
+    if (col >= 0 && col < HEATMAP_GRID_W && row >= 0 && row < HEATMAP_GRID_H) {
+      heat[row * HEATMAP_GRID_W + col] += 1;
+    }
+    return;
+  }
+
+  // Fast path for the default 5x5 kernel (bit-for-bit identical to original behavior).
+  if (radius === HEATMAP_SPLAT_RADIUS) {
+    const r = HEATMAP_SPLAT_RADIUS;
+    let localSum = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      const y = row + dy;
+      if (y < 0 || y >= HEATMAP_GRID_H) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        const x = col + dx;
+        if (x < 0 || x >= HEATMAP_GRID_W) continue;
+        localSum += KERNEL_WEIGHTS[(dy + r) * KERNEL_SIDE + (dx + r)];
+      }
+    }
+    if (localSum <= 0) return;
+    const scale = 1 / localSum;
+    let i = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      const y = row + dy;
+      if (y < 0 || y >= HEATMAP_GRID_H) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        const x = col + dx;
+        if (x < 0 || x >= HEATMAP_GRID_W) continue;
+        heat[y * HEATMAP_GRID_W + x] += KERNEL_WEIGHTS[i] * scale;
+        i++;
+      }
+    }
+    return;
+  }
+
+  const rInt = Math.ceil(radius);
+  const denom = radius + 1;
   let localSum = 0;
-  for (let dy = -r; dy <= r; dy++) {
+  for (let dy = -rInt; dy <= rInt; dy++) {
     const y = row + dy;
     if (y < 0 || y >= HEATMAP_GRID_H) continue;
-    for (let dx = -r; dx <= r; dx++) {
+    for (let dx = -rInt; dx <= rInt; dx++) {
       const x = col + dx;
       if (x < 0 || x >= HEATMAP_GRID_W) continue;
-      localSum += KERNEL_WEIGHTS[(dy + r) * KERNEL_SIDE + (dx + r)];
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < denom) localSum += 1 - dist / denom;
     }
   }
   if (localSum <= 0) return;
   const scale = 1 / localSum;
-  let i = 0;
-  for (let dy = -r; dy <= r; dy++) {
+  for (let dy = -rInt; dy <= rInt; dy++) {
     const y = row + dy;
     if (y < 0 || y >= HEATMAP_GRID_H) continue;
-    for (let dx = -r; dx <= r; dx++) {
+    for (let dx = -rInt; dx <= rInt; dx++) {
       const x = col + dx;
       if (x < 0 || x >= HEATMAP_GRID_W) continue;
-      heat[y * HEATMAP_GRID_W + x] += KERNEL_WEIGHTS[i] * scale;
-      i++;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < denom) {
+        heat[y * HEATMAP_GRID_W + x] += (1 - dist / denom) * scale;
+      }
     }
   }
 }
@@ -209,6 +274,10 @@ export function computeBurstHeatmapGrid(
   reuseBuffer?: Float32Array
 ): HeatmapGrid {
   const view = scope.view ?? 'front';
+  const splatRadius =
+    scope.splatRadius !== undefined && Number.isFinite(scope.splatRadius)
+      ? Math.max(0, Math.min(12, scope.splatRadius))
+      : HEATMAP_SPLAT_RADIUS;
   const heat =
     reuseBuffer ?? new Float32Array(HEATMAP_GRID_W * HEATMAP_GRID_H);
   heat.fill(0);
@@ -217,7 +286,7 @@ export function computeBurstHeatmapGrid(
   let maxHeat = 0;
   for (const p of points) {
     const { col, row } = gridCellFor(view, p);
-    depositSplat(heat, col, row);
+    depositSplat(heat, col, row, splatRadius);
   }
   for (let i = 0; i < heat.length; i++) {
     if (heat[i] > maxHeat) maxHeat = heat[i];

@@ -1,4 +1,10 @@
-import { HEATMAP_GRID_H, HEATMAP_GRID_W } from '../show/BurstHeatmap';
+import {
+  HEATMAP_DEFAULT_SENSITIVITY_PCT,
+  HEATMAP_GRID_H,
+  HEATMAP_GRID_W,
+  HEATMAP_MAX_PCT,
+  HEATMAP_MIN_PCT,
+} from '../show/BurstHeatmap';
 import type { HeatmapResult } from '../show/BurstHeatmap';
 
 /**
@@ -56,12 +62,20 @@ function rampColor(t: number): { r: number; g: number; b: number; a: number } {
  * yellow/orange/red readily. Grid data and the MCP payload are untouched — only
  * rendering uses this.
  */
+/**
+ * Sensitivity curve reference: 50% maps to scale 1.0 (the original curve),
+ * while the UI default is 85% (1.7×) for stronger contrast out of the box.
+ */
+const HEATMAP_REF_SENSITIVITY_PCT = 50;
 const RAMP_COLD_T = 0.25;
 const RAMP_COLD_EXP = 0.8;
 const RAMP_BOOST = 2.8;
 
-function rampIntensity(heat: number, normMax: number): number {
-  const t = heat / Math.max(1e-6, normMax);
+function rampIntensity(heat: number, normMax: number, sensitivityPct: number): number {
+  const sensitivityScale =
+    Math.max(HEATMAP_MIN_PCT, Math.min(HEATMAP_MAX_PCT, sensitivityPct)) /
+    HEATMAP_REF_SENSITIVITY_PCT;
+  const t = (heat / Math.max(1e-6, normMax)) * sensitivityScale;
   if (t <= 0) return 0;
   if (t <= RAMP_COLD_T) {
     return Math.pow(t / RAMP_COLD_T, RAMP_COLD_EXP) * RAMP_COLD_T;
@@ -69,7 +83,23 @@ function rampIntensity(heat: number, normMax: number): number {
   return Math.min(1, RAMP_COLD_T + (t - RAMP_COLD_T) * RAMP_BOOST);
 }
 
-const GRID_SCALE = 2; // minimap panel draws grid cells at 2x for crispness
+/** Upsample factor for smooth scalar-field rendering (eliminates 96×54 blockiness). */
+const RENDER_SCALE = 4;
+const RENDER_W = HEATMAP_GRID_W * RENDER_SCALE; // 384
+const RENDER_H = HEATMAP_GRID_H * RENDER_SCALE; // 216
+const TOP_CANVAS_SCALE = 2; // minimap panel display size = 192×108 CSS px
+
+function sampleCatmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
 
 export class HeatmapOverlay {
   private readonly root: HTMLDivElement;
@@ -78,8 +108,12 @@ export class HeatmapOverlay {
   private readonly topCanvas: HTMLCanvasElement;
   private readonly emptyLabel: HTMLSpanElement;
   private readonly offscreen: HTMLCanvasElement;
+  private readonly offscreenCtx: CanvasRenderingContext2D | null;
+  private readonly imageData: ImageData | null;
+  private readonly scalarGrid: Float32Array;
   private visible = false;
   private view: 'front' | 'top' = 'front';
+  private sensitivityPct = HEATMAP_DEFAULT_SENSITIVITY_PCT;
 
   constructor(parent: HTMLElement) {
     this.root = document.createElement('div');
@@ -114,8 +148,11 @@ export class HeatmapOverlay {
     this.root.appendChild(this.emptyLabel);
 
     this.offscreen = document.createElement('canvas');
-    this.offscreen.width = HEATMAP_GRID_W;
-    this.offscreen.height = HEATMAP_GRID_H;
+    this.offscreen.width = RENDER_W;
+    this.offscreen.height = RENDER_H;
+    this.offscreenCtx = this.offscreen.getContext('2d');
+    this.imageData = this.offscreenCtx ? this.offscreenCtx.createImageData(RENDER_W, RENDER_H) : null;
+    this.scalarGrid = new Float32Array(HEATMAP_GRID_W * HEATMAP_GRID_H);
 
     parent.appendChild(this.root);
     window.addEventListener('resize', () => {
@@ -134,6 +171,12 @@ export class HeatmapOverlay {
     this.frontCanvas.hidden = view !== 'front';
     this.topPanel.hidden = view !== 'top';
     if (this.visible && view === 'front') this.resizeFrontCanvas();
+  }
+
+  public setSensitivity(pct: number): void {
+    this.sensitivityPct = Number.isFinite(pct)
+      ? Math.max(HEATMAP_MIN_PCT, Math.min(HEATMAP_MAX_PCT, pct))
+      : HEATMAP_DEFAULT_SENSITIVITY_PCT;
   }
 
   /** Render the given result for the current view; null/empty => "Sem dados". */
@@ -182,22 +225,78 @@ export class HeatmapOverlay {
   }
 
   private paintFrontOffscreen(result: HeatmapResult | null): void {
-    const ctx = this.offscreen.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, this.offscreen.width, this.offscreen.height);
-    if (result === null || result.cueCount === 0) return;
-    const normMax = Math.max(1e-6, result.normMax);
-    for (const [x, y, heat] of result.cells) {
-      const { r, g, b, a } = rampColor(rampIntensity(heat, normMax));
-      if (a <= 0) continue;
-      ctx.fillStyle = `rgba(${r},${g},${b},${a})`;
-      ctx.fillRect(x, y, 1, 1);
+    const ctx = this.offscreenCtx;
+    const img = this.imageData;
+    if (!ctx || !img) return;
+    const data = img.data;
+    if (result === null || result.cueCount === 0) {
+      data.fill(0);
+      ctx.putImageData(img, 0, 0);
+      return;
     }
+
+    const grid = this.scalarGrid;
+    grid.fill(0);
+    for (const [x, y, heat] of result.cells) {
+      if (x >= 0 && x < HEATMAP_GRID_W && y >= 0 && y < HEATMAP_GRID_H) {
+        grid[y * HEATMAP_GRID_W + x] = heat;
+      }
+    }
+
+    const normMax = Math.max(1e-6, result.normMax);
+    const maxGx = HEATMAP_GRID_W - 1;
+    const maxGy = HEATMAP_GRID_H - 1;
+    const sens = this.sensitivityPct;
+
+    // Bicubic (Catmull-Rom) upsample of the scalar heat field *before* applying
+    // the color ramp so contour bands stay silky smooth with zero pixelation.
+    let p = 0;
+    for (let py = 0; py < RENDER_H; py++) {
+      const gy = (py + 0.5) / RENDER_SCALE - 0.5;
+      const y1 = Math.floor(gy);
+      const ty = gy - y1;
+      const r0 = Math.max(0, Math.min(maxGy, y1 - 1)) * HEATMAP_GRID_W;
+      const r1 = Math.max(0, Math.min(maxGy, y1)) * HEATMAP_GRID_W;
+      const r2 = Math.max(0, Math.min(maxGy, y1 + 1)) * HEATMAP_GRID_W;
+      const r3 = Math.max(0, Math.min(maxGy, y1 + 2)) * HEATMAP_GRID_W;
+
+      for (let px = 0; px < RENDER_W; px++) {
+        const gx = (px + 0.5) / RENDER_SCALE - 0.5;
+        const x1 = Math.floor(gx);
+        const tx = gx - x1;
+        const c0 = Math.max(0, Math.min(maxGx, x1 - 1));
+        const c1 = Math.max(0, Math.min(maxGx, x1));
+        const c2 = Math.max(0, Math.min(maxGx, x1 + 1));
+        const c3 = Math.max(0, Math.min(maxGx, x1 + 2));
+
+        const v0 = sampleCatmullRom(grid[r0 + c0], grid[r0 + c1], grid[r0 + c2], grid[r0 + c3], tx);
+        const v1 = sampleCatmullRom(grid[r1 + c0], grid[r1 + c1], grid[r1 + c2], grid[r1 + c3], tx);
+        const v2 = sampleCatmullRom(grid[r2 + c0], grid[r2 + c1], grid[r2 + c2], grid[r2 + c3], tx);
+        const v3 = sampleCatmullRom(grid[r3 + c0], grid[r3 + c1], grid[r3 + c2], grid[r3 + c3], tx);
+        const h = sampleCatmullRom(v0, v1, v2, v3, ty);
+
+        if (h <= 1e-5) {
+          data[p] = 0;
+          data[p + 1] = 0;
+          data[p + 2] = 0;
+          data[p + 3] = 0;
+        } else {
+          const { r, g, b, a } = rampColor(rampIntensity(h, normMax, sens));
+          data[p] = r;
+          data[p + 1] = g;
+          data[p + 2] = b;
+          data[p + 3] = Math.round(a * 255);
+        }
+        p += 4;
+      }
+    }
+
+    ctx.putImageData(img, 0, 0);
   }
 
   private paintTop(result: HeatmapResult | null): void {
-    const w = HEATMAP_GRID_W * GRID_SCALE;
-    const h = HEATMAP_GRID_H * GRID_SCALE;
+    const w = HEATMAP_GRID_W * TOP_CANVAS_SCALE;
+    const h = HEATMAP_GRID_H * TOP_CANVAS_SCALE;
     if (this.topCanvas.width !== w || this.topCanvas.height !== h) {
       this.topCanvas.width = w;
       this.topCanvas.height = h;
@@ -206,12 +305,9 @@ export class HeatmapOverlay {
     if (!ctx) return;
     ctx.clearRect(0, 0, w, h);
     if (result === null || result.cueCount === 0) return;
-    const normMax = Math.max(1e-6, result.normMax);
-    for (const [x, y, heat] of result.cells) {
-      const { r, g, b, a } = rampColor(rampIntensity(heat, normMax));
-      if (a <= 0) continue;
-      ctx.fillStyle = `rgba(${r},${g},${b},${a})`;
-      ctx.fillRect(x * GRID_SCALE, y * GRID_SCALE, GRID_SCALE, GRID_SCALE);
-    }
+    this.paintFrontOffscreen(result);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(this.offscreen, 0, 0, RENDER_W, RENDER_H, 0, 0, w, h);
   }
 }

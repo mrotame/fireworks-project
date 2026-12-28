@@ -65,6 +65,10 @@ import {
   ShowProject,
   ShowTrack,
   TimelineViewState,
+  VisualGradeSettings,
+  isDefaultVisualGrade,
+  sanitizeLightStackPct,
+  sanitizeVisualGrade,
   sanitizeVolumePct,
 } from './ShowTypes';
 import {
@@ -97,6 +101,12 @@ export interface UpdateSettingsPatch {
   muteLaunchAudio?: boolean;
   /** Master volume in integer percent [0, 100] (undefined = leave unchanged) — feature 021 */
   volumePct?: number;
+  /** Stacked firework illumination gain in integer percent [0, 100] (undefined = leave unchanged) — .fw v13 */
+  lightStackPct?: number;
+  /** Optional visual grade for ascending rockets (null restores default) — .fw v13 */
+  rocketGrade?: Partial<VisualGradeSettings> | null;
+  /** Optional visual grade for bursts & effects (null restores default) — .fw v13 */
+  fireworkGrade?: Partial<VisualGradeSettings> | null;
 }
 
 export type ShowStoreListener = (
@@ -386,6 +396,32 @@ export function cloneShowProject(project: ShowProject): ShowProject {
       ...(project.settings.volumePct !== undefined &&
       Number.isFinite(project.settings.volumePct)
         ? { volumePct: sanitizeVolumePct(project.settings.volumePct) }
+        : {}),
+      ...(project.settings.lightStackPct !== undefined &&
+      Number.isFinite(project.settings.lightStackPct)
+        ? { lightStackPct: sanitizeLightStackPct(project.settings.lightStackPct) }
+        : {}),
+      ...(project.settings.rocketGrade !== undefined
+        ? (() => {
+            const g = sanitizeVisualGrade(
+              project.settings.rocketGrade,
+              SHOW_LIMITS.DEFAULT_ROCKET_GRADE
+            );
+            return isDefaultVisualGrade(g, SHOW_LIMITS.DEFAULT_ROCKET_GRADE)
+              ? {}
+              : { rocketGrade: g };
+          })()
+        : {}),
+      ...(project.settings.fireworkGrade !== undefined
+        ? (() => {
+            const g = sanitizeVisualGrade(
+              project.settings.fireworkGrade,
+              SHOW_LIMITS.DEFAULT_FIREWORK_GRADE
+            );
+            return isDefaultVisualGrade(g, SHOW_LIMITS.DEFAULT_FIREWORK_GRADE)
+              ? {}
+              : { fireworkGrade: g };
+          })()
         : {}),
     },
     layers: project.layers.map((l) => ({
@@ -697,6 +733,37 @@ export class ShowStore {
         delete cloned.settings.volumePct;
       }
     }
+    if (cloned.settings.lightStackPct !== undefined) {
+      if (Number.isFinite(cloned.settings.lightStackPct)) {
+        cloned.settings.lightStackPct = sanitizeLightStackPct(
+          cloned.settings.lightStackPct
+        );
+      } else {
+        delete cloned.settings.lightStackPct;
+      }
+    }
+    if (cloned.settings.rocketGrade !== undefined) {
+      const g = sanitizeVisualGrade(
+        cloned.settings.rocketGrade,
+        SHOW_LIMITS.DEFAULT_ROCKET_GRADE
+      );
+      if (isDefaultVisualGrade(g, SHOW_LIMITS.DEFAULT_ROCKET_GRADE)) {
+        delete cloned.settings.rocketGrade;
+      } else {
+        cloned.settings.rocketGrade = g;
+      }
+    }
+    if (cloned.settings.fireworkGrade !== undefined) {
+      const g = sanitizeVisualGrade(
+        cloned.settings.fireworkGrade,
+        SHOW_LIMITS.DEFAULT_FIREWORK_GRADE
+      );
+      if (isDefaultVisualGrade(g, SHOW_LIMITS.DEFAULT_FIREWORK_GRADE)) {
+        delete cloned.settings.fireworkGrade;
+      } else {
+        cloned.settings.fireworkGrade = g;
+      }
+    }
     cloned.layers.forEach((layer) => {
       if (layer.launchDepthCm !== undefined) {
         if (Number.isFinite(layer.launchDepthCm)) {
@@ -912,6 +979,73 @@ export class ShowStore {
       if (this.project.settings.volumePct !== nextVolume) {
         this.project.settings.volumePct = nextVolume;
         changed = true;
+      }
+    }
+    if (patch.lightStackPct !== undefined && Number.isFinite(patch.lightStackPct)) {
+      const nextStack = sanitizeLightStackPct(patch.lightStackPct);
+      if (this.project.settings.lightStackPct !== nextStack) {
+        this.project.settings.lightStackPct = nextStack;
+        changed = true;
+      }
+    }
+    if (patch.rocketGrade !== undefined) {
+      if (patch.rocketGrade === null) {
+        if (this.project.settings.rocketGrade !== undefined) {
+          delete this.project.settings.rocketGrade;
+          changed = true;
+        }
+      } else {
+        const next = sanitizeVisualGrade(
+          { ...this.project.settings.rocketGrade, ...patch.rocketGrade },
+          SHOW_LIMITS.DEFAULT_ROCKET_GRADE
+        );
+        if (isDefaultVisualGrade(next, SHOW_LIMITS.DEFAULT_ROCKET_GRADE)) {
+          if (this.project.settings.rocketGrade !== undefined) {
+            delete this.project.settings.rocketGrade;
+            changed = true;
+          }
+        } else {
+          const prev = this.project.settings.rocketGrade;
+          if (
+            !prev ||
+            prev.brightnessPct !== next.brightnessPct ||
+            prev.contrastPct !== next.contrastPct ||
+            prev.saturationPct !== next.saturationPct
+          ) {
+            this.project.settings.rocketGrade = next;
+            changed = true;
+          }
+        }
+      }
+    }
+    if (patch.fireworkGrade !== undefined) {
+      if (patch.fireworkGrade === null) {
+        if (this.project.settings.fireworkGrade !== undefined) {
+          delete this.project.settings.fireworkGrade;
+          changed = true;
+        }
+      } else {
+        const next = sanitizeVisualGrade(
+          { ...this.project.settings.fireworkGrade, ...patch.fireworkGrade },
+          SHOW_LIMITS.DEFAULT_FIREWORK_GRADE
+        );
+        if (isDefaultVisualGrade(next, SHOW_LIMITS.DEFAULT_FIREWORK_GRADE)) {
+          if (this.project.settings.fireworkGrade !== undefined) {
+            delete this.project.settings.fireworkGrade;
+            changed = true;
+          }
+        } else {
+          const prev = this.project.settings.fireworkGrade;
+          if (
+            !prev ||
+            prev.brightnessPct !== next.brightnessPct ||
+            prev.contrastPct !== next.contrastPct ||
+            prev.saturationPct !== next.saturationPct
+          ) {
+            this.project.settings.fireworkGrade = next;
+            changed = true;
+          }
+        }
       }
     }
     if (!changed) return;

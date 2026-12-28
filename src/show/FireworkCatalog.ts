@@ -734,6 +734,7 @@ export function getPyroLabCatalog(): PyroLabCatalog {
     compositionGuidelines: [
       'Organize o espetáculo em camadas temáticas claras (ex.: "Abertura", "Ato Calmo", "Aceleração", "Gran Finale").',
       'Use burstTime em add_cues ou syncByBurstTime em compose_choreography quando quiser que várias bombas estourem exatamente no mesmo instante.',
+      'Sincronia piromusical (definição canônica): um fogo sincronizado com a música significa o SOM da explosão acontecendo junto com o momento exato da batida no Play Show. Como há ~116 ms entre burstTime e o pico sonoro no Play Show (100 ms de ACOUSTIC_MAX_DELAY em camadas distantes + ~8 ms da quantização 60 Hz + ~8 ms de ataque, coincidindo com a abertura visual plena), para cravar o som da explosão em uma batida t_beat posicione burstTime = t_beat - 0.116s (em camadas muito próximas < 98 m, compense apenas computeDelay(dist) + 0.016s).',
       'Mine (Mina de Solo) dispara instantaneamente da base (hasAscent = false); nunca informe customAscentSec > 0 para mine.',
       'Equilibre o céu entre esquerda, centro e direita e varie alturas (y alto para kamuro/brocade, médio para peony/heart, baixo/solo para mines).',
       'Para efeito dramático em câmera lenta, aumente customAfterglowSec (ex.: 6s–10s em willow, kamuro ou falling-leaves) e opcionalmente customAscentSec (ex.: 2.0s–3.5s).',

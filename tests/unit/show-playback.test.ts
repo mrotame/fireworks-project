@@ -479,4 +479,55 @@ describe('ShowPlayback play-show transport (feature 021 / T004)', () => {
     hidden.layers[0].visible = false;
     expect(computeTotalShowDurationSec(hidden)).toBe(30);
   });
+
+  it('firework sync offset (-5000..+5000 ms) atrasa/adianta fogos sem mover a música', () => {
+    const project = createDefaultShowProject();
+    project.durationSec = 10;
+    project.cues = [
+      {
+        id: 'c1',
+        trackId: 'track-1',
+        type: 'peony',
+        colorPalette: 'gold',
+        startTime: 2.0,
+        x: 0.4,
+        y: 0.3,
+      },
+      {
+        id: 'c2',
+        trackId: 'track-1',
+        type: 'willow',
+        colorPalette: 'gold',
+        startTime: 5.0,
+        x: 0.6,
+        y: 0.3,
+      },
+    ];
+    const fired: string[] = [];
+    const pb = new ShowPlayback({
+      onFireCue: (cue) => fired.push(cue.id),
+    });
+
+    expect(pb.startPlayShow(project)).toBe(true);
+    // Clamp nos extremos -5000..+5000 ms
+    pb.setFireworkOffsetMs(9000);
+    expect(pb.getFireworkOffsetMs()).toBe(5000);
+    pb.setFireworkOffsetMs(-9000);
+    expect(pb.getFireworkOffsetMs()).toBe(-5000);
+
+    // Atraso positivo (+1000 ms): cue em 2.0s só dispara quando música chega a 3.0s
+    pb.setFireworkOffsetMs(1000);
+    expect(pb.getFireworkOffsetMs()).toBe(1000);
+    for (let i = 0; i < 25; i++) pb.step(0.1, () => true); // t = 2.5s -> cueTime = 1.5s
+    expect(fired).toEqual([]);
+    for (let i = 0; i < 6; i++) pb.step(0.1, () => true); // t = 3.1s -> cueTime = 2.1s
+    expect(fired).toEqual(['c1']);
+
+    // Adiantar ao vivo para -1500 ms em t = 3.1s -> cueTime = 4.6s (c2 em 5.0s ainda não disparou)
+    const cueTime = pb.setFireworkOffsetMs(-1500);
+    expect(cueTime).toBeCloseTo(4.6, 5);
+    expect(fired).toEqual(['c1']); // sem disparo duplicado de c1
+    for (let i = 0; i < 5; i++) pb.step(0.1, () => true); // t = 3.6s -> cueTime = 5.1s
+    expect(fired).toEqual(['c1', 'c2']);
+  });
 });

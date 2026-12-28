@@ -12,7 +12,12 @@ import {
   resolveProjectBurstDepth,
 } from '../show/BurstDepth';
 import { getScenarioDefinition } from '../show/ScenarioCatalog';
-import { ShowProject } from '../show/ShowTypes';
+import {
+  SHOW_LIMITS,
+  ShowProject,
+  VisualGradeSettings,
+  sanitizeVisualGrade,
+} from '../show/ShowTypes';
 
 function escapeHtml(text: string): string {
   return text
@@ -46,6 +51,12 @@ export interface SettingsModalCallbacks {
   onChangeHideAscentVisuals?(enabled: boolean): void;
   /** Feature 019 (T009): toggle the project ascent-audio muting option. */
   onChangeMuteLaunchAudio?(enabled: boolean): void;
+  /** Runtime soft-max stacking gain [0..1] for combined firework illumination on beach/water. */
+  getLightStackGain?(): number;
+  onChangeLightStackGain?(gain: number): void;
+  /** Project visual grade (brightness/contrast/saturation) — live preview + commit on release. */
+  onPreviewVisualGrade?(rocket: VisualGradeSettings, firework: VisualGradeSettings): void;
+  onChangeVisualGrade?(rocket: VisualGradeSettings, firework: VisualGradeSettings): void;
   /** Feature 023 (T012): per-layer ascent visual override; null ⇒ herdar do projeto. */
   onChangeLayerAscentVisuals?(layerId: string, value: boolean | null): void;
   /** Feature 023 (T012): per-layer ascent audio override; null ⇒ herdar do projeto. */
@@ -154,6 +165,9 @@ export class SettingsModal {
         s.loopShow,
         s.muted,
         s.volumePct ?? 100,
+        s.lightStackPct ?? SHOW_LIMITS.DEFAULT_LIGHT_STACK_PCT,
+        s.rocketGrade ?? null,
+        s.fireworkGrade ?? null,
         s.launchDepthCm ?? null,
         s.burstDepthCm ?? null,
         s.hideAscentVisuals ?? false,
@@ -478,6 +492,189 @@ export class SettingsModal {
           this.callbacks.onChangeMuteLaunchAudio?.(
             (e.target as HTMLInputElement).checked
           );
+        });
+
+      const currentStackPct = Math.round(
+        Math.max(
+          SHOW_LIMITS.MIN_LIGHT_STACK_PCT,
+          Math.min(
+            SHOW_LIMITS.MAX_LIGHT_STACK_PCT,
+            project.settings.lightStackPct ?? SHOW_LIMITS.DEFAULT_LIGHT_STACK_PCT
+          )
+        )
+      );
+      const lightSection = document.createElement('section');
+      lightSection.className = 'settings-section';
+      lightSection.innerHTML = `
+        <div class="settings-section-head">
+          <span class="settings-section-title">Iluminação em conjunto</span>
+          <span id="settings-light-stack-val" class="depth-badge">${currentStackPct}%</span>
+        </div>
+        <p class="settings-help">Controla o quanto a luz de múltiplos fogos soma na areia e no mar, preservando 100% do brilho de um fogo isolado.</p>
+        <label class="settings-slider-row" for="settings-light-stack-gain">
+          <input
+            id="settings-light-stack-gain"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            value="${currentStackPct}"
+          />
+        </label>
+      `;
+      this.root.querySelector('.settings-card')!.insertBefore(lightSection, footer);
+      const stackSlider = lightSection.querySelector<HTMLInputElement>(
+        '#settings-light-stack-gain'
+      )!;
+      const stackBadge = lightSection.querySelector<HTMLElement>(
+        '#settings-light-stack-val'
+      )!;
+      stackSlider.addEventListener('input', () => {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(stackSlider.value))));
+        stackBadge.textContent = `${pct}%`;
+      });
+      stackSlider.addEventListener('change', () => {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(stackSlider.value))));
+        stackBadge.textContent = `${pct}%`;
+        this.callbacks.onChangeLightStackGain?.(pct / 100);
+      });
+
+      const rocketGrade = sanitizeVisualGrade(
+        project.settings.rocketGrade,
+        SHOW_LIMITS.DEFAULT_ROCKET_GRADE
+      );
+      const fireworkGrade = sanitizeVisualGrade(
+        project.settings.fireworkGrade,
+        SHOW_LIMITS.DEFAULT_FIREWORK_GRADE
+      );
+      const gradeSection = document.createElement('section');
+      gradeSection.className = 'settings-section';
+      const buildGradeGroup = (
+        group: 'rocket' | 'firework',
+        heading: string,
+        hint: string,
+        vals: VisualGradeSettings,
+        defaults: Readonly<VisualGradeSettings>
+      ): string => {
+        const rows: Array<{ key: keyof VisualGradeSettings; label: string }> = [
+          { key: 'brightnessPct', label: 'Brilho' },
+          { key: 'contrastPct', label: 'Contraste' },
+          { key: 'saturationPct', label: 'Saturação' },
+        ];
+        return `
+          <div class="sandbox-visual-group">
+            <div class="sandbox-visual-group-head">
+              <div class="sandbox-visual-group-title">
+                <strong>${heading}</strong>
+                <span>${hint}</span>
+              </div>
+              <button
+                type="button"
+                class="sandbox-visual-reset-btn"
+                data-grade-reset="${group}"
+                title="Restaurar ${heading.toLowerCase()} para o padrão (${defaults.brightnessPct}% / ${defaults.contrastPct}% / ${defaults.saturationPct}%)"
+              >Restaurar padrão</button>
+            </div>
+            ${rows
+              .map(
+                (r) => `
+              <div class="sandbox-visual-row">
+                <div class="sandbox-visual-row-top">
+                  <label for="proj-vg-${group}-${r.key}" data-grade-default="${defaults[r.key]}" data-grade-group="${group}" data-grade-key="${r.key}" title="Duplo clique para restaurar padrão (${defaults[r.key]}%)">${r.label}</label>
+                  <span class="sandbox-visual-readout" id="proj-vg-val-${group}-${r.key}">${vals[r.key]}%</span>
+                </div>
+                <input
+                  id="proj-vg-${group}-${r.key}"
+                  type="range"
+                  min="${SHOW_LIMITS.MIN_VISUAL_GRADE_PCT}"
+                  max="${SHOW_LIMITS.MAX_VISUAL_GRADE_PCT}"
+                  step="1"
+                  value="${vals[r.key]}"
+                  class="sandbox-visual-slider"
+                  data-grade-group="${group}"
+                  data-grade-key="${r.key}"
+                />
+              </div>`
+              )
+              .join('')}
+          </div>
+        `;
+      };
+      gradeSection.innerHTML = `
+        <div class="settings-section-head">
+          <span class="settings-section-title">Ajustes de Imagem</span>
+        </div>
+        <p class="settings-help">Brilho, contraste e saturação dos foguetes e fogos do projeto (salvos no arquivo <code>.fw</code>/<code>.fwc</code>).</p>
+        ${buildGradeGroup('rocket', 'Foguetes', 'Subida e rastro', rocketGrade, SHOW_LIMITS.DEFAULT_ROCKET_GRADE)}
+        ${buildGradeGroup('firework', 'Fogos', 'Explosão e efeitos', fireworkGrade, SHOW_LIMITS.DEFAULT_FIREWORK_GRADE)}
+      `;
+      this.root.querySelector('.settings-card')!.insertBefore(gradeSection, footer);
+
+      const curRocket: VisualGradeSettings = { ...rocketGrade };
+      const curFirework: VisualGradeSettings = { ...fireworkGrade };
+      const syncGroupDom = (group: 'rocket' | 'firework'): void => {
+        const g = group === 'rocket' ? curRocket : curFirework;
+        for (const key of ['brightnessPct', 'contrastPct', 'saturationPct'] as const) {
+          const inp = gradeSection.querySelector<HTMLInputElement>(`#proj-vg-${group}-${key}`);
+          const out = gradeSection.querySelector<HTMLElement>(`#proj-vg-val-${group}-${key}`);
+          if (inp) inp.value = String(g[key]);
+          if (out) out.textContent = `${g[key]}%`;
+        }
+      };
+
+      gradeSection
+        .querySelectorAll<HTMLInputElement>('input[data-grade-group]')
+        .forEach((inp) => {
+          const group = inp.dataset.gradeGroup as 'rocket' | 'firework';
+          const key = inp.dataset.gradeKey as keyof VisualGradeSettings;
+          const target = group === 'rocket' ? curRocket : curFirework;
+          const readout = gradeSection.querySelector<HTMLElement>(
+            `#proj-vg-val-${group}-${key}`
+          )!;
+          inp.addEventListener('input', () => {
+            const val = Math.max(0, Math.min(200, Math.round(Number(inp.value))));
+            target[key] = val;
+            readout.textContent = `${val}%`;
+            this.callbacks.onPreviewVisualGrade?.({ ...curRocket }, { ...curFirework });
+          });
+          inp.addEventListener('change', () => {
+            const val = Math.max(0, Math.min(200, Math.round(Number(inp.value))));
+            target[key] = val;
+            readout.textContent = `${val}%`;
+            this.callbacks.onChangeVisualGrade?.({ ...curRocket }, { ...curFirework });
+          });
+        });
+
+      gradeSection
+        .querySelectorAll<HTMLButtonElement>('button[data-grade-reset]')
+        .forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const group = btn.dataset.gradeReset as 'rocket' | 'firework';
+            if (group === 'rocket') {
+              Object.assign(curRocket, SHOW_LIMITS.DEFAULT_ROCKET_GRADE);
+            } else {
+              Object.assign(curFirework, SHOW_LIMITS.DEFAULT_FIREWORK_GRADE);
+            }
+            syncGroupDom(group);
+            this.callbacks.onChangeVisualGrade?.({ ...curRocket }, { ...curFirework });
+          });
+        });
+
+      gradeSection
+        .querySelectorAll<HTMLLabelElement>('label[data-grade-default]')
+        .forEach((lbl) => {
+          lbl.addEventListener('dblclick', () => {
+            const group = lbl.dataset.gradeGroup as 'rocket' | 'firework';
+            const key = lbl.dataset.gradeKey as keyof VisualGradeSettings;
+            const defVal = Number(lbl.dataset.gradeDefault);
+            if (group === 'rocket') {
+              curRocket[key] = defVal;
+            } else {
+              curFirework[key] = defVal;
+            }
+            syncGroupDom(group);
+            this.callbacks.onChangeVisualGrade?.({ ...curRocket }, { ...curFirework });
+          });
         });
     }
 

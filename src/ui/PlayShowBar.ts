@@ -1,4 +1,9 @@
-import { computeTotalShowDurationSec } from '../show/ShowPlayback';
+import {
+  MAX_FIREWORK_SYNC_OFFSET_MS,
+  MIN_FIREWORK_SYNC_OFFSET_MS,
+  clampFireworkSyncOffsetMs,
+  computeTotalShowDurationSec,
+} from '../show/ShowPlayback';
 import type { ShowProject } from '../show/ShowTypes';
 
 /**
@@ -23,6 +28,14 @@ export interface PlayShowBarCommands {
    * `commit=true` (pointerdown/up final) = entrada de undo + dirty. */
   toggleMute: () => void;
   setVolumePct: (pct: number, commit: boolean) => void;
+  /** Barra de sincronização ao vivo (-5000..+5000 ms, apenas em DEV): negativo adianta fogos, positivo atrasa. */
+  setSyncOffsetMs?: (offsetMs: number, commit: boolean) => void;
+}
+
+function formatSyncOffsetMs(ms: number): string {
+  const rounded = clampFireworkSyncOffsetMs(ms);
+  if (rounded === 0) return '0 ms';
+  return rounded > 0 ? `+${rounded} ms` : `${rounded} ms`;
 }
 
 function formatTimecode(sec: number): string {
@@ -68,6 +81,9 @@ export class PlayShowBar {
   private muteIconOn: SVGSVGElement;
   private muteIconOff: SVGSVGElement;
   private volFill: HTMLDivElement;
+  private syncFill: HTMLDivElement | null = null;
+  private syncThumb: HTMLDivElement | null = null;
+  private syncValueBtn: HTMLButtonElement | null = null;
   private timeCurrentEl: HTMLSpanElement;
   private timeTotalEl: HTMLSpanElement;
   private statusEl: HTMLSpanElement;
@@ -78,12 +94,15 @@ export class PlayShowBar {
   private scrubTooltip: HTMLDivElement;
   private totalSec = 0;
   private currentTimeSec = 0;
+  private syncOffsetMs = 0;
   private hideTimer = 0;
   private hidden = true;
   private pointerOverBar = false;
   private dragging = false;
   /** Drag de volume em curso: syncVolume não sobrescreve o fill local. */
   private volDragging = false;
+  /** Drag de sincronização em curso: syncOffset não sobrescreve o fill local. */
+  private syncDragging = false;
 
   constructor(private commands: PlayShowBarCommands) {
     this.root = document.createElement('div');
@@ -246,6 +265,166 @@ export class PlayShowBar {
 
     controls.append(timeWrap, transport, volumeWrap, this.statusEl);
     this.root.append(this.rail, controls);
+
+    // ---- Zona 4 (somente DEV): barra de sincronização ao vivo (-5000..+5000 ms) ----
+    const onSyncOffset = import.meta.env.DEV ? this.commands.setSyncOffsetMs : undefined;
+    if (import.meta.env.DEV && onSyncOffset) {
+      const syncRow = document.createElement('div');
+      syncRow.className = 'playshow-bar-sync';
+
+      const syncLabel = document.createElement('span');
+      syncLabel.className = 'playshow-bar-sync-label';
+      syncLabel.textContent = 'Sincronia';
+
+      const stepMinusBtn = document.createElement('button');
+      stepMinusBtn.type = 'button';
+      stepMinusBtn.className = 'playshow-bar-sync-step';
+      stepMinusBtn.textContent = '−10';
+      stepMinusBtn.title = 'Adiantar fogos em 10 ms (Shift: 100 ms)';
+      stepMinusBtn.setAttribute('aria-label', 'Adiantar fogos em 10 milissegundos');
+
+      const syncTrack = document.createElement('div');
+      syncTrack.className = 'playshow-bar-sync-track';
+      syncTrack.title = 'Arraste para sincronizar fogos (-5000 ms a +5000 ms; duplo clique zera)';
+      syncTrack.setAttribute('role', 'slider');
+      syncTrack.setAttribute('aria-label', 'Sincronização dos fogos em milissegundos');
+      syncTrack.setAttribute('aria-valuemin', String(MIN_FIREWORK_SYNC_OFFSET_MS));
+      syncTrack.setAttribute('aria-valuemax', String(MAX_FIREWORK_SYNC_OFFSET_MS));
+      syncTrack.setAttribute('aria-valuenow', '0');
+
+      const syncRail = document.createElement('div');
+      syncRail.className = 'playshow-bar-sync-rail';
+
+      const syncCenter = document.createElement('div');
+      syncCenter.className = 'playshow-bar-sync-center';
+
+      const syncFill = document.createElement('div');
+      syncFill.className = 'playshow-bar-sync-fill';
+      this.syncFill = syncFill;
+
+      const syncThumb = document.createElement('div');
+      syncThumb.className = 'playshow-bar-sync-thumb';
+      this.syncThumb = syncThumb;
+
+      syncRail.append(syncCenter, syncFill);
+      syncTrack.append(syncRail, syncThumb);
+
+      const stepPlusBtn = document.createElement('button');
+      stepPlusBtn.type = 'button';
+      stepPlusBtn.className = 'playshow-bar-sync-step';
+      stepPlusBtn.textContent = '+10';
+      stepPlusBtn.title = 'Atrasar fogos em 10 ms (Shift: 100 ms)';
+      stepPlusBtn.setAttribute('aria-label', 'Atrasar fogos em 10 milissegundos');
+
+      const syncValueBtn = document.createElement('button');
+      syncValueBtn.type = 'button';
+      syncValueBtn.className = 'playshow-bar-sync-value';
+      syncValueBtn.textContent = '0 ms';
+      syncValueBtn.title = 'Clique para zerar sincronia (0 ms)';
+      syncValueBtn.setAttribute('aria-label', 'Zerar sincronia para 0 ms');
+      this.syncValueBtn = syncValueBtn;
+
+      const paintSync = (ms: number): void => {
+        const clamped = clampFireworkSyncOffsetMs(ms);
+        this.syncOffsetMs = clamped;
+        const ratio =
+          (clamped - MIN_FIREWORK_SYNC_OFFSET_MS) /
+          (MAX_FIREWORK_SYNC_OFFSET_MS - MIN_FIREWORK_SYNC_OFFSET_MS);
+        const pct = ratio * 100;
+        syncThumb.style.left = `${pct.toFixed(3)}%`;
+        if (clamped >= 0) {
+          syncFill.style.left = '50%';
+          syncFill.style.width = `${(pct - 50).toFixed(3)}%`;
+          syncFill.classList.remove('playshow-bar-sync-fill-neg');
+        } else {
+          syncFill.style.left = `${pct.toFixed(3)}%`;
+          syncFill.style.width = `${(50 - pct).toFixed(3)}%`;
+          syncFill.classList.add('playshow-bar-sync-fill-neg');
+        }
+        syncValueBtn.textContent = formatSyncOffsetMs(clamped);
+        syncValueBtn.classList.toggle('playshow-bar-sync-value-active', clamped !== 0);
+        syncTrack.setAttribute('aria-valuenow', String(clamped));
+      };
+
+      const syncMsAt = (clientX: number, fine: boolean): number => {
+        const rect = syncTrack.getBoundingClientRect();
+        if (rect.width <= 0) return 0;
+        const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+        const raw =
+          MIN_FIREWORK_SYNC_OFFSET_MS +
+          ratio * (MAX_FIREWORK_SYNC_OFFSET_MS - MIN_FIREWORK_SYNC_OFFSET_MS);
+        const step = fine ? 1 : 10;
+        const snapped = Math.round(raw / step) * step;
+        // Ímã suave perto de 0 ms (±25 ms) quando fora do modo fino.
+        if (!fine && Math.abs(snapped) <= 25) return 0;
+        return clampFireworkSyncOffsetMs(snapped);
+      };
+
+      const applySyncStep = (deltaMs: number): void => {
+        const next = clampFireworkSyncOffsetMs(this.syncOffsetMs + deltaMs);
+        paintSync(next);
+        onSyncOffset(next, true);
+        this.reveal();
+      };
+
+      stepMinusBtn.addEventListener('click', (e) => {
+        applySyncStep(e.shiftKey ? -100 : -10);
+      });
+      stepPlusBtn.addEventListener('click', (e) => {
+        applySyncStep(e.shiftKey ? 100 : 10);
+      });
+      syncValueBtn.addEventListener('click', () => {
+        paintSync(0);
+        onSyncOffset(0, true);
+        this.reveal();
+      });
+      syncTrack.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        paintSync(0);
+        onSyncOffset(0, true);
+        this.reveal();
+      });
+
+      let syncDragActive = false;
+      syncTrack.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        syncDragActive = true;
+        this.syncDragging = true;
+        this.dragging = true;
+        syncTrack.setPointerCapture(e.pointerId);
+        const ms = syncMsAt(e.clientX, e.shiftKey);
+        paintSync(ms);
+        onSyncOffset(ms, false);
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      syncTrack.addEventListener('pointermove', (e) => {
+        if (!syncDragActive) return;
+        const ms = syncMsAt(e.clientX, e.shiftKey);
+        paintSync(ms);
+        onSyncOffset(ms, false);
+        e.stopPropagation();
+      });
+      const endSyncDrag = (e: PointerEvent): void => {
+        if (!syncDragActive) return;
+        syncDragActive = false;
+        this.syncDragging = false;
+        this.dragging = false;
+        if (syncTrack.hasPointerCapture(e.pointerId)) {
+          syncTrack.releasePointerCapture(e.pointerId);
+        }
+        const ms = syncMsAt(e.clientX, e.shiftKey);
+        paintSync(ms);
+        onSyncOffset(ms, true);
+        this.scheduleHide();
+      };
+      syncTrack.addEventListener('pointerup', endSyncDrag);
+      syncTrack.addEventListener('pointercancel', endSyncDrag);
+
+      paintSync(0);
+      syncRow.append(syncLabel, stepMinusBtn, syncTrack, stepPlusBtn, syncValueBtn);
+      this.root.append(syncRow);
+    }
 
     // ---- Scrubbing (T007): clique busca, arrasto naveia continuamente ----
     let scrubbing = false;
@@ -416,6 +595,30 @@ export class PlayShowBar {
     this.muteIconOff.style.display = silenced ? '' : 'none';
     this.muteBtn.title = muted ? 'Desmutar áudio' : 'Alternar áudio';
     this.muteBtn.setAttribute('aria-label', this.muteBtn.title);
+  }
+
+  /** Espelha o atraso/adiantamento atual de sincronização (-5000..+5000 ms, apenas em DEV). */
+  public syncOffset(offsetMs: number): void {
+    if (!import.meta.env.DEV || this.syncDragging || !this.syncFill || !this.syncThumb || !this.syncValueBtn) return;
+    const clamped = clampFireworkSyncOffsetMs(offsetMs);
+    if (clamped === this.syncOffsetMs) return;
+    this.syncOffsetMs = clamped;
+    const ratio =
+      (clamped - MIN_FIREWORK_SYNC_OFFSET_MS) /
+      (MAX_FIREWORK_SYNC_OFFSET_MS - MIN_FIREWORK_SYNC_OFFSET_MS);
+    const pct = ratio * 100;
+    this.syncThumb.style.left = `${pct.toFixed(3)}%`;
+    if (clamped >= 0) {
+      this.syncFill.style.left = '50%';
+      this.syncFill.style.width = `${(pct - 50).toFixed(3)}%`;
+      this.syncFill.classList.remove('playshow-bar-sync-fill-neg');
+    } else {
+      this.syncFill.style.left = `${pct.toFixed(3)}%`;
+      this.syncFill.style.width = `${(50 - pct).toFixed(3)}%`;
+      this.syncFill.classList.add('playshow-bar-sync-fill-neg');
+    }
+    this.syncValueBtn.textContent = formatSyncOffsetMs(clamped);
+    this.syncValueBtn.classList.toggle('playshow-bar-sync-value-active', clamped !== 0);
   }
 
   public dispose(): void {

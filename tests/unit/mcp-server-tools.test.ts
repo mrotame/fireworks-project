@@ -2863,6 +2863,32 @@ describe('Feature 024 US2: batch_execute', () => {
     expect((results[1].result as { tool: string }).tool).toBe('add_cues');
     expect((results[1].result as { affectedCount: number }).affectedCount).toBe(1);
   });
+
+  it('inspect_show dentro de batch_execute usa format compact quando stepMode é summary e preserva format explícito', async () => {
+    await call('batch_execute', {
+      operations: [
+        { tool: 'create_show', args: { title: 'Batch Inspect', durationSec: 30 } },
+        { tool: 'add_cues', args: { cues: [{ type: 'peony', startTime: 1 }] } },
+      ],
+    });
+    const res = parseToolJson(
+      await call('batch_execute', {
+        responseMode: 'summary',
+        operations: [
+          { tool: 'inspect_show', args: { includeCues: true, fields: ['id', 'type'] } },
+          { tool: 'inspect_show', args: { includeCues: true, format: 'json', fields: ['id', 'type'] } },
+        ],
+      })
+    );
+    expect(res.status).toBe('ok');
+    const results = res.results as Array<Record<string, unknown>>;
+    const defaultCues = (results[0].result as { cues: { columns: string[]; rows: unknown[][] } }).cues;
+    expect(defaultCues.columns).toEqual(['id', 'type']);
+    expect(defaultCues.rows).toHaveLength(1);
+    const explicitJsonCues = (results[1].result as { cues: Array<{ id: string; type: string }> }).cues;
+    expect(Array.isArray(explicitJsonCues)).toBe(true);
+    expect(explicitJsonCues[0].type).toBe('peony');
+  });
 });
 
 describe('Feature 024 US3: update_cues modo updates heterogêneo e atômico', () => {

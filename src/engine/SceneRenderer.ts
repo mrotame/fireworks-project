@@ -60,20 +60,20 @@ export const DEFAULT_ROCKET_VISUAL_GRADE: Readonly<VisualGradeValues> = {
 };
 
 export const DEFAULT_FIREWORK_VISUAL_GRADE: Readonly<VisualGradeValues> = {
-  brightnessPct: 100,
+  brightnessPct: 120,
   contrastPct: 40,
-  saturationPct: 100,
+  saturationPct: 120,
 };
 
 function visualGradeContrastPctToExp(pct: number): number {
-  const clamped = Math.max(0, Math.min(100, pct));
+  const clamped = Math.max(0, Math.min(200, pct));
   return clamped <= 50
     ? 0.4 + (clamped / 50) * 0.6
     : 1.0 + ((clamped - 50) / 50) * 1.2;
 }
 
 function visualGradePctToMul(pct: number): number {
-  return Math.max(0, Math.min(100, pct)) / 50;
+  return Math.max(0, Math.min(200, pct)) / 50;
 }
 
 function createVisualGradeVector(grade: Readonly<VisualGradeValues>): THREE.Vector3 {
@@ -129,6 +129,7 @@ export class SceneRenderer {
 
   private readonly stageRefCamera: THREE.PerspectiveCamera;
   private currentScenario: ScenarioId = DEFAULT_SCENARIO_ID;
+  private lightStackGain = 0.75;
   private legacyWaterEnabled = false;
   private currentCameraPose: CameraPose = { ...DEFAULT_CAMERA_POSE };
   private readonly tmpVec3A = new THREE.Vector3();
@@ -216,6 +217,7 @@ export class SceneRenderer {
 
   private readonly lightPosUniform: THREE.Vector4[];
   private readonly lightColorUniform: THREE.Vector3[];
+  private readonly unscaledLightColor: THREE.Vector3[];
   private readonly lightMetaUniform: THREE.Vector4[];
   private readonly lightCountUniform: { value: number } = { value: 0 };
   private readonly rocketColorAdjustUniform = {
@@ -317,6 +319,10 @@ export class SceneRenderer {
       () => new THREE.Vector4(0, 0, 0, 0.01)
     );
     this.lightColorUniform = Array.from(
+      { length: MAX_DYNAMIC_LIGHTS },
+      () => new THREE.Vector3(0, 0, 0)
+    );
+    this.unscaledLightColor = Array.from(
       { length: MAX_DYNAMIC_LIGHTS },
       () => new THREE.Vector3(0, 0, 0)
     );
@@ -658,6 +664,24 @@ export class SceneRenderer {
     return this.planarReflection.tier;
   }
 
+  public setLightStackGain(gain: number): void {
+    const clamped = Number.isFinite(gain) ? Math.max(0, Math.min(1, gain)) : 0.75;
+    this.lightStackGain = clamped;
+    const count = this.lightCountUniform.value;
+    for (let i = 0; i < count; i++) {
+      const base = this.unscaledLightColor[i];
+      this.lightColorUniform[i].set(
+        base.x * clamped,
+        base.y * clamped,
+        base.z * clamped
+      );
+    }
+  }
+
+  public getLightStackGain(): number {
+    return this.lightStackGain;
+  }
+
   public updateScenario(dt: number, emaDtMs?: number): void {
     const tier = this.planarReflection.updateAdaptiveTier(dt, emaDtMs);
     if (this.currentScenario === 'night-beach') {
@@ -924,8 +948,10 @@ export class SceneRenderer {
     hazeGain?: number
   ): void {
     if (index < 0 || index >= MAX_DYNAMIC_LIGHTS) return;
+    const gGain = this.lightStackGain;
     this.lightPosUniform[index].set(x, y, z, falloff);
-    this.lightColorUniform[index].set(r, g, b);
+    this.unscaledLightColor[index].set(r, g, b);
+    this.lightColorUniform[index].set(r * gGain, g * gGain, b * gGain);
     const resolvedCloudGain =
       cloudGain !== undefined ? cloudGain : falloff > 0.028 ? 0.0 : 1.0;
     const resolvedAreaRadius = areaRadius !== undefined ? areaRadius : 2.0;

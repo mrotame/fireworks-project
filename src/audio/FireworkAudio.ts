@@ -536,7 +536,7 @@ export class FireworkAudio implements FireworkAudioEvents {
     if (!this.ctx || !this.whiteNoise) return;
 
     const ctx = this.ctx;
-    const t0 = ctx.currentTime + computeDelay(dist3D);
+    const t0 = ctx.currentTime + this.scheduledDelay(dist3D);
     const distAtten = Math.max(0.55, Math.min(1.15, 66 / Math.max(dist3D, 35)));
     const scale = Math.max(0.75, Math.min(1.4, weight)) * distAtten;
     const out = this.acquirePanSlot(pan, dist3D, 0.80, t0, 0.65, 'long');
@@ -581,7 +581,7 @@ export class FireworkAudio implements FireworkAudioEvents {
     if (!this.ctx || !this.pinkNoise || !this.whiteNoise) return;
 
     const ctx = this.ctx;
-    const t0 = ctx.currentTime + computeDelay(dist3D);
+    const t0 = ctx.currentTime + this.scheduledDelay(dist3D);
     const distAtten = Math.max(0.55, Math.min(1.15, 66 / Math.max(dist3D, 35)));
     const scale = Math.max(0.75, Math.min(1.4, weight)) * distAtten;
     const dur = 1.08;

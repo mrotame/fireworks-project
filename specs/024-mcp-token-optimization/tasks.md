@@ -151,3 +151,11 @@ US1 (MVP) → US2 → US3 → US4 → US5/polish; cada história entrega valor s
 - Commit por tarefa (`T0NN: <pt-BR resumo>`), marcando `[X]` no mesmo batch do gate verde
 - Tasks que tocam `src/mcp/` SEMPRE re-rodam `typecheck:mcp` + `build:mcp` antes dos testes (bundle estático)
 - Verificação final de contagem de tools: grep por `toHaveLength(\d+)`, `toBe(\d+)`, `\(\d+ tools\)` e `--expect-tools` — nunca assumir uma forma só
+
+
+---
+
+## Phase 9: Convergence
+
+- [X] T019 [US2] Default `format: "compact"` for `inspect_show` steps inside `batch_execute` in `src/mcp/createMcpServer.ts` when effective `stepMode` is `"summary"` and `args.format` is omitted, preserving explicit `args.format`, and add a unit test in `tests/unit/mcp-server-tools.test.ts` per `research.md R9` / `T009` (partial)
+- [X] T020 Update `AGENTS.md` to record the 21 MCP tools count and briefly note the Feature 024 token/batch optimization per `T017` (partial)

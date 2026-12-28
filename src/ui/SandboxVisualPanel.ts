@@ -23,7 +23,7 @@ export function createDefaultVisualGrade(): SandboxVisualGrade {
 function clampPct(value: unknown, fallback: number): number {
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
-  return Math.max(0, Math.min(100, Math.round(num)));
+  return Math.max(0, Math.min(200, Math.round(num)));
 }
 
 function readStoredGrade(): SandboxVisualGrade {
@@ -255,7 +255,7 @@ export class SandboxVisualPanel {
       input.id = id;
       input.type = 'range';
       input.min = '0';
-      input.max = '100';
+      input.max = '200';
       input.step = '1';
       input.className = 'sandbox-visual-slider';
       input.setAttribute('aria-label', `${f.label} dos ${heading.toLowerCase()}`);

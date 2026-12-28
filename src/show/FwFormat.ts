@@ -16,6 +16,9 @@ import {
   COLOR_PALETTE_ORDER,
   FIREWORK_TYPE_ORDER,
   SHOW_LIMITS,
+  VisualGradeSettings,
+  isDefaultVisualGrade,
+  sanitizeVisualGrade,
   ShowCue,
   ShowLayer,
   ShowProject,
@@ -42,6 +45,7 @@ const FORMAT_VERSION_V9 = 9;
 const FORMAT_VERSION_V10 = 10;
 const FORMAT_VERSION_V11 = 11;
 const FORMAT_VERSION_V12 = 12;
+const FORMAT_VERSION_V13 = 13;
 // v10 (feature 019 / T011): presentation flags appendix byte — bits 0x01/0x02,
 // reserved bits must be 0 on encode and are tolerated on decode.
 const PRESENTATION_FLAG_HIDE_ASCENT_VISUALS = 0x01;
@@ -743,6 +747,34 @@ export function encodeFwFile(
   );
   payload.writeUint8(rawVolumePct ?? SHOW_LIMITS.DEFAULT_VOLUME_PCT);
 
+  // 10. Light-stack gain appendix (v13): single uint8 [0..100] controlling
+  // soft-max stacking of firework illumination on beach/water (default 75).
+  const rawLightStackPct = project.settings.lightStackPct;
+  assertData(
+    rawLightStackPct === undefined ||
+      (Number.isInteger(rawLightStackPct) &&
+        rawLightStackPct >= SHOW_LIMITS.MIN_LIGHT_STACK_PCT &&
+        rawLightStackPct <= SHOW_LIMITS.MAX_LIGHT_STACK_PCT)
+  );
+  payload.writeUint8(rawLightStackPct ?? SHOW_LIMITS.DEFAULT_LIGHT_STACK_PCT);
+
+  // 11. Visual grade appendix (v13): 6 uint8 bytes [0..200] for rocket and firework
+  // brightness/contrast/saturation (default: rocket 35/60/40, firework 120/40/120).
+  const rg = sanitizeVisualGrade(
+    project.settings.rocketGrade,
+    SHOW_LIMITS.DEFAULT_ROCKET_GRADE
+  );
+  const fg = sanitizeVisualGrade(
+    project.settings.fireworkGrade,
+    SHOW_LIMITS.DEFAULT_FIREWORK_GRADE
+  );
+  payload.writeUint8(rg.brightnessPct);
+  payload.writeUint8(rg.contrastPct);
+  payload.writeUint8(rg.saturationPct);
+  payload.writeUint8(fg.brightnessPct);
+  payload.writeUint8(fg.contrastPct);
+  payload.writeUint8(fg.saturationPct);
+
   const payloadBytes = payload.toUint8Array();
   const totalBytes = HEADER_SIZE + payloadBytes.length + SENTINEL_SIZE;
   const out = new Uint8Array(totalBytes);
@@ -754,8 +786,8 @@ export function encodeFwFile(
   out[2] = MAGIC[2];
   out[3] = MAGIC[3];
 
-  // Header metadata bytes 4..11 — the writer always emits v12 (feature 023).
-  headerView.setUint16(4, FORMAT_VERSION_V12, true);
+  // Header metadata bytes 4..11 — the writer always emits v13.
+  headerView.setUint16(4, FORMAT_VERSION_V13, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -916,7 +948,8 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V9
     | typeof FORMAT_VERSION_V10
     | typeof FORMAT_VERSION_V11
-    | typeof FORMAT_VERSION_V12,
+    | typeof FORMAT_VERSION_V12
+    | typeof FORMAT_VERSION_V13,
   audioBlobsOut: Map<string, Uint8Array>
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
@@ -929,6 +962,7 @@ function decodePayloadV2OrHigher(
   const hasV10Fields = version >= FORMAT_VERSION_V10;
   const hasV11Fields = version >= FORMAT_VERSION_V11;
   const hasV12Fields = version >= FORMAT_VERSION_V12;
+  const hasV13Fields = version >= FORMAT_VERSION_V13;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -1386,6 +1420,26 @@ function decodePayloadV2OrHigher(
     volumePct = Math.min(rawVolume, SHOW_LIMITS.MAX_VOLUME_PCT);
   }
 
+  // 10. Light-stack gain appendix (v13): trailing uint8 clamped to [0..100].
+  let lightStackPct: number | undefined;
+  let rocketGrade: VisualGradeSettings | undefined;
+  let fireworkGrade: VisualGradeSettings | undefined;
+  if (hasV13Fields) {
+    const rawLightStack = reader.readUint8();
+    lightStackPct = Math.min(rawLightStack, SHOW_LIMITS.MAX_LIGHT_STACK_PCT);
+    const maxG = SHOW_LIMITS.MAX_VISUAL_GRADE_PCT;
+    rocketGrade = {
+      brightnessPct: Math.min(reader.readUint8(), maxG),
+      contrastPct: Math.min(reader.readUint8(), maxG),
+      saturationPct: Math.min(reader.readUint8(), maxG),
+    };
+    fireworkGrade = {
+      brightnessPct: Math.min(reader.readUint8(), maxG),
+      contrastPct: Math.min(reader.readUint8(), maxG),
+      saturationPct: Math.min(reader.readUint8(), maxG),
+    };
+  }
+
   // Must consume payload completely with zero trailing junk bytes
   assertData(reader.remaining() === 0);
 
@@ -1442,6 +1496,23 @@ function decodePayloadV2OrHigher(
       // re-emitted for values below 100 (byte-stable round-trip).
       ...(hasV11Fields && volumePct !== undefined && volumePct < SHOW_LIMITS.MAX_VOLUME_PCT
         ? { volumePct }
+        : {}),
+      // v13: stacked firework illumination gain — omitted on legacy files and
+      // when equal to the default (75) for byte-stable round-trips.
+      ...(hasV13Fields &&
+      lightStackPct !== undefined &&
+      lightStackPct !== SHOW_LIMITS.DEFAULT_LIGHT_STACK_PCT
+        ? { lightStackPct }
+        : {}),
+      ...(hasV13Fields &&
+      rocketGrade !== undefined &&
+      !isDefaultVisualGrade(rocketGrade, SHOW_LIMITS.DEFAULT_ROCKET_GRADE)
+        ? { rocketGrade }
+        : {}),
+      ...(hasV13Fields &&
+      fireworkGrade !== undefined &&
+      !isDefaultVisualGrade(fireworkGrade, SHOW_LIMITS.DEFAULT_FIREWORK_GRADE)
+        ? { fireworkGrade }
         : {}),
     },
     layers,
@@ -1502,7 +1573,8 @@ export function decodeFwFileWithBlobs(buffer: ArrayBuffer): {
     version !== FORMAT_VERSION_V9 &&
     version !== FORMAT_VERSION_V10 &&
     version !== FORMAT_VERSION_V11 &&
-    version !== FORMAT_VERSION_V12
+    version !== FORMAT_VERSION_V12 &&
+    version !== FORMAT_VERSION_V13
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',

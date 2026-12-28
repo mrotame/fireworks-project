@@ -185,7 +185,7 @@ export function createPyroLabMcpServer(
                 'Siga este fluxo recomendado:',
                 '1. Consulte get_pyrolab_catalog para conferir os 17 tipos de fogos, 11 paletas de cor, tempos de subida e limites do céu.',
                 '2. Crie o projeto com create_show definindo título, duração, cenário ("black" ou "night-beach"), launchDepthCm opcional (escala 1:10 em cm: 250..100000) e camadas temáticas claras (ex.: Abertura, Ato Principal, Respiro, Gran Finale).',
-                '3. Componha os atos combinando compose_choreography (salvo, fan, wave, symmetric_pair, rhythm, finale — podendo definir layerLaunchDepthCm por ato para múltiplos planos de profundidade!) e add_cues (usando burstTime para explosões sincronizadas e customAfterglowSec para efeitos dramáticos em câmera lenta).',
+                '3. Componha os atos combinando compose_choreography (salvo, fan, wave, symmetric_pair, rhythm, finale — podendo definir layerLaunchDepthCm por ato para múltiplos planos de profundidade!) e add_cues (usando burstTime para explosões sincronizadas — em shows musicais, defina sincronizado = som da explosão junto com o momento exato da batida no Play Show, posicionando burstTime ≈ t_batida - 0.116s em camadas distantes para compensar ACOUSTIC_MAX_DELAY + quantização/ataque — e customAfterglowSec para efeitos dramáticos em câmera lenta).',
                 '4. Execute inspect_show e diagnose_show para revisar equilíbrio horizontal, lacunas, acúmulos e silêncio final; ajuste o que melhorar a coreografia.',
                 '5. Se o usuário estiver com a aba conectada ao vivo, use sync_to_browser; para salvar em arquivo .fw (leve) ou .fwc (completo, preserva músicas), SEMPRE pergunte primeiro em qual pasta/nome e qual formato o usuário deseja antes de chamar save_fw_show.',
               ]
@@ -932,7 +932,7 @@ export function createPyroLabMcpServer(
               burstTime: z
                 .number()
                 .optional()
-                .describe('Instante desejado do pico de explosão em segundos (0..3600); ajusta startTime automaticamente'),
+                .describe('Instante desejado da detonação em segundos (0..3600); ajusta startTime automaticamente. Para sincronia musical (som da explosão exatamente na batida no Play Show), use burstTime ≈ t_batida - 0.116s em camadas distantes.'),
               x: z.number().optional().describe('Coordenada X normalizada no céu (0.04..0.96)'),
               y: z.number().optional().describe('Coordenada Y normalizada no céu (0.06..0.82)'),
               customAscentSec: z
@@ -1786,7 +1786,11 @@ export function createPyroLabMcpServer(
         const stepMode = explicitStepMode ?? batchMode;
         const stepArgs = WRITE_TOOLS_WITH_RESPONSE_MODE.has(op.tool)
           ? { ...baseArgs, responseMode: stepMode }
-          : baseArgs;
+          : op.tool === 'inspect_show' &&
+              stepMode === 'summary' &&
+              baseArgs.format === undefined
+            ? { ...baseArgs, format: 'compact' }
+            : baseArgs;
         try {
           const data = await invoke(stepArgs);
           results.push({ index: i, ok: true, result: data });

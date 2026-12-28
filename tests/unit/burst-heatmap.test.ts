@@ -3,10 +3,13 @@ import {
   computeBurstHeatmap,
   computeBurstHeatmapGrid,
   computeBurstPoints,
+  heatmapAreaPctToRadius,
+  HEATMAP_DEFAULT_AREA_PCT,
   HEATMAP_GRID_H,
   HEATMAP_GRID_W,
   HEATMAP_MIN_MAX_HEAT,
   HEATMAP_SINGLE_CUE_PEAK,
+  HEATMAP_SPLAT_RADIUS,
 } from '../../src/show/BurstHeatmap';
 import { estimateAscentDuration } from '../../src/show/FireworkTiming';
 import { LAUNCH_DEPTH_LIMITS } from '../../src/show/LaunchDepth';
@@ -280,5 +283,27 @@ describe('BurstHeatmap — grid accumulation (R3/Q6)', () => {
     for (let i = 0; i < 5; i++) computeBurstHeatmap(project, {});
     const elapsed = (performance.now() - t0) / 5;
     expect(elapsed).toBeLessThan(100);
+  });
+
+  it('maps Área slider percentages to splat radius and preserves total cue weight', () => {
+    expect(heatmapAreaPctToRadius(0)).toBe(0);
+    expect(heatmapAreaPctToRadius(HEATMAP_DEFAULT_AREA_PCT)).toBe(HEATMAP_SPLAT_RADIUS);
+    expect(heatmapAreaPctToRadius(100)).toBeCloseTo(5, 5);
+    expect(heatmapAreaPctToRadius(200)).toBeCloseTo(10, 5);
+
+    const project = makeProject({ cues: [makeCue({ x: 0.5, y: 0.5 })] });
+    const point = computeBurstHeatmapGrid(project, { splatRadius: 0 });
+    expect(gridSum(point.heat)).toBeCloseTo(1, 5);
+    expect(point.maxHeat).toBeCloseTo(1, 5);
+
+    const def = computeBurstHeatmapGrid(project, {});
+    const explicitDef = computeBurstHeatmapGrid(project, {
+      splatRadius: heatmapAreaPctToRadius(HEATMAP_DEFAULT_AREA_PCT),
+    });
+    expect(explicitDef.heat).toEqual(def.heat);
+
+    const wide = computeBurstHeatmapGrid(project, { splatRadius: 6 });
+    expect(gridSum(wide.heat)).toBeCloseTo(1, 5);
+    expect(wide.maxHeat).toBeLessThan(def.maxHeat);
   });
 });
