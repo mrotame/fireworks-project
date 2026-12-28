@@ -27,6 +27,36 @@ export interface TimelineViewportWindow {
 export const RULER_OVERSCAN_PX = 150;
 export const CLIP_OVERSCAN_PX = 300;
 
+/**
+ * Minimum horizontal scroll delta (px) before rebuilding virtualized ruler and
+ * clip DOM. Half the ruler overscan guarantees continuous 1px/frame auto-scroll
+ * never triggers full DOM rebuilds every frame while preventing visible pop-in.
+ */
+export const RECONCILE_SCROLL_THRESHOLD_PX = Math.floor(RULER_OVERSCAN_PX / 2);
+
+/**
+ * True when horizontal scrolling moved far enough from the last reconciled
+ * offset (or returned to origin) to justify rebuilding the virtualized window.
+ */
+export function shouldReconcileTimelineWindow(
+  currentScrollLeftPx: number,
+  lastReconcileScrollLeftPx: number,
+  thresholdPx: number = RECONCILE_SCROLL_THRESHOLD_PX
+): boolean {
+  if (!Number.isFinite(currentScrollLeftPx) || !Number.isFinite(lastReconcileScrollLeftPx)) {
+    return false;
+  }
+  const current = Math.max(0, currentScrollLeftPx);
+  const last = Math.max(0, lastReconcileScrollLeftPx);
+  if (current === last) return false;
+  if (current === 0 && last > 0) return true;
+  const safeThreshold =
+    Number.isFinite(thresholdPx) && thresholdPx > 0
+      ? thresholdPx
+      : RECONCILE_SCROLL_THRESHOLD_PX;
+  return Math.abs(current - last) >= safeThreshold;
+}
+
 export interface TimelineWindowInput {
   scrollLeftPx: number;
   clientWidthPx: number;

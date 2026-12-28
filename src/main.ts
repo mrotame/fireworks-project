@@ -554,6 +554,17 @@ let currentTimelineHeightPx: number = SHOW_LIMITS.DEFAULT_TIMELINE_HEIGHT_PX;
 let simAccumulator = 0;
 let lastTime = performance.now();
 let previewOverrideCueId: string | null = null;
+let inBuilderFixedStepLoop = false;
+let builderUiDirty = false;
+
+function syncBuilderPlaybackUi(timeSec: number, autoScroll: boolean): void {
+  timeline.setPlayheadFast(timeSec);
+  if (autoScroll) {
+    timeline.ensurePlayheadVisible(timeSec);
+  }
+  topBar.updateTimeReadout(timeSec);
+  skyOverlay.updatePlayhead(timeSec);
+}
 
 /** Anchors playback wall-clock + frame timer synchronously at the exact instant
  * audio starts/resumes/seeks so fullscreen transitions or heavy seeks never
@@ -756,12 +767,13 @@ const playback = new ShowPlayback({
   },
   onTimeUpdate: (timeSec) => {
     if (appMode === 'builder') {
-      timeline.setPlayheadFast(timeSec);
-      if (playback.getState() === 'playing') {
-        timeline.ensurePlayheadVisible(timeSec);
+      // During the fixed-step catch-up loop, defer DOM/scroll updates until
+      // after the loop so each frame updates the UI at most once.
+      if (inBuilderFixedStepLoop) {
+        builderUiDirty = true;
+        return;
       }
-      topBar.updateTimeReadout(timeSec);
-      skyOverlay.updatePlayhead(timeSec);
+      syncBuilderPlaybackUi(timeSec, playback.getState() === 'playing');
     }
   },
   onStateChange: (state) => {
@@ -1497,6 +1509,14 @@ const settingsModal = new SettingsModal({
     );
     store.updateSettings({ muteLaunchAudio: enabled });
   },
+  onChangeMuteBurstAudio: (enabled) => {
+    const current = store.getProject().settings.muteBurstAudio ?? false;
+    if (current === enabled) return; // Sem mudança real → no-op.
+    captureGestureEdit(
+      enabled ? 'silenciar som das explosões' : 'reativar som das explosões'
+    );
+    store.updateSettings({ muteBurstAudio: enabled });
+  },
   onChangeShowOffsetSec: (offsetSec) => {
     const current = store.getProject().settings.showOffsetSec ?? null;
     const normalized = offsetSec === 0 ? null : offsetSec;
@@ -1957,6 +1977,7 @@ function syncEngineAndSidebarFromProject(): void {
     cameraController.isCustomPose()
   );
   audio.setMuted(settings.muted);
+  audio.setMuteBurstAudio(settings.muteBurstAudio === true);
   audio.setVolume(settings.volumePct ?? 100); // Feature 021 / T009
   musicPlayer.setVolume(settings.volumePct ?? 100);
   sidebar.setMuted(settings.muted);
@@ -1978,6 +1999,7 @@ function resyncSettingsSurfaceAfterUndo(): void {
   sidebar.setWaterEnabled(settings.waterEnabled);
   syncAscentPresentationToEngine();
   audio.setMuted(settings.muted);
+  audio.setMuteBurstAudio(settings.muteBurstAudio === true);
   audio.setVolume(settings.volumePct ?? 100); // Feature 021 / T009 (undo restaura o volume)
   musicPlayer.setVolume(settings.volumePct ?? 100);
   sidebar.setMuted(settings.muted);
@@ -2015,10 +2037,11 @@ function setAppMode(next: AppMode): void {
   if (next === 'play-show') {
     cameraController.setActive(false);
   }
-  // Music-sync: presentations cap the speed-of-sound travel delay so distant
-  // bursts stay locked to the visual/musical timeline; builder/sandbox keep the
-  // authentic acoustic lag. Distance attenuation is unaffected either way.
-  audio.setAcousticDelayCap(next === 'play-show' ? ACOUSTIC_MAX_DELAY : null);
+  // Music-sync: builder preview and play-show both cap the speed-of-sound travel
+  // delay so distant bursts stay locked to the visual/musical timeline during
+  // editing and presentation; only sandbox keeps the authentic acoustic lag.
+  // Distance attenuation is unaffected either way.
+  audio.setAcousticDelayCap(next === 'sandbox' ? null : ACOUSTIC_MAX_DELAY);
   engine.setDeterministicMode(next !== 'sandbox');
   // Feature 023 (T011/FR-007): sandbox ignores project/layer/cue ascent decisions —
   // always start visible+audible with session-only toggles; other modes keep the
@@ -3385,6 +3408,7 @@ store.subscribe((project, isDirty, changes) => {
     topBar.syncProject(project, isDirty);
     // Feature 014 — music mute mirrors the global setting (R5/FR-015).
     musicPlayer.setMuted(project.settings.muted);
+    audio.setMuteBurstAudio(project.settings.muteBurstAudio === true);
     // Feature 021 / T009 — volume do projeto alcança os dois consumidores.
     audio.setVolume(project.settings.volumePct ?? 100);
     musicPlayer.setVolume(project.settings.volumePct ?? 100);
@@ -4582,18 +4606,30 @@ function animate(now: number): void {
       simAccumulator += Math.min(rawDt, 0.5);
       let stepped = false;
       let guard = 0;
-      while (simAccumulator >= FIXED_SIM_DT && guard < 40) {
-        simAccumulator -= FIXED_SIM_DT;
-        engine.stepSimulation(FIXED_SIM_DT, false);
-        playback.step(FIXED_SIM_DT, () => engine.isIdle());
-        stepped = true;
-        if (playback.getState() !== 'playing') {
-          break;
+      inBuilderFixedStepLoop = true;
+      builderUiDirty = false;
+      try {
+        while (simAccumulator >= FIXED_SIM_DT && guard < 40) {
+          simAccumulator -= FIXED_SIM_DT;
+          engine.stepSimulation(FIXED_SIM_DT, false);
+          playback.step(FIXED_SIM_DT, () => engine.isIdle());
+          stepped = true;
+          if (playback.getState() !== 'playing') {
+            break;
+          }
+          guard++;
         }
-        guard++;
+      } finally {
+        inBuilderFixedStepLoop = false;
       }
       if (stepped) {
         engine.commitToRenderer();
+      }
+      if (builderUiDirty && playback.getState() === 'playing') {
+        builderUiDirty = false;
+        syncBuilderPlaybackUi(playback.getCurrentTime(), true);
+      } else {
+        builderUiDirty = false;
       }
     }
   }

@@ -171,6 +171,9 @@ function normalizeAuthorial(project: ShowProject): unknown {
       ...(typeof project.settings.muteLaunchAudio === 'boolean'
         ? { muteLaunchAudio: project.settings.muteLaunchAudio }
         : {}),
+      ...(typeof project.settings.muteBurstAudio === 'boolean'
+        ? { muteBurstAudio: project.settings.muteBurstAudio }
+        : {}),
       // Feature 021: authorial master volume — differs from the default project.
       ...(project.settings.volumePct !== undefined
         ? { volumePct: project.settings.volumePct }

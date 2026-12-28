@@ -54,6 +54,8 @@ export class FireworkAudio implements FireworkAudioEvents {
   private readonly panSlots: PanSlot[] = [];
 
   private muted = false;
+  /** Suppresses firework explosion audio (burst/salute/mine/crossette/crackle); ascent audio stays independent. */
+  private muteBurstAudio = false;
   /** Master volume level in percent [0..100]; scales the master target (muted stays an orthogonal gate) — feature 021 */
   private volumePct = 100;
   private lastCrossetteTime = 0;
@@ -72,6 +74,14 @@ export class FireworkAudio implements FireworkAudioEvents {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public isBurstAudioMuted(): boolean {
+    return this.muteBurstAudio;
+  }
+
+  public setMuteBurstAudio(muted: boolean): void {
+    this.muteBurstAudio = muted;
   }
 
   public isUnlocked(): boolean {
@@ -419,7 +429,7 @@ export class FireworkAudio implements FireworkAudioEvents {
     weight: number,
     type: FireworkTypeId
   ): void {
-    if (this.muted) return;
+    if (this.muted || this.muteBurstAudio) return;
     this.unlock();
     if (!this.ctx || !this.pinkNoise || !this.whiteNoise) return;
 
@@ -531,7 +541,7 @@ export class FireworkAudio implements FireworkAudioEvents {
   }
 
   public onSalute(pan: number, dist3D: number, weight: number): void {
-    if (this.muted) return;
+    if (this.muted || this.muteBurstAudio) return;
     this.unlock();
     if (!this.ctx || !this.whiteNoise) return;
 
@@ -576,7 +586,7 @@ export class FireworkAudio implements FireworkAudioEvents {
   }
 
   public onMineLaunch(pan: number, dist3D: number, weight = 1.0): void {
-    if (this.muted) return;
+    if (this.muted || this.muteBurstAudio) return;
     this.unlock();
     if (!this.ctx || !this.pinkNoise || !this.whiteNoise) return;
 
@@ -624,7 +634,7 @@ export class FireworkAudio implements FireworkAudioEvents {
   }
 
   public onCrossetteSnap(pan: number, dist3D = 66): void {
-    if (this.muted || !this.ctx || !this.whiteNoise) return;
+    if (this.muted || this.muteBurstAudio || !this.ctx || !this.whiteNoise) return;
     const now = this.ctx.currentTime;
     if (now - this.lastCrossetteTime < 0.022) return;
     this.lastCrossetteTime = now;
@@ -656,7 +666,7 @@ export class FireworkAudio implements FireworkAudioEvents {
   }
 
   public onCracklePop(pan: number, dist3D = 66): void {
-    if (this.muted || !this.ctx || !this.whiteNoise) return;
+    if (this.muted || this.muteBurstAudio || !this.ctx || !this.whiteNoise) return;
     const now = this.ctx.currentTime;
     if (now - this.lastCrackleTime < 0.014) return;
     this.lastCrackleTime = now;

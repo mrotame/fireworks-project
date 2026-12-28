@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ACOUSTIC_MAX_DELAY,
+  FireworkAudio,
   clampAcousticDelay,
   computeAirAbsorptionHz,
   computeDelay,
@@ -49,5 +50,25 @@ describe('acoustic propagation helpers (M11)', () => {
     expect(clampAcousticDelay(computeDelay(20000), null)).toBe(computeDelay(20000));
     // The cap never goes below the 0.02s floor.
     expect(clampAcousticDelay(5, 0.001)).toBe(0.02);
+  });
+
+  it('toggles burst audio mute independently from global mute', () => {
+    const fwAudio = new FireworkAudio();
+    expect(fwAudio.isMuted()).toBe(false);
+    expect(fwAudio.isBurstAudioMuted()).toBe(false);
+
+    fwAudio.setMuteBurstAudio(true);
+    expect(fwAudio.isBurstAudioMuted()).toBe(true);
+    expect(fwAudio.isMuted()).toBe(false);
+
+    // Calling burst/salute/mine/secondary handlers while muted must be safe no-ops (no AudioContext unlock needed)
+    expect(() => fwAudio.onBurst(0, 66, 1, 'peony')).not.toThrow();
+    expect(() => fwAudio.onSalute(0, 66, 1)).not.toThrow();
+    expect(() => fwAudio.onMineLaunch(0, 66, 1)).not.toThrow();
+    expect(() => fwAudio.onCrossetteSnap(0, 66)).not.toThrow();
+    expect(() => fwAudio.onCracklePop(0, 66)).not.toThrow();
+
+    fwAudio.setMuteBurstAudio(false);
+    expect(fwAudio.isBurstAudioMuted()).toBe(false);
   });
 });

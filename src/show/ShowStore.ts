@@ -100,6 +100,8 @@ export interface UpdateSettingsPatch {
   hideAscentVisuals?: boolean;
   /** Toggle ascent/mortar audio muting (undefined = leave unchanged) — feature 019 */
   muteLaunchAudio?: boolean;
+  /** Toggle firework explosion audio muting (undefined = leave unchanged) */
+  muteBurstAudio?: boolean;
   /** Master volume in integer percent [0, 100] (undefined = leave unchanged) — feature 021 */
   volumePct?: number;
   /** Stacked firework illumination gain in integer percent [0, 100] (undefined = leave unchanged) — .fw v13 */
@@ -394,6 +396,9 @@ export function cloneShowProject(project: ShowProject): ShowProject {
         : {}),
       ...(typeof project.settings.muteLaunchAudio === 'boolean'
         ? { muteLaunchAudio: project.settings.muteLaunchAudio }
+        : {}),
+      ...(typeof project.settings.muteBurstAudio === 'boolean'
+        ? { muteBurstAudio: project.settings.muteBurstAudio }
         : {}),
       // Feature 021: master volume travels with the structural snapshot (undo/clone).
       ...(project.settings.volumePct !== undefined &&
@@ -974,6 +979,13 @@ export class ShowStore {
       patch.muteLaunchAudio !== this.project.settings.muteLaunchAudio
     ) {
       this.project.settings.muteLaunchAudio = patch.muteLaunchAudio;
+      changed = true;
+    }
+    if (
+      patch.muteBurstAudio !== undefined &&
+      patch.muteBurstAudio !== this.project.settings.muteBurstAudio
+    ) {
+      this.project.settings.muteBurstAudio = patch.muteBurstAudio;
       changed = true;
     }
     // Feature 021: master volume — integer clamp [0, 100] + strict equality.

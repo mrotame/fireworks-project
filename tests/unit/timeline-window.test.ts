@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   CLIP_OVERSCAN_PX,
+  RECONCILE_SCROLL_THRESHOLD_PX,
   RULER_OVERSCAN_PX,
   clipIntersectsWindow,
   computeTimelineViewportWindow,
   intervalIntersectsWindow,
+  shouldReconcileTimelineWindow,
 } from '../../src/show/TimelineWindow';
 
 describe('TimelineWindow (feature 022 / US3)', () => {
@@ -113,5 +115,53 @@ describe('TimelineWindow (feature 022 / US3)', () => {
     const fullSec = 700;
     // Window covers a small fraction of the total duration => >= 75% reduction.
     expect(windowSec / fullSec).toBeLessThanOrEqual(0.25);
+  });
+
+  describe('shouldReconcileTimelineWindow', () => {
+    it('ignores sub-threshold horizontal scroll deltas (1px auto-scroll frames)', () => {
+      expect(RECONCILE_SCROLL_THRESHOLD_PX).toBe(Math.floor(RULER_OVERSCAN_PX / 2));
+      expect(shouldReconcileTimelineWindow(100, 100)).toBe(false);
+      expect(shouldReconcileTimelineWindow(101, 100)).toBe(false);
+      expect(shouldReconcileTimelineWindow(100 + RECONCILE_SCROLL_THRESHOLD_PX - 1, 100)).toBe(
+        false
+      );
+    });
+
+    it('reconciles once accumulated scroll distance reaches the threshold', () => {
+      expect(shouldReconcileTimelineWindow(100 + RECONCILE_SCROLL_THRESHOLD_PX, 100)).toBe(
+        true
+      );
+      expect(shouldReconcileTimelineWindow(100 - RECONCILE_SCROLL_THRESHOLD_PX, 100)).toBe(
+        true
+      );
+    });
+
+    it('always reconciles when scrolling back to origin (0px)', () => {
+      expect(shouldReconcileTimelineWindow(0, 12)).toBe(true);
+      expect(shouldReconcileTimelineWindow(0, 0)).toBe(false);
+    });
+
+    it('guards against negative and non-finite scroll inputs', () => {
+      expect(shouldReconcileTimelineWindow(Number.NaN, 100)).toBe(false);
+      expect(shouldReconcileTimelineWindow(100, Number.POSITIVE_INFINITY)).toBe(false);
+      expect(shouldReconcileTimelineWindow(-5, 20)).toBe(true);
+      expect(shouldReconcileTimelineWindow(-5, 0)).toBe(false);
+    });
+
+    it('rebuilds far fewer times than frames during continuous playback auto-scroll', () => {
+      let lastReconcile = 0;
+      let rebuildCount = 0;
+      // Simulate 300 frames moving 2px per frame (600px total)
+      for (let frame = 1; frame <= 300; frame++) {
+        const scrollLeft = frame * 2;
+        if (shouldReconcileTimelineWindow(scrollLeft, lastReconcile)) {
+          lastReconcile = scrollLeft;
+          rebuildCount++;
+        }
+      }
+      // 600px / 75px threshold = ~8 rebuilds instead of 300
+      expect(rebuildCount).toBeLessThanOrEqual(10);
+      expect(rebuildCount).toBeGreaterThan(0);
+    });
   });
 });

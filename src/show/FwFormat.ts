@@ -52,6 +52,7 @@ const FORMAT_VERSION_V14 = 14;
 // reserved bits must be 0 on encode and are tolerated on decode.
 const PRESENTATION_FLAG_HIDE_ASCENT_VISUALS = 0x01;
 const PRESENTATION_FLAG_MUTE_LAUNCH_AUDIO = 0x02;
+const PRESENTATION_FLAG_MUTE_BURST_AUDIO = 0x04;
 const AUDIO_FORMAT_ORDER: readonly AudioFormatId[] = ['mp3', 'wav', 'ogg', 'm4a', 'flac'];
 const LEGACY_MAX_COLOR_CODE = 8;
 const HEADER_SIZE = 16;
@@ -733,6 +734,9 @@ export function encodeFwFile(
   }
   if (project.settings.muteLaunchAudio === true) {
     presentationFlags |= PRESENTATION_FLAG_MUTE_LAUNCH_AUDIO;
+  }
+  if (project.settings.muteBurstAudio === true) {
+    presentationFlags |= PRESENTATION_FLAG_MUTE_BURST_AUDIO;
   }
   payload.writeUint8(presentationFlags);
 
@@ -1422,10 +1426,12 @@ function decodePayloadV2OrHigher(
   // decode per contract. A truncated byte fails structurally via requireBytes.
   let hideAscentVisuals: boolean | undefined;
   let muteLaunchAudio: boolean | undefined;
+  let muteBurstAudio: boolean | undefined;
   if (hasV10Fields) {
     const presentationFlags = reader.readUint8();
     hideAscentVisuals = (presentationFlags & PRESENTATION_FLAG_HIDE_ASCENT_VISUALS) !== 0;
     muteLaunchAudio = (presentationFlags & PRESENTATION_FLAG_MUTE_LAUNCH_AUDIO) !== 0;
+    muteBurstAudio = (presentationFlags & PRESENTATION_FLAG_MUTE_BURST_AUDIO) !== 0;
   }
 
   // 9. Volume appendix (v11 — contracts/fw-format-v11.md): read the trailing
@@ -1519,6 +1525,9 @@ function decodePayloadV2OrHigher(
         : {}),
       ...(hasV10Fields && muteLaunchAudio === true
         ? { muteLaunchAudio: true }
+        : {}),
+      ...(hasV10Fields && muteBurstAudio === true
+        ? { muteBurstAudio: true }
         : {}),
       // Feature 021 (v11): master volume — absent on legacy files; wire 100 is
       // semantically identical to absent (classic default), so the field is only

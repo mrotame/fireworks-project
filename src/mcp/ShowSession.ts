@@ -89,6 +89,8 @@ export interface CreateShowInput {
     hideAscentVisuals?: boolean;
     /** Feature 019 — mute ONLY the mortar/whistle launch audio. */
     muteLaunchAudio?: boolean;
+    /** Mute firework explosion audio (burst/salute/mine/crossette/crackle); ascent audio and music remain intact. */
+    muteBurstAudio?: boolean;
     /** Feature 021 — persistent volume level (strict integer 0..100); absent = 100. */
     volumePct?: number;
   };
@@ -110,6 +112,8 @@ export interface UpdateShowSettingsInput {
   hideAscentVisuals?: boolean;
   /** Feature 019 — mute ONLY the mortar/whistle launch audio; booleans only, no null. */
   muteLaunchAudio?: boolean;
+  /** Mute firework explosion audio (burst/salute/mine/crossette/crackle); booleans only, no null. */
+  muteBurstAudio?: boolean;
   /** Feature 021 — persistent volume level (strict integer 0..100); absent = unchanged. */
   volumePct?: number;
 }
@@ -121,7 +125,7 @@ export interface UpdateShowSettingsInput {
  */
 export function validateAscentFlagOrThrow(
   value: unknown,
-  field: 'hideAscentVisuals' | 'muteLaunchAudio'
+  field: 'hideAscentVisuals' | 'muteLaunchAudio' | 'muteBurstAudio'
 ): boolean {
   if (typeof value !== 'boolean') {
     throw new McpDomainError(
@@ -129,7 +133,9 @@ export function validateAscentFlagOrThrow(
       `${field} deve ser true ou false (recebido: ${JSON.stringify(value)}).`,
       field === 'hideAscentVisuals'
         ? 'Informe hideAscentVisuals: true para suprimir todos os efeitos visuais da subida, false para o comportamento clássico (omitir também = false).'
-        : 'Informe muteLaunchAudio: true para silenciar apenas o áudio de subida/morteiro, false para o comportamento clássico (omitir também = false).'
+        : field === 'muteLaunchAudio'
+          ? 'Informe muteLaunchAudio: true para silenciar apenas o áudio de subida/morteiro, false para o comportamento clássico (omitir também = false).'
+          : 'Informe muteBurstAudio: true para silenciar apenas o som das explosões dos fogos, false para o comportamento clássico (omitir também = false).'
     );
   }
   return value;
@@ -796,6 +802,7 @@ export class McpShowSession {
     // Feature 019 (T013/R5): strict booleans, validated before any mutation.
     let validatedHideAscentVisuals: boolean | undefined;
     let validatedMuteLaunchAudio: boolean | undefined;
+    let validatedMuteBurstAudio: boolean | undefined;
     if (input.settings?.hideAscentVisuals !== undefined) {
       validatedHideAscentVisuals = validateAscentFlagOrThrow(
         input.settings.hideAscentVisuals,
@@ -806,6 +813,12 @@ export class McpShowSession {
       validatedMuteLaunchAudio = validateAscentFlagOrThrow(
         input.settings.muteLaunchAudio,
         'muteLaunchAudio'
+      );
+    }
+    if (input.settings?.muteBurstAudio !== undefined) {
+      validatedMuteBurstAudio = validateAscentFlagOrThrow(
+        input.settings.muteBurstAudio,
+        'muteBurstAudio'
       );
     }
     // Feature 021 — persistent volume level (strict integer 0..100).
@@ -873,6 +886,9 @@ export class McpShowSession {
       }
       if (validatedMuteLaunchAudio !== undefined) {
         settingsPatch.muteLaunchAudio = validatedMuteLaunchAudio;
+      }
+      if (validatedMuteBurstAudio !== undefined) {
+        settingsPatch.muteBurstAudio = validatedMuteBurstAudio;
       }
       // Feature 021 — volume level rides the same settings patch.
       if (validatedVolumePct !== undefined) {
@@ -982,6 +998,12 @@ export class McpShowSession {
       settingsPatch.muteLaunchAudio = validateAscentFlagOrThrow(
         input.muteLaunchAudio,
         'muteLaunchAudio'
+      );
+    }
+    if (input.muteBurstAudio !== undefined) {
+      settingsPatch.muteBurstAudio = validateAscentFlagOrThrow(
+        input.muteBurstAudio,
+        'muteBurstAudio'
       );
     }
     // Feature 021 — volume level (strict integer 0..100; absent = unchanged).

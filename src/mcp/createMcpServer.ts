@@ -270,6 +270,12 @@ export function createPyroLabMcpServer(
               .describe(
                 'Silencia APENAS o áudio de subida/morteiro dos lançamentos (explosões e jato contínuo do Mine intactos); omitir = false (comportamento clássico)'
               ),
+            muteBurstAudio: z
+              .boolean()
+              .optional()
+              .describe(
+                'Silencia APENAS o som das explosões dos fogos (estouro, salute, mina, crossette e crackling; áudio de subida e músicas intactos); omitir = false (comportamento clássico)'
+              ),
             volumePct: z
               .number()
               .optional()
@@ -425,6 +431,12 @@ export function createPyroLabMcpServer(
           .optional()
           .describe(
             'Silencia APENAS o áudio de subida/morteiro dos lançamentos (explosões e jato contínuo do Mine intactos); false = comportamento clássico'
+          ),
+        muteBurstAudio: z
+          .boolean()
+          .optional()
+          .describe(
+            'Silencia APENAS o som das explosões dos fogos (estouro, salute, mina, crossette e crackling; áudio de subida e músicas intactos); false = comportamento clássico'
           ),
         volumePct: z
           .number()

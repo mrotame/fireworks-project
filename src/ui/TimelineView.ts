@@ -26,6 +26,7 @@ import {
   RULER_OVERSCAN_PX,
   clipIntersectsWindow,
   computeTimelineViewportWindow,
+  shouldReconcileTimelineWindow,
 } from '../show/TimelineWindow';
 import {
   AudioCue,
@@ -252,6 +253,7 @@ export class TimelineView {
   // Windowing reconcile (T016): single rAF id + last render context so scroll/
   // resize can re-emit ruler + clips for the active layer without a full render.
   private windowReconcileRafId: number | null = null;
+  private lastReconcileScrollLeft = 0;
   private lastRenderCtx: {
     project: ShowProject;
     rows: TimelineRow[];
@@ -266,6 +268,7 @@ export class TimelineView {
       this.windowReconcileRafId = null;
       const ctx = this.lastRenderCtx;
       if (!ctx) return;
+      this.lastReconcileScrollLeft = this.scrollEl.scrollLeft;
       this.renderRuler(ctx.project, ctx.zoom);
       this.renderLanesAndClips(ctx.project, ctx.rows, ctx.zoom, ctx.lanesHeight);
       this.setPlayheadFast(this.currentPlayheadSec);
@@ -769,12 +772,16 @@ export class TimelineView {
     // reconcile the virtualized ruler/clips with the new visible window —
     // coalesced into at most one re-render per frame via rAF.
     this.scheduleWindowReconcile = this.scheduleWindowReconcile.bind(this);
-    let lastReconcileScrollLeft = this.scrollEl.scrollLeft;
+    this.lastReconcileScrollLeft = this.scrollEl.scrollLeft;
     this.scrollEl.addEventListener(
       'scroll',
       () => {
-        if (this.scrollEl.scrollLeft !== lastReconcileScrollLeft) {
-          lastReconcileScrollLeft = this.scrollEl.scrollLeft;
+        if (
+          shouldReconcileTimelineWindow(
+            this.scrollEl.scrollLeft,
+            this.lastReconcileScrollLeft
+          )
+        ) {
           this.scheduleWindowReconcile();
         }
       },
@@ -1471,6 +1478,7 @@ export class TimelineView {
     // Feature 022 / T016: keep the context so scroll/resize can reconcile
     // the virtualized window without a full render.
     this.lastRenderCtx = { project, rows, zoom, lanesHeight: totalHeight };
+    this.lastReconcileScrollLeft = this.scrollEl.scrollLeft;
     this.setPlayheadFast(project.view.playheadSec);
 
     // Keep vertical scroll position synchronized across re-renders

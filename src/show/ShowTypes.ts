@@ -57,6 +57,8 @@ export interface ShowSettings {
   hideAscentVisuals?: boolean;
   /** When true, launches emit no mortar/whistle ascent audio (`audio.onLaunch`); bursts and the Mine continuous jet remain untouched — feature 019 */
   muteLaunchAudio?: boolean;
+  /** When true, firework explosion audio (burst, salute, mine detonation, crossette snap, crackle pop) is muted; ascent audio and music tracks remain untouched */
+  muteBurstAudio?: boolean;
   /** Master volume level in integer percent [0, 100]; undefined = 100 (classic behavior). Muted remains an orthogonal gate — feature 021 */
   volumePct?: number;
   /** Stacked firework illumination gain on beach/water in integer percent [0, 100]; undefined = 75 (-25% excess sum over single strongest light) — .fw v13 */

@@ -52,6 +52,8 @@ export interface SettingsModalCallbacks {
   onChangeHideAscentVisuals?(enabled: boolean): void;
   /** Feature 019 (T009): toggle the project ascent-audio muting option. */
   onChangeMuteLaunchAudio?(enabled: boolean): void;
+  /** Toggle the project explosion-audio muting option (burst/salute/mine/crossette/crackle). */
+  onChangeMuteBurstAudio?(enabled: boolean): void;
   /** Project show start offset in seconds (negative = delay, positive = advance, null/0 = reset). */
   onChangeShowOffsetSec?(offsetSec: number | null): void;
   /** Runtime soft-max stacking gain [0..1] for combined firework illumination on beach/water. */
@@ -175,6 +177,7 @@ export class SettingsModal {
         s.burstDepthCm ?? null,
         s.hideAscentVisuals ?? false,
         s.muteLaunchAudio ?? false,
+        s.muteBurstAudio ?? false,
         s.showOffsetSec ?? 0,
       ],
       l: layer
@@ -545,6 +548,7 @@ export class SettingsModal {
 
       const hideVisuals = project.settings.hideAscentVisuals === true;
       const muteLaunch = project.settings.muteLaunchAudio === true;
+      const muteBurst = project.settings.muteBurstAudio === true;
       const section = document.createElement('section');
       section.className = 'settings-section';
       section.innerHTML = `
@@ -560,6 +564,10 @@ export class SettingsModal {
           <input id="settings-mute-launch-audio" type="checkbox" ${muteLaunch ? 'checked' : ''} />
           <span>Silenciar áudio de subida</span>
         </label>
+        <label class="settings-check-row">
+          <input id="settings-mute-burst-audio" type="checkbox" ${muteBurst ? 'checked' : ''} />
+          <span>Silenciar som das explosões</span>
+        </label>
       `;
       this.root.querySelector('.settings-card')!.insertBefore(section, footer);
       section
@@ -573,6 +581,13 @@ export class SettingsModal {
         .querySelector<HTMLInputElement>('#settings-mute-launch-audio')!
         .addEventListener('change', (e) => {
           this.callbacks.onChangeMuteLaunchAudio?.(
+            (e.target as HTMLInputElement).checked
+          );
+        });
+      section
+        .querySelector<HTMLInputElement>('#settings-mute-burst-audio')!
+        .addEventListener('change', (e) => {
+          this.callbacks.onChangeMuteBurstAudio?.(
             (e.target as HTMLInputElement).checked
           );
         });

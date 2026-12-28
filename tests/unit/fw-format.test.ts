@@ -1746,4 +1746,14 @@ describe('FwFormat v13 — iluminação em conjunto (lightStackPct)', () => {
     expect(decodedDef.settings.rocketGrade).toBeUndefined();
     expect(decodedDef.settings.fireworkGrade).toBeUndefined();
   });
+
+  it('round-trip preserva muteBurstAudio no byte presentationFlags (bit 0x04)', () => {
+    for (const mute of [undefined, false, true] as const) {
+      const show = makeRichV2Project();
+      if (mute !== undefined) show.settings.muteBurstAudio = mute;
+      else delete show.settings.muteBurstAudio;
+      const decoded = decodeFwFile(encodeFwFile(show));
+      expect(decoded.settings.muteBurstAudio).toBe(mute === true ? true : undefined);
+    }
+  });
 });
