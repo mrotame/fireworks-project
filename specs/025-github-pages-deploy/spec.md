@@ -90,7 +90,7 @@ Desenvolvedor precisa republicar o conteúdo atual sem enviar um commit novo (ex
 ### Functional Requirements
 
 - **FR-001**: O sistema MUST disparar a pipeline de deploy automaticamente a cada push de commit na branch principal (`main`) do repositório.
-- **FR-002**: A pipeline MUST executar a suíte completa de testes automatizados como primeira etapa, e a compilação/publicação MUST ocorrer somente se os testes passarem.
+- **FR-002**: A pipeline MUST executar a suíte completa de testes automatizados como primeira etapa de validação (após preparar o ambiente e os artefatos de fixture ignorados pelo git necessários aos testes, como o pacote estático `pyrolab-mcp.mjs`), e a compilação/publicação da aplicação web MUST ocorrer somente se os testes passarem.
 - **FR-003**: A pipeline MUST compilar o projeto web (frontend TypeScript/Vite) em um bundle estático de HTML/JS/CSS — o artefato publicado é 100% estático, sem servidor aplicado.
 - **FR-004**: A pipeline MUST publicar o bundle compilado no GitHub Pages do repositório, atualizando a URL pública com a nova versão.
 - **FR-005**: Quando qualquer etapa da pipeline falhar (testes, compilação ou publicação), o site público MUST continuar servindo a última versão publicada com sucesso, e a falha MUST ficar visível como status da execução no repositório.

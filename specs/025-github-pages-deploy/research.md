@@ -34,9 +34,9 @@ Todas as decisões abaixo resolvem os desconhecidos do Technical Context. Nenhum
 
 ## R6 — Ordem dos gates dentro do pipeline (FR-002)
 
-- **Decision**: Job `build` executa `npm ci` → `npm test` → `npm run build`; job `deploy` só roda após `build` com sucesso (`needs: build`) e publica `dist/`.
-- **Rationale**: Testes falhando impedem publicação (FR-002); falha em qualquer etapa deixa o site na última versão boa porque Pages só troca de conteúdo quando `deploy-pages` conclui (FR-005). `npm ci` (não `npm install`) garante lockfile íntegro.
-- **Alternatives considered**: build antes dos testes — violaria FR-002 ("testes como primeira etapa" do gate).
+- **Decision**: Job `build` executa `npm ci` → `npm run build:mcp` → `npm test` → `npm run build`; job `deploy` só roda após `build` com sucesso (`needs: build`) e publica `dist/`.
+- **Rationale**: `dist-mcp` e `public/mcp/pyrolab-mcp.mjs` estão no `.gitignore`; em checkouts limpos de CI, `npm run build:mcp` precisa rodar antes de `npm test` (para satisfazer `tests/unit/mcp-standalone.test.ts`) e antes de `npm run build` (para que `dist/mcp/pyrolab-mcp.mjs` exista e preserve o link de download `./mcp/pyrolab-mcp.mjs` em `TopBar.ts`, FR-006/FR-008). Testes falhando continuam impedindo o build da app web e a publicação (FR-002); falha em qualquer etapa deixa o site na última versão boa porque Pages só troca de conteúdo quando `deploy-pages` conclui (FR-005). `npm ci` (não `npm install`) garante lockfile íntegro.
+- **Alternatives considered**: build antes dos testes — violaria FR-002 ("testes como primeira etapa" do gate); omitir `build:mcp` — quebraria `mcp-standalone.test.ts` e o link de download em `TopBar.ts`.
 
 ## R7 — Habilitação do Pages (pré-requisito operacional)
 

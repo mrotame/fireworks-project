@@ -34,10 +34,10 @@ Pipeline de CI/CD no GitHub Actions que, a cada push em `main`, executa a suíte
 
 | Invariante (AGENTS.md) | Status no desenho |
 |---|---|
-| `npm test` verde antes de finalizar | Gate explícito da pipeline (ordem: install → test → build → publish) |
+| `npm test` verde antes de finalizar | Gate explícito da pipeline (ordem: install → `build:mcp` (fixture gitignored para `mcp-standalone.test.ts` e download em `dist/mcp/`) → test → build → publish) |
 | `npm run build` obrigatório | Etapa de build usa exatamente o script existente |
 | Zero assets externos / renderização procedural | Intocado — bundle atual já é 100% procedural |
-| `src/mcp/` nunca entra no bundle web (JS/TS) | Estrutural (`tsconfig.json` exclui `src/mcp/`); apenas os assets estáticos de download em `public/mcp/` são copiados para `dist/mcp/` para `TopBar.ts` |
+| `src/mcp/` nunca entra no bundle web (JS/TS) | Estrutural (`tsconfig.json` exclui `src/mcp/`); apenas os assets estáticos de download em `public/mcp/` são gerados (`npm run build:mcp`) e copiados para `dist/mcp/` para `TopBar.ts` |
 
 **Resultado**: PASS (sem violações; nada a justificar em Complexity Tracking).
 

@@ -166,3 +166,7 @@ Task: T002 "Adicionar base './' em vite.config.ts"
 - Tarefas sobre `.github/workflows/deploy-pages.yml` nunca recebem [P] (mesmo arquivo)
 - Nenhum teste automatizado novo: validação = cenários do quickstart no repo real + gates locais do AGENTS.md
 - Commit após cada tarefa ou grupo lógico
+
+## Phase 8: Convergence
+
+- [X] T013 Review and justify the unrequested `npm run build:mcp` step (`Build MCP standalone bundle (test fixture, gitignored)`) in `.github/workflows/deploy-pages.yml` (lines 31–32) — required on clean CI checkouts because `dist-mcp` and `public/mcp/pyrolab-mcp.mjs` are gitignored while `tests/unit/mcp-standalone.test.ts` and `TopBar.ts` depend on `public/mcp/pyrolab-mcp.mjs` — and reconcile `plan.md`, `contracts/deploy-workflow.md`, `research.md`, and `FR-002`/`FR-008` docs if kept per `contracts/deploy-workflow.md` (Etapas e gates) / `plan.md` (unrequested)

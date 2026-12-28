@@ -26,10 +26,11 @@ Contrato do workflow `.github/workflows/deploy-pages.yml` — comportamento obse
 
 1. Checkout do commit de origem.
 2. `npm ci` (lockfile íntegro).
-3. `npm test` — **gate**: falha aqui aborta a execução; nenhuma publicação é tentada.
-4. `npm run build` — gera `dist/`.
-5. Upload do artefato `dist/` (`upload-pages-artifact`).
-6. Deploy (`deploy-pages`) — job separado, roda somente com etapas 1–5 verdes (`needs`).
+3. `npm run build:mcp` — gera o artefato standalone gitignored (`dist-mcp/index.mjs` e `public/mcp/pyrolab-mcp.mjs`) necessário como fixture de `tests/unit/mcp-standalone.test.ts` e como arquivo estático de download em `dist/mcp/` (`TopBar.ts`, FR-006/FR-008).
+4. `npm test` — **gate**: falha aqui aborta a execução; nenhuma publicação é tentada.
+5. `npm run build` — gera `dist/`.
+6. Upload do artefato `dist/` (`upload-pages-artifact`).
+7. Deploy (`deploy-pages`) — job separado, roda somente com etapas 1–6 verdes (`needs`).
 
 ## Critérios de falha e segurança (FR-005)
 
