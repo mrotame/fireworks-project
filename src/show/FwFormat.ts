@@ -18,6 +18,7 @@ import {
   SHOW_LIMITS,
   VisualGradeSettings,
   isDefaultVisualGrade,
+  sanitizeShowOffsetSec,
   sanitizeVisualGrade,
   ShowCue,
   ShowLayer,
@@ -46,6 +47,7 @@ const FORMAT_VERSION_V10 = 10;
 const FORMAT_VERSION_V11 = 11;
 const FORMAT_VERSION_V12 = 12;
 const FORMAT_VERSION_V13 = 13;
+const FORMAT_VERSION_V14 = 14;
 // v10 (feature 019 / T011): presentation flags appendix byte — bits 0x01/0x02,
 // reserved bits must be 0 on encode and are tolerated on decode.
 const PRESENTATION_FLAG_HIDE_ASCENT_VISUALS = 0x01;
@@ -775,6 +777,19 @@ export function encodeFwFile(
   payload.writeUint8(fg.contrastPct);
   payload.writeUint8(fg.saturationPct);
 
+  // 12. Show start offset appendix (v14): float64 in seconds (millisecond precision).
+  // Negative delays the show start; positive advances into the show; 0 = default.
+  const rawShowOffset = project.settings.showOffsetSec;
+  assertData(
+    rawShowOffset === undefined ||
+      (Number.isFinite(rawShowOffset) &&
+        rawShowOffset >= SHOW_LIMITS.MIN_SHOW_OFFSET_SEC &&
+        rawShowOffset <= SHOW_LIMITS.MAX_SHOW_OFFSET_SEC)
+  );
+  payload.writeFloat64(
+    rawShowOffset !== undefined ? sanitizeShowOffsetSec(rawShowOffset) : 0
+  );
+
   const payloadBytes = payload.toUint8Array();
   const totalBytes = HEADER_SIZE + payloadBytes.length + SENTINEL_SIZE;
   const out = new Uint8Array(totalBytes);
@@ -786,8 +801,8 @@ export function encodeFwFile(
   out[2] = MAGIC[2];
   out[3] = MAGIC[3];
 
-  // Header metadata bytes 4..11 — the writer always emits v13.
-  headerView.setUint16(4, FORMAT_VERSION_V13, true);
+  // Header metadata bytes 4..11 — the writer always emits v14.
+  headerView.setUint16(4, FORMAT_VERSION_V14, true);
   headerView.setUint16(6, 0, true);
   headerView.setUint32(8, payloadBytes.length, true);
 
@@ -949,7 +964,8 @@ function decodePayloadV2OrHigher(
     | typeof FORMAT_VERSION_V10
     | typeof FORMAT_VERSION_V11
     | typeof FORMAT_VERSION_V12
-    | typeof FORMAT_VERSION_V13,
+    | typeof FORMAT_VERSION_V13
+    | typeof FORMAT_VERSION_V14,
   audioBlobsOut: Map<string, Uint8Array>
 ): ShowProject {
   const hasV3Fields = version >= FORMAT_VERSION_V3;
@@ -963,6 +979,7 @@ function decodePayloadV2OrHigher(
   const hasV11Fields = version >= FORMAT_VERSION_V11;
   const hasV12Fields = version >= FORMAT_VERSION_V12;
   const hasV13Fields = version >= FORMAT_VERSION_V13;
+  const hasV14Fields = version >= FORMAT_VERSION_V14;
   const title = reader.readString();
   const createdAt = reader.readString();
   const updatedAt = reader.readString();
@@ -1440,6 +1457,18 @@ function decodePayloadV2OrHigher(
     };
   }
 
+  // 11. Show start offset appendix (v14): trailing float64 in seconds.
+  let showOffsetSec: number | undefined;
+  if (hasV14Fields) {
+    const rawOffset = reader.readFloat64();
+    assertData(
+      Number.isFinite(rawOffset) &&
+        rawOffset >= SHOW_LIMITS.MIN_SHOW_OFFSET_SEC &&
+        rawOffset <= SHOW_LIMITS.MAX_SHOW_OFFSET_SEC
+    );
+    showOffsetSec = sanitizeShowOffsetSec(rawOffset);
+  }
+
   // Must consume payload completely with zero trailing junk bytes
   assertData(reader.remaining() === 0);
 
@@ -1514,6 +1543,9 @@ function decodePayloadV2OrHigher(
       !isDefaultVisualGrade(fireworkGrade, SHOW_LIMITS.DEFAULT_FIREWORK_GRADE)
         ? { fireworkGrade }
         : {}),
+      ...(hasV14Fields && showOffsetSec !== undefined && showOffsetSec !== 0
+        ? { showOffsetSec }
+        : {}),
     },
     layers,
     tracks,
@@ -1574,7 +1606,8 @@ export function decodeFwFileWithBlobs(buffer: ArrayBuffer): {
     version !== FORMAT_VERSION_V10 &&
     version !== FORMAT_VERSION_V11 &&
     version !== FORMAT_VERSION_V12 &&
-    version !== FORMAT_VERSION_V13
+    version !== FORMAT_VERSION_V13 &&
+    version !== FORMAT_VERSION_V14
   ) {
     throw new FwFileError(
       'UNSUPPORTED_VERSION',

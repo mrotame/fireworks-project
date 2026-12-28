@@ -1,4 +1,10 @@
-import { AudioCue, PlaybackState, ShowCue, ShowProject } from './ShowTypes';
+import {
+  AudioCue,
+  PlaybackState,
+  ShowCue,
+  ShowProject,
+  sanitizeShowOffsetSec,
+} from './ShowTypes';
 import { resolveCueTiming } from './FireworkTiming';
 
 export type PlaybackMode = 'preview' | 'play-show';
@@ -161,6 +167,8 @@ export class ShowPlayback {
   private currentTimeSec = 0;
   /** Live firework-vs-music sync offset in seconds ([-5, +5]): positive delays fireworks, negative advances them. */
   private fireworkOffsetSec = 0;
+  /** Project show start offset in seconds ([-3600, +3600]): negative delays start, positive advances into show. */
+  private showOffsetSec = 0;
   private previewOriginSec = 0;
   private durationSec = 30;
   private effectiveEndSec = 30;
@@ -195,6 +203,10 @@ export class ShowPlayback {
 
   public getFireworkOffsetSec(): number {
     return this.fireworkOffsetSec;
+  }
+
+  public getShowOffsetSec(): number {
+    return this.showOffsetSec;
   }
 
   /** Effective firework timeline instant (`currentTimeSec - fireworkOffsetSec`). */
@@ -293,10 +305,9 @@ export class ShowPlayback {
       this.wallBaseSec = this.currentTimeSec;
       return;
     }
-    this.currentTimeSec = Math.max(
-      0,
-      this.wallBaseSec + (nowMs - this.wallAnchorMs) / 1000
-    );
+    const nextTime = this.wallBaseSec + (nowMs - this.wallAnchorMs) / 1000;
+    this.currentTimeSec =
+      this.mode === 'play-show' ? nextTime : Math.max(0, nextTime);
   }
 
   private releaseWallClock(): void {
@@ -314,6 +325,7 @@ export class ShowPlayback {
     this.mode = 'preview';
     this.durationSec = project.durationSec;
     this.loopShow = false;
+    this.showOffsetSec = 0;
     this.previewOriginSec = effectiveStart;
     this.currentTimeSec = effectiveStart;
     this.fireworkOffsetSec = 0;
@@ -341,8 +353,9 @@ export class ShowPlayback {
     this.mode = 'play-show';
     this.durationSec = project.durationSec;
     this.loopShow = project.settings.loopShow;
+    this.showOffsetSec = sanitizeShowOffsetSec(project.settings.showOffsetSec ?? 0);
     this.previewOriginSec = 0;
-    this.currentTimeSec = 0;
+    this.currentTimeSec = this.showOffsetSec;
     this.clearDelaySec = 0;
     this.pausedFromState = null;
     this.sortedCues = activeCues;
@@ -354,7 +367,7 @@ export class ShowPlayback {
     this.releaseWallClock();
     this.setState('playing');
     this.fireDueCues();
-    this.syncAudioBlocks(0);
+    this.syncAudioBlocks(this.currentTimeSec);
     this.callbacks.onTimeUpdate?.(this.currentTimeSec);
     return true;
   }
@@ -435,15 +448,15 @@ export class ShowPlayback {
   public restartFromStart(): void {
     if (this.mode !== 'play-show' || this.state !== 'finished-dark') return;
     this.pausedFromState = null;
-    this.currentTimeSec = 0;
+    this.currentTimeSec = this.showOffsetSec;
     this.realignNextCueIndex(this.getFireworkTimeSec(), false);
     this.clearDelaySec = 0;
     this.activeAudioIds.clear();
     this.releaseWallClock();
     this.setState('playing');
     this.fireDueCues();
-    this.syncAudioBlocks(0);
-    this.callbacks.onTimeUpdate?.(0);
+    this.syncAudioBlocks(this.currentTimeSec);
+    this.callbacks.onTimeUpdate?.(this.currentTimeSec);
   }
 
   /** Total displayed duration derived from the current playback state (R2). */
@@ -568,15 +581,15 @@ export class ShowPlayback {
       this.clearDelaySec += safeDt;
       if (this.clearDelaySec >= LOOP_CLEAR_DELAY_SEC - 1e-6) {
         this.clearDelaySec = 0;
-        this.currentTimeSec = 0;
+        this.currentTimeSec = this.showOffsetSec;
         this.realignNextCueIndex(this.getFireworkTimeSec(), false);
         this.activeAudioIds.clear();
         this.releaseWallClock();
         this.setState('playing');
         this.callbacks.onLoopRestart?.();
         this.fireDueCues();
-        this.syncAudioBlocks(0);
-        this.callbacks.onTimeUpdate?.(0);
+        this.syncAudioBlocks(this.currentTimeSec);
+        this.callbacks.onTimeUpdate?.(this.currentTimeSec);
       }
     }
   }

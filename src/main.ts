@@ -1497,6 +1497,15 @@ const settingsModal = new SettingsModal({
     );
     store.updateSettings({ muteLaunchAudio: enabled });
   },
+  onChangeShowOffsetSec: (offsetSec) => {
+    const current = store.getProject().settings.showOffsetSec ?? null;
+    const normalized = offsetSec === 0 ? null : offsetSec;
+    if (current === normalized) return; // Sem mudança real → no-op.
+    captureGestureEdit(
+      normalized === null ? 'zerar show offset' : 'definir show offset'
+    );
+    store.updateSettings({ showOffsetSec: normalized });
+  },
   getLightStackGain: () => sceneRenderer.getLightStackGain(),
   onChangeLightStackGain: (gain) => {
     const pct = Math.round(Math.max(0, Math.min(1, gain)) * 100);
@@ -2167,6 +2176,9 @@ function startPlayShow(): void {
   }
 
   playback.startPlayShow(project);
+  if (playback.getFireworkTimeSec() > 0) {
+    rebuildPlayShowSky(project, playback.getFireworkTimeSec());
+  }
   anchorPlaybackClockNow();
 }
 

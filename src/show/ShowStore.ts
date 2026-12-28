@@ -68,6 +68,7 @@ import {
   VisualGradeSettings,
   isDefaultVisualGrade,
   sanitizeLightStackPct,
+  sanitizeShowOffsetSec,
   sanitizeVisualGrade,
   sanitizeVolumePct,
 } from './ShowTypes';
@@ -107,6 +108,8 @@ export interface UpdateSettingsPatch {
   rocketGrade?: Partial<VisualGradeSettings> | null;
   /** Optional visual grade for bursts & effects (null restores default) — .fw v13 */
   fireworkGrade?: Partial<VisualGradeSettings> | null;
+  /** Optional show start offset in seconds (negative = delay, positive = advance, null/0 = reset) — .fw v14 */
+  showOffsetSec?: number | null;
 }
 
 export type ShowStoreListener = (
@@ -986,6 +989,25 @@ export class ShowStore {
       if (this.project.settings.lightStackPct !== nextStack) {
         this.project.settings.lightStackPct = nextStack;
         changed = true;
+      }
+    }
+    if (patch.showOffsetSec !== undefined) {
+      if (patch.showOffsetSec === null) {
+        if (this.project.settings.showOffsetSec !== undefined) {
+          delete this.project.settings.showOffsetSec;
+          changed = true;
+        }
+      } else if (Number.isFinite(patch.showOffsetSec)) {
+        const nextOffset = sanitizeShowOffsetSec(patch.showOffsetSec);
+        if (nextOffset === 0) {
+          if (this.project.settings.showOffsetSec !== undefined) {
+            delete this.project.settings.showOffsetSec;
+            changed = true;
+          }
+        } else if (this.project.settings.showOffsetSec !== nextOffset) {
+          this.project.settings.showOffsetSec = nextOffset;
+          changed = true;
+        }
       }
     }
     if (patch.rocketGrade !== undefined) {

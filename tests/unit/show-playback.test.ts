@@ -531,3 +531,94 @@ describe('ShowPlayback play-show transport (feature 021 / T004)', () => {
     expect(fired).toEqual(['c1', 'c2']);
   });
 });
+
+describe('ShowPlayback showOffsetSec (project start offset)', () => {
+  it('offset negativo (ex.: -20.5) atrasa o início do show em 20s 500ms', () => {
+    const project = buildProjectWithCues(false);
+    project.settings.showOffsetSec = -20.5;
+    const fired: string[] = [];
+    const pb = new ShowPlayback({
+      onFireCue: (cue) => fired.push(cue.id),
+    });
+
+    expect(pb.startPlayShow(project)).toBe(true);
+    expect(pb.getCurrentTime()).toBe(-20.5);
+    expect(fired).toEqual([]);
+
+    // 20s decorridos -> currentTime = -0.5s, ainda nenhum fogo
+    for (let i = 0; i < 200; i++) pb.step(0.1, () => true);
+    expect(pb.getCurrentTime()).toBeCloseTo(-0.5, 4);
+    expect(fired).toEqual([]);
+
+    // Wall clock também preserva tempo negativo durante a espera
+    pb.syncToWallTime(1000);
+    pb.syncToWallTime(1600); // +0.6s -> +0.1s
+    pb.step(0.016, () => true);
+    expect(pb.getCurrentTime()).toBeCloseTo(0.1, 4);
+    expect(fired).toContain('c0');
+  });
+
+  it('offset positivo (ex.: 20) adianta o show para começar direto em 20s', () => {
+    const project = buildProjectWithCues(false);
+    project.durationSec = 40;
+    project.settings.showOffsetSec = 20;
+    const trackId = project.tracks[0].id;
+    project.cues = [
+      {
+        id: 'c-early',
+        trackId,
+        type: 'peony',
+        colorPalette: 'gold',
+        seed: 1,
+        startTime: 5,
+        x: 0.3,
+        y: 0.3,
+      },
+      {
+        id: 'c-before',
+        trackId,
+        type: 'peony',
+        colorPalette: 'gold',
+        seed: 2,
+        startTime: 19.9,
+        x: 0.5,
+        y: 0.3,
+      },
+      {
+        id: 'c-after',
+        trackId,
+        type: 'peony',
+        colorPalette: 'gold',
+        seed: 3,
+        startTime: 22,
+        x: 0.7,
+        y: 0.3,
+      },
+    ];
+
+    const fired: number[] = [];
+    const pb = new ShowPlayback({
+      onFireCue: (cue) => fired.push(cue.startTime),
+    });
+
+    expect(pb.startPlayShow(project)).toBe(true);
+    expect(pb.getCurrentTime()).toBe(20);
+    expect(fired).toEqual([]); // cues em 5s e 19.9s foram pulados silenciosamente
+
+    for (let i = 0; i < 25; i++) pb.step(0.1, () => true); // t = 22.5s
+    expect(fired).toEqual([22]);
+  });
+
+  it('restartFromStart respeita showOffsetSec', () => {
+    const project = buildProjectWithCues(false);
+    project.settings.showOffsetSec = -3.25;
+    const pb = new ShowPlayback({ onFireCue: () => {} });
+    pb.startPlayShow(project);
+    for (let i = 0; i < 200; i++) pb.step(0.1, () => true);
+    expect(pb.getState()).toBe('finished-dark');
+
+    pb.restartFromStart();
+    expect(pb.getState()).toBe('playing');
+    expect(pb.getCurrentTime()).toBe(-3.25);
+  });
+});

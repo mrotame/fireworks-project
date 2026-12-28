@@ -175,6 +175,10 @@ function normalizeAuthorial(project: ShowProject): unknown {
       ...(project.settings.volumePct !== undefined
         ? { volumePct: project.settings.volumePct }
         : {}),
+      ...(project.settings.showOffsetSec !== undefined &&
+      project.settings.showOffsetSec !== 0
+        ? { showOffsetSec: project.settings.showOffsetSec }
+        : {}),
     },
     layers: project.layers.map((l) => ({
       id: l.id,

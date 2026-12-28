@@ -374,6 +374,8 @@ export function inspectShow(
       // Feature 021 / T012 — volumePct is ALWAYS reported (undefined ⇒ 100).
       volumePct:
         project.settings.volumePct ?? SHOW_LIMITS.DEFAULT_VOLUME_PCT,
+      showOffsetSec:
+        project.settings.showOffsetSec ?? SHOW_LIMITS.DEFAULT_SHOW_OFFSET_SEC,
     },
     cameraView: resolveCameraView(
       project.settings.camera,

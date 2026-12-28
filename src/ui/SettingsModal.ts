@@ -16,6 +16,7 @@ import {
   SHOW_LIMITS,
   ShowProject,
   VisualGradeSettings,
+  sanitizeShowOffsetSec,
   sanitizeVisualGrade,
 } from '../show/ShowTypes';
 
@@ -51,6 +52,8 @@ export interface SettingsModalCallbacks {
   onChangeHideAscentVisuals?(enabled: boolean): void;
   /** Feature 019 (T009): toggle the project ascent-audio muting option. */
   onChangeMuteLaunchAudio?(enabled: boolean): void;
+  /** Project show start offset in seconds (negative = delay, positive = advance, null/0 = reset). */
+  onChangeShowOffsetSec?(offsetSec: number | null): void;
   /** Runtime soft-max stacking gain [0..1] for combined firework illumination on beach/water. */
   getLightStackGain?(): number;
   onChangeLightStackGain?(gain: number): void;
@@ -172,6 +175,7 @@ export class SettingsModal {
         s.burstDepthCm ?? null,
         s.hideAscentVisuals ?? false,
         s.muteLaunchAudio ?? false,
+        s.showOffsetSec ?? 0,
       ],
       l: layer
         ? [
@@ -459,6 +463,86 @@ export class SettingsModal {
     // Feature 019 (T009): project-level ascent presentation options — ONLY in the
     // project block (they are ShowSettings fields, never per-layer).
     if (!isLayer) {
+      const currentOffset = sanitizeShowOffsetSec(project.settings.showOffsetSec ?? 0);
+      const offsetStatusText =
+        currentOffset === 0
+          ? 'Sem offset · 0 s'
+          : currentOffset < 0
+            ? `Atraso · ${Math.abs(currentOffset).toFixed(3).replace(/\.?0+$/, '').replace('.', ',')} s`
+            : `Adiantar · ${currentOffset.toFixed(3).replace(/\.?0+$/, '').replace('.', ',')} s`;
+      const offsetSection = document.createElement('section');
+      offsetSection.className = 'settings-section';
+      offsetSection.innerHTML = `
+        <div class="settings-section-head">
+          <span class="settings-section-title">Show offset</span>
+          <span class="depth-status-pill ${currentOffset !== 0 ? 'is-fixed' : 'is-auto'}">${offsetStatusText}</span>
+        </div>
+        <p class="settings-help">
+          Adiciona um tempo de espera antes do show começar ou adianta o início para pular esperas desnecessárias no <strong>Play Show</strong>.
+          <br />
+          Use segundos com milissegundos decimais: <code>-20</code> atrasa 20 s, <code>-20.5</code> atrasa 20 s e 500 ms, <code>20</code> adianta 20 s.
+        </p>
+        <div class="depth-input-row">
+          <label class="depth-num-field" for="settings-show-offset-sec">
+            <span>Offset</span>
+            <input
+              id="settings-show-offset-sec"
+              class="depth-num-input"
+              type="number"
+              min="${SHOW_LIMITS.MIN_SHOW_OFFSET_SEC}"
+              max="${SHOW_LIMITS.MAX_SHOW_OFFSET_SEC}"
+              step="0.001"
+              value="${currentOffset}"
+            />
+            <span class="depth-unit">s</span>
+          </label>
+          <button id="settings-show-offset-apply" class="tb-btn tb-btn-secondary" type="button">
+            Aplicar
+          </button>
+          <button
+            id="settings-show-offset-reset"
+            class="tb-btn tb-btn-ghost"
+            type="button"
+            ${currentOffset !== 0 ? '' : 'disabled'}
+            title="Voltar para 0 s (sem atraso ou adiantamento)"
+          >
+            Zerar
+          </button>
+        </div>
+      `;
+      const footer = this.root.querySelector<HTMLElement>('.settings-footer')!;
+      this.root.querySelector('.settings-card')!.insertBefore(offsetSection, footer);
+      const offsetInput = offsetSection.querySelector<HTMLInputElement>(
+        '#settings-show-offset-sec'
+      )!;
+      const offsetApplyBtn = offsetSection.querySelector<HTMLButtonElement>(
+        '#settings-show-offset-apply'
+      )!;
+      const offsetResetBtn = offsetSection.querySelector<HTMLButtonElement>(
+        '#settings-show-offset-reset'
+      )!;
+      const commitOffsetInput = (): void => {
+        const rawText = offsetInput.value.trim().replace(',', '.');
+        const parsed = Number(rawText);
+        if (!Number.isFinite(parsed)) {
+          offsetInput.value = String(currentOffset);
+          return;
+        }
+        const sanitized = sanitizeShowOffsetSec(parsed);
+        offsetInput.value = String(sanitized);
+        this.callbacks.onChangeShowOffsetSec?.(sanitized === 0 ? null : sanitized);
+      };
+      offsetApplyBtn.addEventListener('click', commitOffsetInput);
+      offsetInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitOffsetInput();
+        }
+      });
+      offsetResetBtn.addEventListener('click', () => {
+        this.callbacks.onChangeShowOffsetSec?.(null);
+      });
+
       const hideVisuals = project.settings.hideAscentVisuals === true;
       const muteLaunch = project.settings.muteLaunchAudio === true;
       const section = document.createElement('section');
@@ -477,7 +561,6 @@ export class SettingsModal {
           <span>Silenciar áudio de subida</span>
         </label>
       `;
-      const footer = this.root.querySelector<HTMLElement>('.settings-footer')!;
       this.root.querySelector('.settings-card')!.insertBefore(section, footer);
       section
         .querySelector<HTMLInputElement>('#settings-hide-ascent-visuals')!

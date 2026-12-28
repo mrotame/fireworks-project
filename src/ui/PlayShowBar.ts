@@ -39,8 +39,14 @@ function formatSyncOffsetMs(ms: number): string {
 }
 
 function formatTimecode(sec: number): string {
-  const clamped = Number.isFinite(sec) ? Math.max(0, sec) : 0;
-  const totalSeconds = Math.floor(clamped + 1e-6);
+  if (!Number.isFinite(sec)) return '0:00';
+  if (sec < 0) {
+    const absSeconds = Math.ceil(-sec - 1e-6);
+    const minutes = Math.floor(absSeconds / 60);
+    const seconds = absSeconds % 60;
+    return `-${minutes}:${seconds.toString().padStart(2, '0')}`;
+  }
+  const totalSeconds = Math.floor(sec + 1e-6);
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${minutes}:${seconds.toString().padStart(2, '0')}`;

@@ -65,6 +65,8 @@ export interface ShowSettings {
   rocketGrade?: VisualGradeSettings;
   /** Optional per-project visual grade for bursts & effects [0..200%]; undefined = default (120/40/120) — .fw v13 */
   fireworkGrade?: VisualGradeSettings;
+  /** Optional show start offset in seconds (millisecond precision, [-3600, 3600]). Negative delays the show start (e.g. -20.5 waits 20s 500ms); positive advances into the show (e.g. 20 starts at 20s); undefined or 0 = no offset — .fw v14 */
+  showOffsetSec?: number;
 }
 
 export interface VisualGradeSettings {
@@ -390,7 +392,26 @@ export const SHOW_LIMITS = {
   MAX_VISUAL_GRADE_PCT: 200,
   DEFAULT_ROCKET_GRADE: { brightnessPct: 35, contrastPct: 60, saturationPct: 40 },
   DEFAULT_FIREWORK_GRADE: { brightnessPct: 120, contrastPct: 40, saturationPct: 120 },
+  /** Show start offset range in seconds (millisecond precision) — .fw v14 */
+  MIN_SHOW_OFFSET_SEC: -3600,
+  MAX_SHOW_OFFSET_SEC: 3600,
+  DEFAULT_SHOW_OFFSET_SEC: 0,
 } as const;
+
+/**
+ * Clamp and round a raw show start offset to millisecond precision within
+ * [MIN_SHOW_OFFSET_SEC, MAX_SHOW_OFFSET_SEC]. Non-finite values fall back to 0,
+ * and -0 is normalized to 0.
+ */
+export function sanitizeShowOffsetSec(value: number): number {
+  if (!Number.isFinite(value)) return SHOW_LIMITS.DEFAULT_SHOW_OFFSET_SEC;
+  const clamped = Math.min(
+    SHOW_LIMITS.MAX_SHOW_OFFSET_SEC,
+    Math.max(SHOW_LIMITS.MIN_SHOW_OFFSET_SEC, value)
+  );
+  const rounded = Math.round(clamped * 1000) / 1000;
+  return rounded === 0 ? 0 : rounded;
+}
 
 /**
  * Clamp a raw volume level to an integer in [MIN_VOLUME_PCT, MAX_VOLUME_PCT];
