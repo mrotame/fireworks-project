@@ -204,4 +204,93 @@ describe('UndoHistory (feature 012 — T002)', () => {
     };
     expect(undoSnapshotsDiffer(entry!.snapshot, current)).toBe(true);
   });
+
+  it('supports undoAndPushRedo and redoAndPushUndo across multiple steps', () => {
+    const history = new UndoHistory();
+    const store = new ShowStore();
+    const trackId = store.getProject().tracks[0].id;
+
+    expect(history.canRedo).toBe(false);
+    expect(history.redoAndPushUndo(store.getProject())).toBeNull();
+
+    history.capture(store.getProject(), 'adicionar fogo 1');
+    store.addCue({ trackId, type: 'peony', colorPalette: 'gold', startTime: 1 });
+    expect(store.getProject().cues).toHaveLength(1);
+
+    history.capture(store.getProject(), 'adicionar fogo 2');
+    store.addCue({ trackId, type: 'ring', colorPalette: 'violet', startTime: 2 });
+    expect(store.getProject().cues).toHaveLength(2);
+
+    // Undo step 2
+    const u2 = history.undoAndPushRedo(store.getProject());
+    expect(u2?.label).toBe('adicionar fogo 2');
+    store.applyStructuralPatch(buildUndoRestorePatch(u2!));
+    expect(store.getProject().cues).toHaveLength(1);
+    expect(history.size).toBe(1);
+    expect(history.redoSize).toBe(1);
+    expect(history.canRedo).toBe(true);
+    expect(history.redoLabels()).toEqual(['adicionar fogo 2']);
+
+    // Undo step 1
+    const u1 = history.undoAndPushRedo(store.getProject());
+    expect(u1?.label).toBe('adicionar fogo 1');
+    store.applyStructuralPatch(buildUndoRestorePatch(u1!));
+    expect(store.getProject().cues).toHaveLength(0);
+    expect(history.size).toBe(0);
+    expect(history.redoSize).toBe(2);
+
+    // Redo step 1
+    const r1 = history.redoAndPushUndo(store.getProject());
+    expect(r1?.label).toBe('adicionar fogo 1');
+    store.applyStructuralPatch(buildUndoRestorePatch(r1!));
+    expect(store.getProject().cues).toHaveLength(1);
+    expect(history.size).toBe(1);
+    expect(history.redoSize).toBe(1);
+
+    // Redo step 2
+    const r2 = history.redoAndPushUndo(store.getProject());
+    expect(r2?.label).toBe('adicionar fogo 2');
+    store.applyStructuralPatch(buildUndoRestorePatch(r2!));
+    expect(store.getProject().cues).toHaveLength(2);
+    expect(history.size).toBe(2);
+    expect(history.redoSize).toBe(0);
+    expect(history.canRedo).toBe(false);
+    expect(history.trackedRedoBytes).toBe(0);
+  });
+
+  it('clears the redo stack on a new capture() and on clear()', () => {
+    const history = new UndoHistory();
+    const store = new ShowStore();
+    const trackId = store.getProject().tracks[0].id;
+
+    history.capture(store.getProject(), 'ação 1');
+    store.addCue({ trackId, type: 'peony', colorPalette: 'gold', startTime: 1 });
+
+    const undone = history.undoAndPushRedo(store.getProject());
+    store.applyStructuralPatch(buildUndoRestorePatch(undone!));
+    expect(history.canRedo).toBe(true);
+
+    // New mutation branches history and clears redo
+    history.capture(store.getProject(), 'ação 2');
+    expect(history.canRedo).toBe(false);
+    expect(history.redoSize).toBe(0);
+    expect(history.trackedRedoBytes).toBe(0);
+
+    // Undo again then clear() wipes both stacks
+    history.undoAndPushRedo(store.getProject());
+    expect(history.canRedo).toBe(true);
+    history.clear();
+    expect(history.canUndo).toBe(false);
+    expect(history.canRedo).toBe(false);
+    expect(history.trackedRedoBytes).toBe(0);
+  });
+
+  it('undoAndPushRedo returns null without polluting redo when undo stack is empty', () => {
+    const history = new UndoHistory();
+    const project = makeProjectWithCue();
+
+    expect(history.undoAndPushRedo(project)).toBeNull();
+    expect(history.redoSize).toBe(0);
+    expect(history.trackedRedoBytes).toBe(0);
+  });
 });

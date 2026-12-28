@@ -406,7 +406,7 @@ function handleDeleteAudioAsset(assetId: string): void {
     label: 'Desfazer',
     onClick: () => {
       if (!captured || undoHistory.peek() !== captured) return;
-      undoHistory.undo();
+      undoHistory.undoAndPushRedo(store.getProject());
       store.applyStructuralPatch(buildUndoRestorePatch(captured));
     },
   });
@@ -757,6 +757,9 @@ const playback = new ShowPlayback({
   onTimeUpdate: (timeSec) => {
     if (appMode === 'builder') {
       timeline.setPlayheadFast(timeSec);
+      if (playback.getState() === 'playing') {
+        timeline.ensurePlayheadVisible(timeSec);
+      }
       topBar.updateTimeReadout(timeSec);
       skyOverlay.updatePlayhead(timeSec);
     }
@@ -4048,7 +4051,7 @@ function runBatchSelectionOperation(
       onClick: () => {
         // Só reverte se esta operação ainda estiver no topo da pilha de undo.
         if (!captured || undoHistory.peek() !== captured) return;
-        undoHistory.undo();
+        undoHistory.undoAndPushRedo(store.getProject());
         store.applyStructuralPatch(buildUndoRestorePatch(captured));
         toast.showToast(`Desfeito: ${captured.label}`, 'info', 2600);
       },
@@ -4435,7 +4438,7 @@ window.addEventListener('keydown', (e) => {
       // Undo global (FR-007..FR-009): toast nomeia a ação desfeita; histórico
       // vazio é no-op silencioso; a view (incl. aba ativa) nunca rebobina —
       // applyStructuralPatch preserva o estado de visão (T015).
-      const entry = undoHistory.undo();
+      const entry = undoHistory.undoAndPushRedo(store.getProject());
       if (!entry) return; // histórico vazio → no-op discreto, sem erro
       e.preventDefault();
       store.applyStructuralPatch(buildUndoRestorePatch(entry));
@@ -4443,6 +4446,20 @@ window.addEventListener('keydown', (e) => {
       // superfície de apresentação — o subscriber só resincroniza cenário/UI.
       resyncSettingsSurfaceAfterUndo();
       toast.showToast(`Desfeito: ${entry.label}`, 'info', 2600);
+      return;
+    }
+
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      ((e.key.toLowerCase() === 'y' && !e.shiftKey) ||
+        (e.key.toLowerCase() === 'z' && e.shiftKey))
+    ) {
+      const entry = undoHistory.redoAndPushUndo(store.getProject());
+      if (!entry) return; // pilha de redo vazia → no-op discreto
+      e.preventDefault();
+      store.applyStructuralPatch(buildUndoRestorePatch(entry));
+      resyncSettingsSurfaceAfterUndo();
+      toast.showToast(`Refeito: ${entry.label}`, 'info', 2600);
       return;
     }
   }

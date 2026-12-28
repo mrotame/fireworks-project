@@ -60,7 +60,9 @@ export interface UndoHistoryOptions {
  */
 export class UndoHistory {
   private entries: UndoHistoryEntry[] = [];
+  private redoEntries: UndoHistoryEntry[] = [];
   private totalBytes = 0;
+  private redoTotalBytes = 0;
   private readonly minEntries: number;
   private readonly memoryBudgetBytes: number;
 
@@ -72,20 +74,10 @@ export class UndoHistory {
 
   /** Captures the structural state of `project` under `label` (call BEFORE mutating). */
   public capture(project: ShowProject, label: string): void {
-    const snapshot: UndoSnapshot = {
-      title: project.title,
-      durationSec: project.durationSec,
-      settings: structuredClone(project.settings),
-      layers: structuredClone(project.layers),
-      tracks: structuredClone(project.tracks),
-      cues: structuredClone(project.cues),
-      // Metadata only — the blob byte registry is excluded by construction (R2).
-      audioAssets: structuredClone(project.audioAssets ?? []),
-      audioCues: structuredClone(project.audioCues ?? []),
-    };
-    const bytes = JSON.stringify(snapshot).length * 2;
-    this.entries.push({ label, bytes, snapshot });
-    this.totalBytes += bytes;
+    const entry = this.createEntry(project, label);
+    this.clearRedo();
+    this.entries.push(entry);
+    this.totalBytes += entry.bytes;
     this.evictOverBudget();
   }
 
@@ -98,33 +90,109 @@ export class UndoHistory {
     return entry;
   }
 
+  /**
+   * Pops the most recent undo entry and records `currentProject` on the redo
+   * stack under the same label. Returns `null` when the undo stack is empty.
+   */
+  public undoAndPushRedo(currentProject: ShowProject): UndoHistoryEntry | null {
+    const entry = this.undo();
+    if (!entry) return null;
+    const redoEntry = this.createEntry(currentProject, entry.label);
+    this.redoEntries.push(redoEntry);
+    this.redoTotalBytes += redoEntry.bytes;
+    this.evictRedoOverBudget();
+    return entry;
+  }
+
+  /**
+   * Pops the most recent redo entry and records `currentProject` back on the
+   * undo stack under the same label. Returns `null` when the redo stack is empty.
+   */
+  public redoAndPushUndo(currentProject: ShowProject): UndoHistoryEntry | null {
+    const entry = this.redoEntries.pop() ?? null;
+    if (!entry) return null;
+    this.redoTotalBytes -= entry.bytes;
+    const undoEntry = this.createEntry(currentProject, entry.label);
+    this.entries.push(undoEntry);
+    this.totalBytes += undoEntry.bytes;
+    this.evictOverBudget();
+    return entry;
+  }
+
   /** Peeks the most recent entry without removing it. */
   public peek(): UndoHistoryEntry | null {
     return this.entries.length > 0 ? this.entries[this.entries.length - 1] : null;
   }
 
-  /** Empties the stack — wired to `loadProject` (open file) and `resetNew` (T016). */
+  /** Peeks the most recent redo entry without removing it. */
+  public peekRedo(): UndoHistoryEntry | null {
+    return this.redoEntries.length > 0
+      ? this.redoEntries[this.redoEntries.length - 1]
+      : null;
+  }
+
+  /** Empties both undo and redo stacks — wired to `loadProject` and `resetNew` (T016). */
   public clear(): void {
     this.entries = [];
     this.totalBytes = 0;
+    this.clearRedo();
   }
 
   public get size(): number {
     return this.entries.length;
   }
 
+  public get redoSize(): number {
+    return this.redoEntries.length;
+  }
+
   public get canUndo(): boolean {
     return this.entries.length > 0;
   }
 
-  /** Approximate tracked footprint in bytes (diagnostics/tests). */
+  public get canRedo(): boolean {
+    return this.redoEntries.length > 0;
+  }
+
+  /** Approximate tracked footprint in bytes for the undo stack (diagnostics/tests). */
   public get trackedBytes(): number {
     return this.totalBytes;
   }
 
-  /** Labels of all entries, oldest first (diagnostics/tests). */
+  /** Approximate tracked footprint in bytes for the redo stack (diagnostics/tests). */
+  public get trackedRedoBytes(): number {
+    return this.redoTotalBytes;
+  }
+
+  /** Labels of all undo entries, oldest first (diagnostics/tests). */
   public labels(): string[] {
     return this.entries.map((entry) => entry.label);
+  }
+
+  /** Labels of all redo entries, oldest first (diagnostics/tests). */
+  public redoLabels(): string[] {
+    return this.redoEntries.map((entry) => entry.label);
+  }
+
+  private createEntry(project: ShowProject, label: string): UndoHistoryEntry {
+    const snapshot: UndoSnapshot = {
+      title: project.title,
+      durationSec: project.durationSec,
+      settings: structuredClone(project.settings),
+      layers: structuredClone(project.layers),
+      tracks: structuredClone(project.tracks),
+      cues: structuredClone(project.cues),
+      // Metadata only — the blob byte registry is excluded by construction (R2).
+      audioAssets: structuredClone(project.audioAssets ?? []),
+      audioCues: structuredClone(project.audioCues ?? []),
+    };
+    const bytes = JSON.stringify(snapshot).length * 2;
+    return { label, bytes, snapshot };
+  }
+
+  private clearRedo(): void {
+    this.redoEntries = [];
+    this.redoTotalBytes = 0;
   }
 
   private evictOverBudget(): void {
@@ -137,6 +205,17 @@ export class UndoHistory {
       const oldest = this.entries.shift();
       if (!oldest) break;
       this.totalBytes -= oldest.bytes;
+    }
+  }
+
+  private evictRedoOverBudget(): void {
+    while (
+      this.redoEntries.length > this.minEntries &&
+      this.redoTotalBytes > this.memoryBudgetBytes
+    ) {
+      const oldest = this.redoEntries.shift();
+      if (!oldest) break;
+      this.redoTotalBytes -= oldest.bytes;
     }
   }
 }

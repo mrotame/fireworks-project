@@ -182,6 +182,7 @@ export class TimelineView {
   private inspectorEl!: HTMLDivElement;
 
   private currentProject: ShowProject | null = null;
+  private currentPlayheadSec = 0;
   private visibleRows: TimelineRow[] = [];
   private waveformCache = new Map<string, CueTimingProfile>();
   private syncingScroll = false;
@@ -267,7 +268,7 @@ export class TimelineView {
       if (!ctx) return;
       this.renderRuler(ctx.project, ctx.zoom);
       this.renderLanesAndClips(ctx.project, ctx.rows, ctx.zoom, ctx.lanesHeight);
-      this.setPlayheadFast(ctx.project.view.playheadSec);
+      this.setPlayheadFast(this.currentPlayheadSec);
     });
   }
 
@@ -1334,6 +1335,7 @@ export class TimelineView {
   public setPlayheadFast(timeSec: number): void {
     if (!this.currentProject) return;
     const safe = Math.max(0, timeSec);
+    this.currentPlayheadSec = safe;
     const x = safe * this.currentProject.view.zoomPxPerSec;
     this.playheadEl.style.transform = `translateX(${x}px)`;
     const shiftPct = x < 24 ? -Math.round((x / 24) * 50) : -50;
@@ -1343,6 +1345,27 @@ export class TimelineView {
     const whole = Math.floor(rem);
     const tenths = Math.floor((rem - whole) * 10 + 1e-6);
     this.playheadPillEl.textContent = `${mins}:${String(whole).padStart(2, '0')}.${tenths}`;
+  }
+
+  /**
+   * Continuous center-follow horizontal auto-scroll during builder playback:
+   * once the playhead reaches the halfway point of the visible timeline,
+   * keep it centered at 50% until the end of the timeline is reached.
+   */
+  public ensurePlayheadVisible(timeSec: number): void {
+    if (!this.currentProject) return;
+    const viewWidth = this.scrollEl.clientWidth;
+    if (viewWidth <= 0) return;
+
+    const scrollLeft = this.scrollEl.scrollLeft;
+    const maxScrollLeft = Math.max(0, this.scrollEl.scrollWidth - viewWidth);
+    if (maxScrollLeft <= 0) return;
+
+    const x = Math.max(0, timeSec) * this.currentProject.view.zoomPxPerSec;
+    const target = Math.round(Math.max(0, Math.min(maxScrollLeft, x - viewWidth * 0.5)));
+    if (Math.abs(target - scrollLeft) >= 1) {
+      this.scrollEl.scrollLeft = target;
+    }
   }
 
   // =========================================================================
