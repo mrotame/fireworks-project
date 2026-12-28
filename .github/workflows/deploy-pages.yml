@@ -28,6 +28,8 @@ jobs:
           cache: 'npm'
       - name: Install dependencies
         run: npm ci
+      - name: Build MCP standalone bundle (test fixture, gitignored)
+        run: npm run build:mcp
       - name: Run tests (quality gate)
         run: npm test
       - name: Build static bundle
