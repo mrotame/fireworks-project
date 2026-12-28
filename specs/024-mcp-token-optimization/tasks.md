@@ -106,7 +106,7 @@
 ## Phase 8: Polish & Cross-Cutting Concerns
 
 - [X] T017 [P] Atualizar contagem de ferramentas MCP (20→21) e mencionar a otimização na linha correspondente de `AGENTS.md`; sweep de scripts estrangeiros nos artefatos (`grep -nP '[\x{4e00}-\x{9fff}\x{3040}-\x{30ff}]' specs/024-mcp-token-optimization/`) e no código tocado
-- [ ] T018 Executar a validação completa do quickstart.md (gates: `npm test`, `npm run build`, `npm run typecheck:mcp`, `npm run build:mcp`, smoke stdio) e anexar seção datada `## Registro de validação` em `quickstart.md` mapeando cada cenário/critério SC ao mecanismo que o verificou, listando pendências honestas de verificação manual
+- [X] T018 Executar a validação completa do quickstart.md (gates: `npm test`, `npm run build`, `npm run typecheck:mcp`, `npm run build:mcp`, smoke stdio) e anexar seção datada `## Registro de validação` em `quickstart.md` mapeando cada cenário/critério SC ao mecanismo que o verificou, listando pendências honestas de verificação manual
 
 ---
 
